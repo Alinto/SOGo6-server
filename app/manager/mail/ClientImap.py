@@ -18,7 +18,7 @@ from app.manager.mail.ClientMailServer import ClientMailServer
 from app.module.mail.mime_cid import find_named_part
 from app.utils import errors as err
 from app.utils import constants as cs
-from app.utils.strings import quote, unquote, imap_join_folders, escape_imap_string, encode_imap_tag
+from app.utils.strings import quote, unquote, imap_join_folders, escape_imap_string, encode_imap_tag, get_invitation_filename
 
 # System flags never returned by get_all_tags (lowercase: IMAP flags are case-insensitive)
 _EXCLUDED_SYSTEM_TAGS: frozenset[str] = frozenset(
@@ -2304,7 +2304,9 @@ class ClientImap(ClientMailServer):
 
         Fetches the full RFC 822 message, walks the MIME tree and returns the first
         part whose download name matches *filename*. Inline images are found by the
-        name derived from their Content-ID (``cid:logo.png`` → ``logo.png``).
+        name derived from their Content-ID (``cid:logo.png`` → ``logo.png``). The mail's
+        first calendar part that is not a named attachment is matched on the name built by
+        ``get_invitation_filename``, which is how it is listed in the mail's attachments.
 
         :param folder_path: The folder containing the mail.
         :type folder_path: str
@@ -2333,6 +2335,16 @@ class ClientImap(ClientMailServer):
             message = message_from_bytes(mail_bytes, policy=policy.default) # type: ignore [arg-type]
 
             part = find_named_part(message, filename)
+            if part is None:
+                invitation_part = next((
+                    candidate for candidate in message.walk()
+                    if candidate.get_content_type() in cs.MAIL_ICS_CONTENT_TYPES
+                    and not candidate.get_filename()
+                    and "attachment" not in str(candidate.get("Content-Disposition", "")).lower()
+                ), None)
+                if invitation_part is not None \
+                        and filename == get_invitation_filename(invitation_part.get_payload(decode=True) or b""):  # type: ignore [arg-type]
+                    part = invitation_part
             if part is None:
                 raise RequestException(
                     f"Attachment '{filename}' not found in mail UID {mail_uid}.",
@@ -2860,7 +2872,11 @@ class ClientImap(ClientMailServer):
             field_groups.append("UNFLAGGED")
 
         if search_params.get("has_attachment") is True:
-            field_groups.append('HEADER Content-Type "multipart/mixed"')
+            # IMAP can only search the top-level Content-Type: a calendar part nested in a
+            # multipart/alternative can't be matched here.
+            field_groups.append(_group_imap_search_parts_or(
+                [f'HEADER Content-Type "{content_type}"' for content_type in ("multipart/mixed", *cs.MAIL_ICS_CONTENT_TYPES)]
+            ))
 
         if search_params.get("labels"):
             label_parts = [
