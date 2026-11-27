@@ -7,6 +7,10 @@ settings, not here.
 # Mount point of every DAV resource. Clients reach it directly or through the well-known URIs below.
 DAV_ROOT_PATH: str = "/dav/"
 
+# Root of SOGo 5, served as well: the clients of an account set up on SOGo 5 keep their URLs. The paths of a
+# response start with the root of its request, as clients compare them with the URLs they keep.
+DAV_SOGO5_ROOT_PATH: str = "/SOGo/dav/"
+
 # Bootstrapping URIs redirected to the DAV root (RFC 6764 section 5).
 WELL_KNOWN_CALDAV_PATH: str = "/.well-known/caldav"
 WELL_KNOWN_CARDDAV_PATH: str = "/.well-known/carddav"

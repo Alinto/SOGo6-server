@@ -30,6 +30,19 @@ def test_request_converted_for_dispatcher():
     assert not request.secure
 
 
+def test_request_root():
+    client, dispatcher = _client()
+    for url, root, path in (
+        ("/dav/alice@example.org/", "/dav/", "alice@example.org/"),
+        ("/SOGo/dav/alice@example.org/Calendar/personal/", "/SOGo/dav/", "alice@example.org/Calendar/personal/"),
+        ("/SOGo/dav/", "/SOGo/dav/", ""),
+        ("/SOGo/dav", "/SOGo/dav/", ""),
+    ):
+        client.open(url, method="PROPFIND")
+        request = dispatcher.dispatch.call_args.args[0]
+        assert (request.root, request.path) == (root, path)
+
+
 def test_https_request_secure():
     client, dispatcher = _client()
     client.open("/dav/", method="OPTIONS", base_url="https://localhost")

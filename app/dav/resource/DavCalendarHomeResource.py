@@ -8,7 +8,7 @@ from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavProtocolConst import DAV_COLLECTION, DAV_DISPLAYNAME
 
 if TYPE_CHECKING:
-    from app.auth.User import User
+    from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
@@ -16,18 +16,14 @@ if TYPE_CHECKING:
 class DavCalendarHomeResource(DavResource):
     """Collection of the calendars of the user (RFC 4791 section 6.2.1)."""
 
-    def __init__(self, user: User, account_alias: str | None, calendar_interface: InterfaceDavCalendar) -> None:
-        super().__init__(
-            path=DavPath.calendar_home(user=user, account_alias=account_alias),
-            user=user,
-            account_alias=account_alias,
-        )
+    def __init__(self, account: DavAccount, calendar_interface: InterfaceDavCalendar) -> None:
+        super().__init__(path=DavPath.calendar_home(account), account=account)
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def children(self) -> list[DavResource]:
         """Return the calendars of the user, each one under its name in the path."""
         return [
-            DavCalendarResource(user=self._user, account_alias=self._account_alias, name=name, properties=properties)
+            DavCalendarResource(account=self._account, name=name, properties=properties)
             for name, properties in self._calendar_interface.get_all_calendars().items()
         ]
 

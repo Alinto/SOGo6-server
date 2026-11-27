@@ -76,11 +76,11 @@ def _authenticator(require_secure=True):
     return DavAuthenticator(SimpleNamespace(), require_secure=require_secure)
 
 
-def _request(credentials="alice@example.org:secret", secure=True):
+def _request(credentials="alice@example.org:secret", secure=True, root="/dav/"):
     headers = {}
     if credentials is not None:
         headers["authorization"] = "Basic " + b64encode(credentials.encode("utf-8")).decode("ascii")
-    return DavRequest(method="PROPFIND", path="", headers=headers, secure=secure)
+    return DavRequest(method="PROPFIND", path="", root=root, headers=headers, secure=secure)
 
 
 # ========== Tests for the request checks ==========
@@ -95,7 +95,7 @@ def test_insecure_connection_refused(env):
 
 def test_insecure_connection_allowed_in_dev(env):
     context = _authenticator(require_secure=False).authenticate(_request(secure=False), CACHE)
-    assert context.user.authenticated
+    assert context.account.user.authenticated
 
 
 def test_missing_credentials(env):
@@ -210,11 +210,12 @@ def test_right_password_not_recorded(env):
 
 def test_context_with_filled_user(env):
     context = _authenticator().authenticate(_request(), CACHE)
-    assert context.user.cn == "Alice"
-    assert context.user.password == "secret"
+    assert context.account.user.cn == "Alice"
+    assert context.account.user.password == "secret"
     assert context.user_domain_settings is USER_DOMAIN
     assert context.cache is CACHE
-    assert context.account_alias is None
+    assert context.account.alias is None
+    assert context.account.root == "/dav/"
     assert env.interface.onboarded == [("example.org", CACHE)]
     assert env.interface_class.call_args.kwargs["default_domain"] is USER_DOMAIN
 
@@ -268,7 +269,7 @@ def test_account_domain_with_other_case_not_reloaded(env):
 def test_account_alias(env):
     context = _authenticator().authenticate(_request(credentials="alice@Example.org!Work:secret"), CACHE)
     assert env.interface.checked == [("alice@example.org", "secret")]
-    assert context.account_alias == "Work"
+    assert context.account.alias == "Work"
 
 
 def test_account_alias_failure_counted_for_login(env):
@@ -286,7 +287,7 @@ def test_account_alias_split_on_first_separator(env):
     ):
         context = _authenticator().authenticate(_request(credentials="alice!x@example.org:secret"), CACHE)
     assert env.interface.checked == [("alice", "secret")]
-    assert context.account_alias == "x@example.org"
+    assert context.account.alias == "x@example.org"
 
 
 @pytest.mark.parametrize("login", ["alice@example.org!", "!work", "alice@example.org!wo/rk", "alice@example.org!wo rk"])
@@ -295,3 +296,11 @@ def test_malformed_account_alias_refused(env, login):
         _authenticator().authenticate(_request(credentials=login + ":secret"), CACHE)
     assert ex.value.error is err.ERROR_LOGIN_FAILED
     assert not env.interface.checked
+
+
+# ========== Tests for the root ==========
+
+
+def test_sogo5_root_kept(env):
+    context = _authenticator().authenticate(_request(root="/SOGo/dav/"), CACHE)
+    assert context.account.root == "/SOGo/dav/"

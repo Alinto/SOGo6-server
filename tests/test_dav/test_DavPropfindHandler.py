@@ -7,6 +7,7 @@ import pytest
 
 from app.auth.User import User
 from app.dav.handler.DavPropfindHandler import DavPropfindHandler
+from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.dav.model.DavRequest import DavRequest
 from app.dav.resource import DavResourceResolver as resolver_module
@@ -57,25 +58,24 @@ def calendar_interface(monkeypatch):
     monkeypatch.setattr(resolver_module, "InterfaceDavCalendar", FakeCalendarInterface)
 
 
-def _context():
+def _context(root="/dav/"):
     user = User("alice@example.org", "secret", cn="Alice Martin")
     user.mail = "alice@example.org"
     return DavContext(
         process_settings=SimpleNamespace(),
         system_settings={},
         user_domain_settings={},
-        user=user,
+        account=DavAccount(user=user, alias=None, root=root),
         cache=SimpleNamespace(),
-        account_alias=None,
     )
 
 
 CONTEXT = _context()
 
 
-def _request(depth="0"):
+def _request(depth="0", root="/dav/"):
     headers = {} if depth is None else {"depth": depth}
-    return DavRequest(method="PROPFIND", path="alice@example.org/", headers=headers, body=b"<propfind/>")
+    return DavRequest(method="PROPFIND", path="alice@example.org/", root=root, headers=headers, body=b"<propfind/>")
 
 
 def _handler(propfind):
@@ -112,6 +112,20 @@ def test_depth_1_with_members():
     ]
 
 
+def test_sogo5_root_in_hrefs():
+    handler = _handler(PropfindRequest(kind=PropfindKind.PROP, props=(CALENDAR_HOME_SET,)))
+    handler.process(_request(depth="1", root="/SOGo/dav/"), _context(root="/SOGo/dav/"))
+    sogo5_principal = "/SOGo/dav/alice@example.org/"
+    assert [prop_response.href for prop_response in handler._serializer.multistatuses[0].responses] == [
+        sogo5_principal,
+        sogo5_principal + "Calendar/",
+        sogo5_principal + "Contacts/",
+    ]
+    assert handler._serializer.multistatuses[0].responses[0].found == {
+        CALENDAR_HOME_SET: DavHrefs(hrefs=(sogo5_principal + "Calendar/",))
+    }
+
+
 @pytest.mark.parametrize(
     "depth, error",
     [
@@ -142,9 +156,7 @@ def test_prop_found_and_missing():
 
 def test_propname():
     _, multistatus = _process(PropfindRequest(kind=PropfindKind.PROPNAME))
-    names = DavPrincipalResource(
-        user=CONTEXT.user, account_alias=None, calendar_interface=FakeCalendarInterface()
-    ).properties()
+    names = DavPrincipalResource(account=CONTEXT.account, calendar_interface=FakeCalendarInterface()).properties()
     assert multistatus.responses == (DavPropResponse(href=PRINCIPAL, found={name: "" for name in names}),)
 
 

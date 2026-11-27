@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.auth.User import User
+from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource import DavResourceResolver as resolver_module
@@ -44,19 +45,19 @@ def calendar_interface(monkeypatch):
     FakeCalendarInterface.instances = []
 
 
-def _context(account_alias=None):
+def _context(alias=None, root="/dav/"):
     return DavContext(
         process_settings=SimpleNamespace(),
         system_settings={},
         user_domain_settings={},
-        user=User("alice@example.org", "secret"),
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=alias, root=root),
         cache=SimpleNamespace(),
-        account_alias=account_alias,
     )
 
 
 CONTEXT = _context()
-ALIAS_CONTEXT = _context(account_alias="Work")
+ALIAS_CONTEXT = _context(alias="Work")
+SOGO5_CONTEXT = _context(root="/SOGo/dav/")
 
 # ========== Tests for resolve ==========
 
@@ -80,7 +81,7 @@ def test_resolve(path, resource_class):
 def test_interface_built_from_context():
     DavResourceResolver.resolve(path="", context=CONTEXT)
     interface = FakeCalendarInterface.instances[0]
-    assert interface.built_with == (CONTEXT.process_settings, CONTEXT.user, CONTEXT.cache)
+    assert interface.built_with == (CONTEXT.process_settings, CONTEXT.account.user, CONTEXT.cache)
     assert isinstance(interface.calendar_serializer, CalCalendarSerializerDavProps)
     assert interface.default_calendar_name == "personal"
 
@@ -131,3 +132,27 @@ def test_resolve_alias_not_found(path):
     with pytest.raises(RequestException) as ex:
         DavResourceResolver.resolve(path=path, context=ALIAS_CONTEXT)
     assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+# ========== Tests for the root of SOGo 5 ==========
+
+
+@pytest.mark.parametrize(
+    "path, resource_path",
+    [
+        ("", "/SOGo/dav/"),
+        ("alice@example.org/", "/SOGo/dav/alice@example.org/"),
+        ("alice@example.org/Calendar/", "/SOGo/dav/alice@example.org/Calendar/"),
+        ("alice@example.org/Calendar/personal", "/SOGo/dav/alice@example.org/Calendar/personal/"),
+        ("alice@example.org/Contacts/", "/SOGo/dav/alice@example.org/Contacts/"),
+    ],
+)
+def test_resolve_sogo5_root(path, resource_path):
+    assert DavResourceResolver.resolve(path=path, context=SOGO5_CONTEXT).path == resource_path
+
+
+def test_resolve_sogo5_root_with_alias():
+    calendar = DavResourceResolver.resolve(
+        path="alice@example.org!Work/Calendar/personal/", context=_context(alias="Work", root="/SOGo/dav/")
+    )
+    assert calendar.path == "/SOGo/dav/alice@example.org!Work/Calendar/personal/"

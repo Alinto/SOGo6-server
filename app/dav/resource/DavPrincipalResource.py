@@ -16,7 +16,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 
 if TYPE_CHECKING:
-    from app.auth.User import User
+    from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
@@ -28,32 +28,31 @@ class DavPrincipalResource(DavResource):
     calendars, which lists them.
     """
 
-    def __init__(self, user: User, account_alias: str | None, calendar_interface: InterfaceDavCalendar) -> None:
-        super().__init__(
-            path=DavPath.principal(user=user, account_alias=account_alias), user=user, account_alias=account_alias
-        )
+    def __init__(self, account: DavAccount, calendar_interface: InterfaceDavCalendar) -> None:
+        super().__init__(path=DavPath.principal(account), account=account)
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def children(self) -> list[DavResource]:
         """Return the home of the calendars and the home of the address books."""
         return [
-            DavCalendarHomeResource(
-                user=self._user, account_alias=self._account_alias, calendar_interface=self._calendar_interface
-            ),
-            DavAddressBookHomeResource(user=self._user, account_alias=self._account_alias),
+            DavCalendarHomeResource(account=self._account, calendar_interface=self._calendar_interface),
+            DavAddressBookHomeResource(account=self._account),
         ]
 
     def _own_properties(self) -> dict[str, DavPropValue]:
         """Return the paths of the principal and of its homes, then the properties of the user. The paths are
-        the ones of the account, with the alias of its login: a client following them stays on that account."""
-        calendar_home: str = DavPath.calendar_home(user=self._user, account_alias=self._account_alias)
-        addressbook_home: str = DavPath.addressbook_home(user=self._user, account_alias=self._account_alias)
+        the ones of the account, with the alias of its login and the root of the request: a client following them
+        stays on that account."""
+        calendar_home: str = DavPath.calendar_home(self._account)
+        addressbook_home: str = DavPath.addressbook_home(self._account)
         properties: dict[str, DavPropValue] = {
+            # One per root and alias, as every path of the tree, where RFC 3744 section 4.2 asks for a single one: it
+            # identifies the principal in the ACL requests, which are not served
             DAV_PRINCIPAL_URL: DavHrefs(hrefs=(self.path,)),
             CALDAV_CALENDAR_HOME_SET: DavHrefs(hrefs=(calendar_home,)),
             CARDDAV_ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(addressbook_home,)),
         }
-        properties.update(UserSerializerDavProps().serialize(self._user))
+        properties.update(UserSerializerDavProps().serialize(self._account.user))
         return properties
 
     def _resource_types(self) -> tuple[str, ...]:

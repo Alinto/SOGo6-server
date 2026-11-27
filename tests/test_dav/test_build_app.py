@@ -10,6 +10,7 @@ from app.auth.User import User
 from app.dav.DavConst import DAV_METHODS
 from app.dav.build_app import build_app
 from app.dav.handler.DavHandler import DavHandler
+from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.utils import constants as cs
 
@@ -17,9 +18,8 @@ CONTEXT = DavContext(
     process_settings=SimpleNamespace(),
     system_settings={},
     user_domain_settings={},
-    user=User("alice@example.org", "secret"),
+    account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
     cache=SimpleNamespace(),
-    account_alias=None,
 )
 
 

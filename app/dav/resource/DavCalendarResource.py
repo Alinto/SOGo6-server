@@ -16,7 +16,7 @@ from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPri
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 
 if TYPE_CHECKING:
-    from app.auth.User import User
+    from app.dav.model.DavAccount import DavAccount
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
 
@@ -44,12 +44,8 @@ class DavCalendarResource(DavResource):
     # An aggregate privilege is listed with the privileges it holds (RFC 3744 section 5.4)
     _USER_PRIVILEGES: DavPrivilegeSet = DavPrivilegeSet(privileges=(DAV_READ, CALDAV_READ_FREE_BUSY))
 
-    def __init__(self, user: User, account_alias: str | None, name: str, properties: dict[str, DavPropValue]) -> None:
-        super().__init__(
-            path=DavPath.calendar(user=user, account_alias=account_alias, name=name),
-            user=user,
-            account_alias=account_alias,
-        )
+    def __init__(self, account: DavAccount, name: str, properties: dict[str, DavPropValue]) -> None:
+        super().__init__(path=DavPath.calendar(account=account, name=name), account=account)
         self._properties: dict[str, DavPropValue] = properties
 
     def _own_properties(self) -> dict[str, DavPropValue]:

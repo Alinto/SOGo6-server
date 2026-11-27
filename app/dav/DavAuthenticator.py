@@ -9,6 +9,7 @@ from app.config.settings.DomainSettings import AuthSettings, AuthSettingsObj
 from app.config.settings.SystemSettings import SystemSettings, SystemSettingsObj
 from app.dav.DavConst import DAV_ACCOUNT_ALIAS_SEPARATOR, DAV_LOGIN_FORBIDDEN_CHARS
 from app.dav.DavLoginLimiter import DavLoginLimiter
+from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.interface.auth.InterfaceAuthUser import InterfaceAuthUser
 from app.utils import constants as cs
@@ -43,7 +44,8 @@ class DavAuthenticator:
 
         A user signing in for the first time is onboarded once the domain of its account accepts passwords.
 
-        A login "<login>!<alias>" signs in as the login, the alias is kept in the context.
+        A login "<login>!<alias>" signs in as the login. The alias is kept in the account of the context, with the
+        root the request went through.
 
         :param request: The DAV request
         :type request: DavRequest
@@ -109,9 +111,8 @@ class DavAuthenticator:
             process_settings=self._process_settings,
             system_settings=system_settings,
             user_domain_settings=user_domain_settings,
-            user=user_found,
+            account=DavAccount(user=user_found, alias=account_alias, root=request.root),
             cache=cache,
-            account_alias=account_alias,
         )
 
     @staticmethod

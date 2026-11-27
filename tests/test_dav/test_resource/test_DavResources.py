@@ -1,6 +1,7 @@
 """Unit tests for the resources of the DAV tree: properties and members."""
 
 from app.auth.User import User
+from app.dav.model.DavAccount import DavAccount
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
@@ -38,12 +39,13 @@ def _user():
 
 
 USER = _user()
+ACCOUNT = DavAccount(user=USER, alias=None, root="/dav/")
 
 # ========== Tests for DavRootResource ==========
 
 
 def test_root():
-    root = DavRootResource(user=USER, account_alias=None, calendar_interface=FakeCalendarInterface())
+    root = DavRootResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     assert root.path == "/dav/"
     assert root.properties() == {
         "{DAV:}resourcetype": DavResourceType(types=(COLLECTION,)),
@@ -56,7 +58,7 @@ def test_root():
 
 
 def test_principal():
-    principal = DavPrincipalResource(user=USER, account_alias=None, calendar_interface=FakeCalendarInterface())
+    principal = DavPrincipalResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     assert principal.path == PRINCIPAL
     assert principal.properties() == {
         "{DAV:}resourcetype": DavResourceType(types=(COLLECTION, "{DAV:}principal")),
@@ -74,11 +76,8 @@ def test_principal():
 
 def test_homes():
     for home, name in (
-        (
-            DavCalendarHomeResource(user=USER, account_alias=None, calendar_interface=FakeCalendarInterface()),
-            "Calendar",
-        ),
-        (DavAddressBookHomeResource(user=USER, account_alias=None), "Contacts"),
+        (DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface()), "Calendar"),
+        (DavAddressBookHomeResource(account=ACCOUNT), "Contacts"),
     ):
         assert home.path == f"{PRINCIPAL}{name}/"
         assert home.properties() == {
@@ -91,7 +90,7 @@ def test_homes():
 
 def test_calendar_home_lists_calendars():
     interface = FakeCalendarInterface({"personal": DEFAULT_CALENDAR, "k-work": WORK_CALENDAR})
-    home = DavCalendarHomeResource(user=USER, account_alias=None, calendar_interface=interface)
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=interface)
     assert [child.path for child in home.children()] == [
         PRINCIPAL + "Calendar/personal/",
         PRINCIPAL + "Calendar/k-work/",
@@ -102,7 +101,7 @@ def test_calendar_home_lists_calendars():
 
 
 def test_calendar():
-    calendar = DavCalendarResource(user=USER, account_alias=None, name="k-work", properties=WORK_CALENDAR)
+    calendar = DavCalendarResource(account=ACCOUNT, name="k-work", properties=WORK_CALENDAR)
     assert calendar.path == PRINCIPAL + "Calendar/k-work/"
     read_free_busy = "{urn:ietf:params:xml:ns:caldav}read-free-busy"
     assert calendar.properties() == {
@@ -128,7 +127,7 @@ def test_calendar():
 
 def test_alias_paths():
     interface = FakeCalendarInterface({"personal": DEFAULT_CALENDAR})
-    root = DavRootResource(user=USER, account_alias="work", calendar_interface=interface)
+    root = DavRootResource(account=DavAccount(user=USER, alias="work", root="/dav/"), calendar_interface=interface)
     assert root.properties()[CURRENT_USER_PRINCIPAL] == DavHrefs(hrefs=(ALIAS_PRINCIPAL,))
     principal = root.children()[0]
     assert principal.path == ALIAS_PRINCIPAL
@@ -139,3 +138,18 @@ def test_alias_paths():
         ALIAS_PRINCIPAL + "Contacts/",
     ]
     assert [child.path for child in principal.children()[0].children()] == [ALIAS_PRINCIPAL + "Calendar/personal/"]
+
+
+# ========== Tests for the root of SOGo 5 ==========
+
+
+def test_sogo5_root_paths():
+    interface = FakeCalendarInterface({"personal": DEFAULT_CALENDAR})
+    root = DavRootResource(account=DavAccount(user=USER, alias=None, root="/SOGo/dav/"), calendar_interface=interface)
+    sogo5_principal = "/SOGo/dav/alice@example.org/"
+    assert root.path == "/SOGo/dav/"
+    assert root.properties()[CURRENT_USER_PRINCIPAL] == DavHrefs(hrefs=(sogo5_principal,))
+    principal = root.children()[0]
+    assert principal.properties()[PRINCIPAL_URL] == DavHrefs(hrefs=(sogo5_principal,))
+    assert principal.properties()[ADDRESSBOOK_HOME_SET] == DavHrefs(hrefs=(sogo5_principal + "Contacts/",))
+    assert [child.path for child in principal.children()[0].children()] == [sogo5_principal + "Calendar/personal/"]

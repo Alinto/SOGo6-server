@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_DEFAULT_COLLECTION, DAV_ROOT_PATH
+from app.dav.DavConst import DAV_DEFAULT_COLLECTION
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
@@ -14,7 +14,7 @@ from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 if TYPE_CHECKING:
-    from app.auth.User import User
+    from app.dav.model.DavAccount import DavAccount
     from app.dav.model.DavContext import DavContext
     from app.dav.resource.DavResource import DavResource
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
@@ -35,46 +35,43 @@ class DavResourceResolver:
 
         :param path: The path relative to the DAV root, percent-decoded, with or without its final "/"
         :type path: str
-        :param context: The context of the request, with the authenticated user and the alias of its login
+        :param context: The context of the request, with its account: the authenticated user, the alias of its
+            login and the DAV root the request went through
         :type context: DavContext
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path, or a path of another
             account (another user, or another alias), whose existence is not disclosed
         :return: The resource
         :rtype: DavResource
         """
-        normalized: str = DavPath.normalize(path)
-        user: User = context.user
-        account_alias: str | None = context.account_alias
+        account: DavAccount = context.account
+        normalized: str = DavPath.normalize(path=path, account=account)
         calendar_interface: InterfaceDavCalendar = InterfaceDavCalendar(
             process_setting=context.process_settings,
-            user=user,
+            user=account.user,
             cache=context.cache,
             calendar_serializer=CalCalendarSerializerDavProps(),
             default_calendar_name=DAV_DEFAULT_COLLECTION,
         )
-        calendar_home: str = DavPath.calendar_home(user=user, account_alias=account_alias)
-        if normalized == DAV_ROOT_PATH:
-            return DavRootResource(user=user, account_alias=account_alias, calendar_interface=calendar_interface)
-        if normalized == DavPath.principal(user=user, account_alias=account_alias):
-            return DavPrincipalResource(user=user, account_alias=account_alias, calendar_interface=calendar_interface)
+        calendar_home: str = DavPath.calendar_home(account)
+        if normalized == account.root:
+            return DavRootResource(account=account, calendar_interface=calendar_interface)
+        if normalized == DavPath.principal(account):
+            return DavPrincipalResource(account=account, calendar_interface=calendar_interface)
         if normalized == calendar_home:
-            return DavCalendarHomeResource(
-                user=user, account_alias=account_alias, calendar_interface=calendar_interface
-            )
+            return DavCalendarHomeResource(account=account, calendar_interface=calendar_interface)
         if normalized.startswith(calendar_home):
             return DavResourceResolver._resolve_calendar(
                 name=normalized.removeprefix(calendar_home).removesuffix("/"),
-                user=user,
-                account_alias=account_alias,
+                account=account,
                 calendar_interface=calendar_interface,
             )
-        if normalized == DavPath.addressbook_home(user=user, account_alias=account_alias):
-            return DavAddressBookHomeResource(user=user, account_alias=account_alias)
+        if normalized == DavPath.addressbook_home(account):
+            return DavAddressBookHomeResource(account=account)
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
 
     @staticmethod
     def _resolve_calendar(
-        name: str, user: User, account_alias: str | None, calendar_interface: InterfaceDavCalendar
+        name: str, account: DavAccount, calendar_interface: InterfaceDavCalendar
     ) -> DavCalendarResource:
         """Return the calendar of the user named in the path (see InterfaceDavCalendar.get_calendar).
 
@@ -83,5 +80,5 @@ class DavResourceResolver:
         if "/" not in name:
             properties: dict[str, DavPropValue] | None = calendar_interface.get_calendar(name)
             if properties is not None:
-                return DavCalendarResource(user=user, account_alias=account_alias, name=name, properties=properties)
+                return DavCalendarResource(account=account, name=name, properties=properties)
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)

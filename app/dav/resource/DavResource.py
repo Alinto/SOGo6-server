@@ -9,7 +9,7 @@ from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 
 if TYPE_CHECKING:
-    from app.auth.User import User
+    from app.dav.model.DavAccount import DavAccount
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
 
@@ -17,13 +17,12 @@ class DavResource(ABC):
     """Resource of the DAV tree of an account, with its properties and its members.
 
     ``path`` is the absolute path of the resource, not percent-encoded, ending with "/" for a collection.
-    The account is the authenticated user and the alias of its login, None without alias (see DavPath).
+    ``account`` is the account of the request, whose tree the resource belongs to (see DavAccount).
     """
 
-    def __init__(self, path: str, user: User, account_alias: str | None) -> None:
+    def __init__(self, path: str, account: DavAccount) -> None:
         self.path: str = path
-        self._user: User = user
-        self._account_alias: str | None = account_alias
+        self._account: DavAccount = account
 
     @final
     def properties(self) -> dict[str, DavPropValue]:
@@ -31,9 +30,7 @@ class DavResource(ABC):
         its own ones."""
         properties: dict[str, DavPropValue] = {
             DAV_RESOURCETYPE: DavResourceType(types=self._resource_types()),
-            DAV_CURRENT_USER_PRINCIPAL: DavHrefs(
-                hrefs=(DavPath.principal(user=self._user, account_alias=self._account_alias),)
-            ),
+            DAV_CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavPath.principal(self._account),)),
         }
         properties.update(self._own_properties())
         return properties

@@ -58,7 +58,9 @@ class DavDispatcher:
             elif ex.error is err.ERROR_AUTHENTICATED_ROUTE:
                 # Most clients send their first request without credentials and wait for the challenge
                 log_level = logging.INFO
-            logger_dav.log(log_level, "%s /%s failed: %s %s", request.method, request.path, ex.error.c, ex.error.m)
+            logger_dav.log(
+                log_level, "%s %s%s failed: %s %s", request.method, request.root, request.path, ex.error.c, ex.error.m
+            )
             if status == HTTPStatus.UNAUTHORIZED:
                 return DavResponse(status=status, headers={"WWW-Authenticate": DAV_AUTH_CHALLENGE})
             condition: str | None = DavDispatcher._CONDITIONS.get(ex.error)

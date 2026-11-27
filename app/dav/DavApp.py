@@ -6,7 +6,13 @@ from http import HTTPStatus
 from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException, MethodNotAllowed
 
-from app.dav.DavConst import DAV_METHODS, DAV_ROOT_PATH, WELL_KNOWN_CALDAV_PATH, WELL_KNOWN_CARDDAV_PATH
+from app.dav.DavConst import (
+    DAV_METHODS,
+    DAV_ROOT_PATH,
+    DAV_SOGO5_ROOT_PATH,
+    WELL_KNOWN_CALDAV_PATH,
+    WELL_KNOWN_CARDDAV_PATH,
+)
 from app.dav.model.DavRequest import DavRequest
 from app.utils import constants as cs
 
@@ -18,11 +24,11 @@ if TYPE_CHECKING:
 class DavApp:
     """WSGI application of the DAV server, the only DAV file that depends on Flask.
 
-    Flask is reduced to a catch-all route under the DAV root: each request is converted to a
-    ``DavRequest``, handed to the dispatcher, and the ``DavResponse`` converted back. Three Flask
-    behaviours meant for web applications are switched off because DAV clients trip on them:
-    automatic OPTIONS answers (no DAV header), redirects on a missing trailing slash (clients address
-    collections both ways) and HTML error pages.
+    Flask is reduced to a catch-all route under the DAV root, and under the root of SOGo 5 for the clients set up on
+    it: each request is converted to a ``DavRequest``, handed to the dispatcher, and the ``DavResponse`` converted
+    back. Three Flask behaviours meant for web applications are switched off because DAV clients trip on them:
+    automatic OPTIONS answers (no DAV header), redirects on a missing trailing slash (clients address collections
+    both ways) and HTML error pages.
     """
 
     def __init__(self, dispatcher: DavDispatcher) -> None:
@@ -33,21 +39,23 @@ class DavApp:
         app: Flask = Flask(__name__)
         app.config["MAX_CONTENT_LENGTH"] = cs.MAX_HTTP_REQUEST_BYTES
         app.url_map.strict_slashes = False
-        app.add_url_rule(
-            DAV_ROOT_PATH,
-            endpoint="dav_root",
-            view_func=self._serve,
-            methods=DAV_METHODS,
-            defaults={"path": ""},
-            provide_automatic_options=False,
-        )
-        app.add_url_rule(
-            f"{DAV_ROOT_PATH}<path:path>",
-            endpoint="dav_path",
-            view_func=self._serve,
-            methods=DAV_METHODS,
-            provide_automatic_options=False,
-        )
+        for root, endpoint in ((DAV_ROOT_PATH, "dav"), (DAV_SOGO5_ROOT_PATH, "sogo5_dav")):
+            app.add_url_rule(
+                root,
+                endpoint=f"{endpoint}_root",
+                view_func=self._serve,
+                methods=DAV_METHODS,
+                defaults={"path": "", "root": root},
+                provide_automatic_options=False,
+            )
+            app.add_url_rule(
+                f"{root}<path:path>",
+                endpoint=f"{endpoint}_path",
+                view_func=self._serve,
+                methods=DAV_METHODS,
+                defaults={"root": root},
+                provide_automatic_options=False,
+            )
         for endpoint, well_known_path in (
             ("well_known_caldav", WELL_KNOWN_CALDAV_PATH),
             ("well_known_carddav", WELL_KNOWN_CARDDAV_PATH),
@@ -63,11 +71,12 @@ class DavApp:
         app.register_error_handler(HTTPException, DavApp._empty_error)
         return app
 
-    def _serve(self, path: str) -> Response:
+    def _serve(self, path: str, root: str) -> Response:
         """Convert the current Flask request, dispatch it and convert the response back."""
         dav_request: DavRequest = DavRequest(
             method=request.method,
             path=path,
+            root=root,
             headers={name.lower(): value for name, value in request.headers.items()},
             body=request.get_data(),
             # Behind the reverse proxy, gunicorn sets the https scheme only for the addresses of
