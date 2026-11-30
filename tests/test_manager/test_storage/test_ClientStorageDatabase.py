@@ -6,6 +6,8 @@ closed; without one, each operation opens and closes its own connection.
 """
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.manager.storage.ClientStorage import ClientStorage
 from app.manager.storage.ClientStorageDatabase import ClientStorageDatabase
 from app.manager.storage.StorageSource import StorageSource
@@ -90,15 +92,18 @@ def test_shared_db_is_reused_and_never_closed():
     assert build_storage.call_args.args == (db,)
 
 
-def test_without_db_each_operation_opens_and_closes_its_own_connection():
+# The setting is stored in lower case, whatever the case of the environment variable
+@pytest.mark.parametrize("db_type, client", [("postgresql", "ClientPostgreSQL"), ("mysql", "ClientMySQL")])
+def test_without_db_each_operation_opens_and_closes_its_own_connection(db_type, client):
     storage = MagicMock()
     storage.read.return_value = (b"png", "image/png")
     opened = MagicMock()
     with patch(f"{_MOD}.DbFileStorage", return_value=storage), \
          patch(f"{_MOD}.import_and_instantiate_manager", return_value=opened) as connect:
-        adapter = ClientStorageDatabase(MagicMock(), StorageSource.AGENT)  # db=None
+        adapter = ClientStorageDatabase(MagicMock(SOGO_P_DB_TYPE=db_type), StorageSource.AGENT)  # db=None
         result = adapter.load(f"{_PREFIX}abc")
     assert result == (b"png", "image/png")
     connect.assert_called_once()
+    assert connect.call_args.kwargs["module_and_class_name"] == client
     opened.connect.assert_called_once()
     opened.close.assert_called_once()

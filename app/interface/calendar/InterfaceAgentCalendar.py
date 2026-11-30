@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from app.auth.User import User
-from app.config.init_config import init_get_user_domain_settings
+from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
 from app.module.calendar.CalendarConst import (REMINDER_EMAIL_DEFAULT_TITLE,
                                                REMINDER_EMAIL_DEFAULT_WINDOW_MINUTES,
@@ -138,9 +138,15 @@ class InterfaceAgentCalendar:
             if reminder.user_uid:
                 by_owner.setdefault(reminder.user_uid, []).append(reminder)
 
+        # The same for every owner: read once, and only when there is a mail to send
+        default_domain_settings: dict = init_get_system_and_default_domain_settings()[1] if by_owner else {}
         for owner_uid, owner_reminders in by_owner.items():
             try:
-                user, domain_settings = self._load_user_with_settings(self._process_setting, owner_uid)
+                user, domain_settings = self._load_user_with_settings(
+                    process_setting=self._process_setting,
+                    user_uid=owner_uid,
+                    default_domain_settings=default_domain_settings,
+                )
                 mail_module: ModuleMailOutgoing = ModuleMailOutgoing(
                     user, MailSettingsObj(domain_settings[MailSettings.subparent]),
                 )
@@ -200,15 +206,20 @@ class InterfaceAgentCalendar:
     @staticmethod
     def _load_user(process_setting: ProcessSetting, user_uid: str) -> User:
         """Rehydrate a User from its uid. Same shape as the Flask before_request gives."""
-        user, _ = InterfaceAgentCalendar._load_user_with_settings(process_setting, user_uid)
+        _, default_domain_settings = init_get_system_and_default_domain_settings()
+        user, _ = InterfaceAgentCalendar._load_user_with_settings(
+            process_setting=process_setting, user_uid=user_uid, default_domain_settings=default_domain_settings
+        )
         return user
 
     @staticmethod
-    def _load_user_with_settings(process_setting: ProcessSetting, user_uid: str) -> tuple[User, dict]:
-        """Rehydrate a User and return it with its resolved domain settings (loaded once)."""
+    def _load_user_with_settings(
+        process_setting: ProcessSetting, user_uid: str, default_domain_settings: dict
+    ) -> tuple[User, dict]:
+        """Rehydrate a User and return it with its resolved domain settings (loaded once), from the default ones."""
         # pylint: disable=duplicate-code
         user: User = User(uid=user_uid)
         user.mail = user_uid
-        user_domain_settings: dict = init_get_user_domain_settings(user)
+        user_domain_settings: dict = init_get_user_domain_settings(user, default_domain_settings)
         ModuleUserProfile(process_setting, user_domain_settings).get_user_profile(user)
         return user, user_domain_settings

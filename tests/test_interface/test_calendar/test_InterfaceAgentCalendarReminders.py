@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.config.settings.DomainSettings import MailSettings
 from app.interface.calendar.InterfaceAgentCalendar import InterfaceAgentCalendar
 from app.module.calendar.model.CalEventReminder import CalEventReminder
@@ -40,8 +42,32 @@ def _patches(mail):
             patch(f"{_IFACE}.sogo_cache", return_value=cache),
             patch(f"{_IFACE}.ModuleMailOutgoing", return_value=mail),
             patch(f"{_IFACE}.MailSettingsObj"),
-            patch.object(InterfaceAgentCalendar, "_load_user_with_settings",
-                         side_effect=lambda ps, uid: (user, {MailSettings.subparent: {}})))
+            patch.object(InterfaceAgentCalendar, "_load_user_with_settings", autospec=True,
+                         side_effect=lambda **kwargs: (user, {MailSettings.subparent: {}})))
+
+
+@pytest.fixture(autouse=True)
+def default_settings():
+    with patch(f"{_IFACE}.init_get_system_and_default_domain_settings", autospec=True) as read:
+        read.return_value = ({}, {"default": True})
+        yield read
+
+
+def test_send_reads_the_default_settings_once(default_settings):
+    interface = _build_interface([_rem("a@x", "e1"), _rem("b@x", "e2"), _rem("c@x", "e3")])
+    _, p_cache, p_mail, p_settings, p_user = _patches(MagicMock())
+    with p_cache, p_mail, p_settings, p_user as load:
+        interface.send_due_email_reminders()
+    assert default_settings.call_count == 1
+    assert [call.kwargs["default_domain_settings"] for call in load.call_args_list] == [{"default": True}] * 3
+
+
+def test_send_without_reminder_reads_no_settings(default_settings):
+    interface = _build_interface([])
+    _, p_cache, p_mail, p_settings, p_user = _patches(MagicMock())
+    with p_cache, p_mail, p_settings, p_user:
+        assert interface.send_due_email_reminders() == {"total": 0, "sent": 0, "failed": 0}
+    default_settings.assert_not_called()
 
 
 def test_send_groups_by_owner_and_writes_watermark():

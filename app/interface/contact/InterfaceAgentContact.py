@@ -11,7 +11,7 @@ import json
 from typing import Any, Callable, TYPE_CHECKING
 
 from app.auth.User import User
-from app.config.init_config import init_get_user_domain_settings
+from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
 from app.module.contact.ContactConst import IMPORT_BOOK_NAME_PREFIX
 from app.module.contact.jobs.ContactJobKind import ContactJobKind
 from app.module.contact.model.AddressBookContent import AddressBookContent
@@ -159,6 +159,7 @@ class InterfaceAgentContact:
         """Rehydrate a User from its uid. Same shape as the Flask before_request gives."""
         user: User = User(uid=user_uid)
         user.mail = user_uid
-        user_domain_settings: dict = init_get_user_domain_settings(user)
+        _, default_domain_settings = init_get_system_and_default_domain_settings()
+        user_domain_settings: dict = init_get_user_domain_settings(user, default_domain_settings)
         ModuleUserProfile(process_setting, user_domain_settings).get_user_profile(user)
         return user

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Callable, TypeVar, TYPE_CHECKING
 
+from app.manager.db import _MAPPING_DB
 from app.manager.storage.ClientStorage import ClientStorage
 from app.manager.storage.DbFileStorage import DbFileStorage
 from app.utils.maths.sogo_hash import generate_uuid
@@ -71,7 +72,7 @@ class ClientStorageDatabase(ClientStorage):
     def _connect(self) -> ClientSQL:
         db: ClientSQL = import_and_instantiate_manager(
             module_path="app.manager.db",
-            module_and_class_name=f"Client{self._process_setting.SOGO_P_DB_TYPE}",
+            module_and_class_name=_MAPPING_DB[self._process_setting.SOGO_P_DB_TYPE.lower()],
             module_args=self._process_setting.get_db_settings(),
         )
         db.connect()

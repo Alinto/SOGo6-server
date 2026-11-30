@@ -1,6 +1,6 @@
 """Unit tests for InterfaceAgentContact - the worker-side import/export (deserialize + serialize + dispatch)."""
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -60,6 +60,24 @@ def _book_content():
         contacts=[CardContact(display_name="Alice", uid="u1"), CardContact(display_name="Bob", uid="u2")],
         lists=[CardList(name="Team", uid="l1", members=[])],
     )
+
+
+# ========== User of the job ==========
+
+def test_load_user_with_the_settings_of_its_domain():
+    process, default, domain = MagicMock(), {"default": True}, {"domain": True}
+    module = "app.interface.contact.InterfaceAgentContact"
+    # autospec: a change of signature of the settings functions must fail here, not in the worker
+    with (
+        patch(f"{module}.init_get_system_and_default_domain_settings", autospec=True, return_value=({}, default)),
+        patch(f"{module}.init_get_user_domain_settings", autospec=True, return_value=domain) as user_domain,
+        patch(f"{module}.ModuleUserProfile") as profile,
+    ):
+        user = InterfaceAgentContact._load_user(process, "alice@example.com")
+    assert (user.uid, user.mail) == ("alice@example.com", "alice@example.com")
+    user_domain.assert_called_once_with(user, default)
+    profile.assert_called_once_with(process, domain)
+    profile.return_value.get_user_profile.assert_called_once_with(user)
 
 
 # ========== Import ==========
