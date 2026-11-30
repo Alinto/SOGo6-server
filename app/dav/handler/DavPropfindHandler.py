@@ -7,10 +7,7 @@ from app.dav.DavConst import DAV_XML_CONTENT_TYPE
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavResourceResolver import DavResourceResolver
-from app.manager.dav.protocol.DavProtocolConst import DAV_ALLPROP_PROPERTIES
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
-from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
-from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.manager.dav.protocol.serializer.DavMultistatusSerializerXml import DavMultistatusSerializerXml
 from app.manager.dav.protocol.serializer.PropfindRequestDeserializerXml import PropfindRequestDeserializerXml
 from app.utils import errors as err
@@ -21,7 +18,6 @@ if TYPE_CHECKING:
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
-    from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 
 
@@ -68,32 +64,10 @@ class DavPropfindHandler(DavHandler):
         if depth == "1":
             resources.extend(resource.children())
         multistatus: DavMultistatus = DavMultistatus(
-            responses=tuple(
-                DavPropfindHandler._prop_response(resource=member, propfind=propfind) for member in resources
-            )
+            responses=tuple(member.prop_response(propfind) for member in resources)
         )
         return DavResponse(
             status=HTTPStatus.MULTI_STATUS,
             headers={"Content-Type": DAV_XML_CONTENT_TYPE},
             body=self._serializer.serialize(multistatus),
-        )
-
-    @staticmethod
-    def _prop_response(resource: DavResource, propfind: PropfindRequest) -> DavPropResponse:
-        """Return the properties of a resource asked by a PROPFIND: the names alone for a propname, the WebDAV
-        properties and the included ones for an allprop."""
-        properties: dict[str, DavPropValue] = resource.properties()
-        if propfind.kind is PropfindKind.PROPNAME:
-            # The names are written as empty elements
-            names: dict[str, DavPropValue] = {name: "" for name in properties}
-            return DavPropResponse(href=resource.path, found=names)
-        asked: tuple[str, ...] = propfind.props
-        if propfind.kind is PropfindKind.ALLPROP:
-            asked = tuple(name for name in properties if name in DAV_ALLPROP_PROPERTIES) + asked
-        # A property shows up once in a response, even when asked twice (RFC 4918 section 9.1)
-        unique: tuple[str, ...] = tuple(dict.fromkeys(asked))
-        return DavPropResponse(
-            href=resource.path,
-            found={name: properties[name] for name in unique if name in properties},
-            missing=tuple(name for name in unique if name not in properties),
         )

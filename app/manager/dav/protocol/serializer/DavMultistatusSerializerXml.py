@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
     """Write a multistatus body (RFC 4918 section 13): for each resource, the properties found in a 200
-    propstat and the missing ones in a 404 propstat."""
+    propstat and the missing ones in a 404 propstat, or the status of the resource as a whole."""
 
     # Characters outside the Char production of XML 1.0 (section 2.2), which ElementTree writes as is
     _FORBIDDEN_CHARS: re.Pattern[str] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -50,9 +50,12 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
 
     @staticmethod
     def _append_response(multistatus: Element, response: DavPropResponse) -> None:
-        """Append the response of one resource, with a propstat per status."""
+        """Append the response of one resource, with a propstat per status, or its own status."""
         node: Element = SubElement(multistatus, DAV_RESPONSE)
         SubElement(node, DAV_HREF).text = DavMultistatusSerializerXml._encode_href(response.href)
+        if response.status is not None:
+            SubElement(node, DAV_STATUS).text = DavMultistatusSerializerXml._status_line(response.status)
+            return
         # A response needs a propstat: a resource without any property gets an empty one
         if response.found or not response.missing:
             found: list[Element] = [
@@ -103,7 +106,12 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
         """Append to a response a propstat holding the properties and their status."""
         propstat: Element = SubElement(node, DAV_PROPSTAT)
         SubElement(propstat, DAV_PROP).extend(props)
-        SubElement(propstat, DAV_STATUS).text = f"HTTP/1.1 {status.value} {status.phrase}"
+        SubElement(propstat, DAV_STATUS).text = DavMultistatusSerializerXml._status_line(status)
+
+    @staticmethod
+    def _status_line(status: HTTPStatus) -> str:
+        """Return the status line of a status element (RFC 4918 section 14.28)."""
+        return f"HTTP/1.1 {status.value} {status.phrase}"
 
     @staticmethod
     def _encode_href(path: str) -> str:

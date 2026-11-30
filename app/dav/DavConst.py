@@ -26,9 +26,39 @@ DAV_DEFAULT_COLLECTION: str = "personal"
 # Components a calendar holds (RFC 4791 section 5.2.3).
 DAV_CALENDAR_COMPONENTS: tuple[str, ...] = ("VEVENT", "VTODO")
 
-# Methods served by the DAV server, each one by its own handler. Listed in the Allow header; any other
-# method is answered 405.
-DAV_METHODS: frozenset[str] = frozenset({"OPTIONS", "PROPFIND"})
+# Extension of the name of a calendar object in the paths, appended to its key, and type of its content.
+DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
+DAV_CALENDAR_CONTENT_TYPE: str = "text/calendar; charset=utf-8"
+
+# Methods served by the DAV server, each one by its own handler.
+DAV_SERVED_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+
+# Methods of HTTP, WebDAV and its extensions that a DAV client may send, all routed to the dispatcher. One served on
+# no resource, as PUT on read only calendars, is answered 405 with the methods of the resource of the path; a method
+# missing here is not recognized, answered 501 (RFC 9110 section 15.6.2).
+DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
+    {
+        "ACL",
+        "COPY",
+        "DELETE",
+        "LOCK",
+        "MKCALENDAR",
+        "MKCOL",
+        "MOVE",
+        "PATCH",
+        "POST",
+        "PROPPATCH",
+        "PUT",
+        "SEARCH",
+        "UNLOCK",
+    }
+)
+
+# Methods served on a collection, a calendar and a calendar object, listed in the Allow header of OPTIONS and of a
+# 405: a collection has no content to GET; a calendar, and an object for itself, answer the report calendar-multiget.
+DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"OPTIONS", "PROPFIND"})
+DAV_CALENDAR_METHODS: frozenset[str] = frozenset({"OPTIONS", "PROPFIND", "REPORT"})
+DAV_OBJECT_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
 
 # Content-Type of the XML bodies: multistatus and error responses.
 DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"

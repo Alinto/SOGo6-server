@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from http import HTTPStatus
 
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
@@ -18,9 +19,11 @@ class DavPropResponse:
 
     ``href`` is the path of the resource, not percent-encoded. ``found`` maps the names, in Clark notation,
     of the properties answered 200 to their value. ``missing`` holds the names of the asked properties the
-    resource does not have, answered 404.
+    resource does not have, answered 404. ``status`` answers the resource as a whole, without properties: 404 for
+    an href of a report naming no resource (RFC 4791 section 7.9).
     """
 
     href: str
     found: dict[str, DavPropValue] = field(default_factory=dict)
     missing: tuple[str, ...] = ()
+    status: HTTPStatus | None = None

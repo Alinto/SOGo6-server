@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import dataclasses
 import unicodedata
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
+from app.module.calendar.CalendarConst import MAX_RRULE_EXPANSION_YEARS
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.utils import errors as err
@@ -20,6 +22,13 @@ if TYPE_CHECKING:
 
 _DEFAULT_START: datetime = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _DEFAULT_END_SEARCH: datetime = datetime(9999, 12, 31, tzinfo=timezone.utc)
+
+# A detached occurrence moved earlier than its slot by more than this is out of its series: the slot comes from the
+# organizer, who would otherwise choose how far the series is expanded.
+_MAX_SLOT_LEAD: timedelta = timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
+# The expansion truncates its last period (BYSETPOS of a week or a day, BYHOUR of the first of a month): it goes on
+# for a week after the last slot compared.
+_SLOT_MARGIN: timedelta = timedelta(days=7)
 
 
 class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
@@ -47,6 +56,8 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         end: datetime | None = None,
         search: str | None = None,
         expand: bool = True,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return events overlapping [start, end], sorted by date_start ASC.
 
@@ -58,12 +69,22 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
 
         start defaults to 1970-01-01 UTC. end defaults to now UTC for an expanded query
         without search, or to 9999-12-31 for a search / raw query. Naive datetimes are UTC.
+
+        ``event_keys`` and ``uids`` restrict the rows read to the ones of these keys or UIDs: a
+        detached occurrence is read only when its own key, or its UID, is given.
         """
-        return self._collect(self._fetch_events, start, end, search, expand)
+        return self._collect(self._fetch_events, start, end, search, expand, event_keys, uids)
 
     @abstractmethod
-    def _fetch_events(self, start: datetime, end: datetime, search: str | None = None) -> list[CalEvent]:
-        """Return raw CalEvent objects for the given date range.
+    def _fetch_events(
+        self,
+        start: datetime,
+        end: datetime,
+        search: str | None = None,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
+    ) -> list[CalEvent]:
+        """Return raw CalEvent objects for the given date range, of the given keys or UIDs only.
 
         Receives non-None UTC-aware datetimes. DB-backed sources may push the search filter
         to SQL; other sources ignore it here and rely on the base class Python filter.
@@ -76,21 +97,25 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         end: datetime | None = None,
         search: str | None = None,
         expand: bool = True,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return tasks (VTODO) overlapping [start, end], sorted by date_start ASC.
 
         Same resolution and filtering pipeline as :meth:`get_all_events`, applied to VTODO
-        components. ``expand`` has the same meaning.
+        components. ``expand``, ``event_keys`` and ``uids`` have the same meaning.
         """
-        return self._collect(self._fetch_tasks, start, end, search, expand)
+        return self._collect(self._fetch_tasks, start, end, search, expand, event_keys, uids)
 
     def _collect(
         self,
-        fetch: Callable[[datetime, datetime, str | None], list[CalEvent]],
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None, list[str] | None], list[CalEvent]],
         start: datetime | None,
         end: datetime | None,
         search: str | None,
         expand: bool,
+        event_keys: list[str] | None,
+        uids: list[str] | None,
     ) -> list[CalEvent]:
         """Shared pipeline for the listing getters: resolve bounds, fetch, optionally expand, filter, sort."""
         resolved_start: datetime = start if start is not None else _DEFAULT_START
@@ -104,15 +129,22 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         resolved_start = to_utc(resolved_start)
         resolved_end = to_utc(resolved_end)
 
-        raw: list[CalEvent] = fetch(resolved_start, resolved_end, search)
+        raw: list[CalEvent] = fetch(resolved_start, resolved_end, search, event_keys, uids)
         if expand:
-            raw = self._expand_recurring(raw, resolved_start, resolved_end)
+            raw = self._expand_recurring(raw, resolved_start, resolved_end, fetch)
             raw = self._filter(raw, resolved_start, resolved_end, search)
         raw.sort(key=lambda e: e.date_start or _DEFAULT_START)
         self._stamp_calendar_tz(raw)
         return raw
 
-    def _fetch_tasks(self, start: datetime, end: datetime, search: str | None = None) -> list[CalEvent]:
+    def _fetch_tasks(
+        self,
+        start: datetime,
+        end: datetime,
+        search: str | None = None,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
+    ) -> list[CalEvent]:
         """Return raw VTODO CalEvent objects. Override in DB-backed sources."""
         return []
 
@@ -121,8 +153,16 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         events: list[CalEvent],
         start: datetime,
         end: datetime,
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None, list[str] | None], list[CalEvent]],
     ) -> list[CalEvent]:
-        """Expand recurring master events into individual occurrences."""
+        """Expand recurring master events into individual occurrences.
+
+        A detached occurrence that the expansion of its master does not generate, moved into the range from a slot
+        outside it, is kept while its slot still belongs to the series: a series shortened or made non-recurring
+        leaves its detached occurrences in the database. The masters not read with the range are read by UID with
+        ``fetch``. The detached occurrences without master (an invitation to some occurrences of a series only) are
+        kept. The date filter that follows keeps the ones in the range.
+        """
         singles: list[CalEvent] = []
         masters: list[CalEvent] = []
         overrides_by_uid: dict[str, list[CalEvent]] = {}
@@ -137,12 +177,67 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
 
         result: list[CalEvent] = list(singles)
         for master in masters:
-            result.extend(
-                self._rrule_engine.expand(
-                    master, start, end, overrides_by_uid.get(master.require_uid)
-                )
-            )
+            overrides: list[CalEvent] = overrides_by_uid.pop(master.require_uid, [])
+            occurrences: list[CalEvent] = self._rrule_engine.expand(master, start, end, overrides)
+            result.extend(occurrences)
+            expanded: set[int] = {id(occurrence) for occurrence in occurrences}
+            result.extend(self._in_series(master, [override for override in overrides if id(override) not in expanded]))
+        result.extend(self._without_master_read(overrides_by_uid=overrides_by_uid, singles=singles, fetch=fetch))
         return result
+
+    def _without_master_read(
+        self,
+        overrides_by_uid: dict[str, list[CalEvent]],
+        singles: list[CalEvent],
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None, list[str] | None], list[CalEvent]],
+    ) -> list[CalEvent]:
+        """Return the detached occurrences whose recurring master was not read with the range, reading the masters by
+        UID with ``fetch``: kept while their slot belongs to the series, or without master.
+
+        A single event with detached occurrences is a series made non-recurring: it keeps none of them.
+        """
+        single_uids: set[str | None] = {single.uid for single in singles}
+        unread: dict[str, list[CalEvent]] = {
+            uid: overrides for uid, overrides in overrides_by_uid.items() if uid not in single_uids
+        }
+        if not unread:
+            return []
+        masters: dict[str, CalEvent] = {
+            row.require_uid: row
+            for row in fetch(_DEFAULT_START, _DEFAULT_END_SEARCH, None, None, sorted(unread))
+            if row.recurrence_id is None
+        }
+        kept: list[CalEvent] = []
+        for uid, overrides in unread.items():
+            master: CalEvent | None = masters.get(uid)
+            kept.extend(overrides if master is None else self._in_series(master, overrides))
+        return kept
+
+    def _in_series(self, master: CalEvent, overrides: list[CalEvent]) -> list[CalEvent]:
+        """Return the detached occurrences whose slot the recurrence of their master still generates, none for a
+        master no longer recurring, whose expansion fails, or for a slot too far after its occurrence.
+
+        Detaching an occurrence adds its slot to the EXDATE of the master: the series is expanded without them, once
+        for all the slots.
+        """
+        near: list[CalEvent] = [
+            override
+            for override in overrides
+            if to_utc(override.require_recurrence_id) - to_utc(override.require_date_start) <= _MAX_SLOT_LEAD
+        ]
+        if master.recurrence_rule is None or not near:
+            return []
+        series: CalEvent = dataclasses.replace(master, recurrence_exceptions=[])
+        slots: list[datetime] = [to_utc(override.require_recurrence_id) for override in near]
+        try:
+            occurrences: list[CalEvent] = self._rrule_engine.expand(
+                master=series, start=min(slots), end=max(slots) + _SLOT_MARGIN
+            )
+        except (OverflowError, ValueError) as ex:
+            logger_calendar.warning("Detached occurrences of %s not listed, expansion failed: %s", master.uid, ex)
+            return []
+        generated: set[datetime] = {to_utc(occurrence.require_recurrence_id) for occurrence in occurrences}
+        return [override for override, slot in zip(near, slots) if slot in generated]
 
     def _filter(
         self,

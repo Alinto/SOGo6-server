@@ -226,7 +226,26 @@ class SyncEngine:
                 overrides.append(evt)
             else:
                 masters.append(evt)
+        SyncEngine._exclude_detached_slots(masters, overrides)
         return masters, overrides, keys
+
+    @staticmethod
+    def _exclude_detached_slots(masters: list[CalEvent], overrides: list[CalEvent]) -> None:
+        """Add the slots of the overrides to the EXDATE of their recurring master, as the source does when it inserts
+        an override.
+
+        A payload may leave them out (CalEventsSerializerIcal does): updating the master would lose them, and the slot
+        of an unchanged override would be expanded again whenever the override is out of the range read.
+        """
+        slots_by_uid: dict[str, list[datetime]] = {}
+        for override in overrides:
+            slots_by_uid.setdefault(override.require_uid, []).append(override.require_recurrence_id)
+        for master in masters:
+            if master.recurrence_rule is None:
+                continue
+            excluded: set[datetime] = {to_utc(exdate) for exdate in master.recurrence_exceptions}
+            missing: set[datetime] = set(slots_by_uid.get(master.require_uid, [])) - excluded
+            master.recurrence_exceptions = master.recurrence_exceptions + sorted(missing)
 
     def _update_sync_status(self, calendar: CalCalendar, status: CalendarSyncStatus, error: str | None = None) -> None:
         """Update sync_config with current status and timestamp."""

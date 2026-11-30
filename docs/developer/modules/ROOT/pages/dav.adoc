@@ -5,107 +5,45 @@ It runs as a separate process, deployable in its own container: heavy clients ke
 
 The server reuses the business modules of the REST API (xref:calendar.adoc[], xref:contact.adoc[]); only the protocol layer is specific to DAV.
 
-== Architecture overview
+== Architecture
 
 ----
   Client (CalDAV / CardDAV)
        |
        v
-  DavApp (WSGI, Flask)          only file depending on Flask
+  DavApp               WSGI (Flask), the only file depending on Flask
        |  DavRequest
        v
-  DavDispatcher                 configuration check, method -> handler, error -> HTTP status
-       |
-       v
-  DavHandler.handle             DavAuthenticator: Basic credentials -> DavContext, then process()
-       |
-       +-- DavOptionsHandler    OPTIONS
-       +-- DavPropfindHandler   PROPFIND
-       +-- ...                  one handler per HTTP method
-       |
-       v  DavResponse
-  DavApp -> WSGI response
-----
-
-**Responsibilities:**
-
-* *build_app* - Builds the application for both launchers, like the REST API: initialises the worker (configuration state, cache, agent client), creates the authenticator, the handlers and the dispatcher.
-* *DavApp* - Converts each Flask request into a `DavRequest`, hands it to the dispatcher and converts the `DavResponse` back. Redirects the well-known URIs. Turns off the Flask behaviours meant for web applications (see below).
-* *DavDispatcher* - Routes a request to the handler of its HTTP method. Answers 503 while SOGo is not configured, and the HTTP status of the error when the handler raises a `RequestException`, authentication included. A 401 always carries the Basic challenge, and an error tied to a condition of the protocol an XML body naming it (see <<error-bodies>>).
-* *DavAuthenticator* - Checks the Basic credentials of a request and builds its `DavContext` (see <<Authentication>>).
-* *DavLoginLimiter* - Counts the wrong passwords of each login in Redis and blocks the login once the limit of its domain is reached (see <<login-blocking>>).
-* *DavContext* - Configuration, account and cache client handed to `process` for one request: the DAV counterpart of Flask `g` in the REST API. The account (`DavAccount`) is the authenticated user, the alias of its login and the DAV root the request went through.
-* *DavHandler* - Abstract handler of one HTTP method. Its `handle` method, which handlers cannot override, gets the cache client of the worker, authenticates the request then calls `process`, the method each handler implements. Handlers only see `DavRequest`, `DavContext` and `DavResponse`, never Flask, so they are tested without a WSGI layer.
-* *DavOptionsHandler* - Answers OPTIONS with the `DAV` compliance classes and the `Allow` methods.
-* *DavPropfindHandler* - Answers PROPFIND with the properties of the resources (see <<PROPFIND>>).
-
-The DAV server never imports the REST layer (`app.api`): no Smorest, no JSON middleware, no `ApiBaseResponse`.
-
-=== Layers compared with the REST API and the Agent
-
-The DAV server follows the same layers as the other entry points (xref:1_4_archi_interfaces.adoc[], xref:agent.adoc[]).
-A handler deals with the protocol of one HTTP method (XML, `Depth`, `If-Match`, multistatus) whatever the resource targeted; the glue between modules and serializers lives in the `InterfaceDav*` classes, one per domain, next to the `InterfaceApi*` and `InterfaceAgent*` ones in `app/interface/<domain>/`.
-
-----
-  Flask (DavApp)
-       |
-       v
-  DavDispatcher        method -> handler, error -> HTTP status
+  DavDispatcher        configuration check, method -> handler, error -> HTTP status
        |
        v
   DavHandler.handle    authentication: DavAuthenticator, Basic credentials -> DavContext
        |
        v
-  DavHandler.process   protocol of the HTTP method: body, Depth, multistatus
-       |
+  DavHandler.process   protocol of one HTTP method: body, Depth, multistatus
+       |                 GET, HEAD, OPTIONS, PROPFIND, REPORT, DavNotAllowedHandler (405)
        v
-  DavResource          resource of the path, found by DavResourceResolver: properties, members
+  DavResource          resource of the path, found by DavResourceResolver: properties, members, content
        |
        v
   InterfaceDav*        glue between the modules, in app/interface/<domain>/
        |
        v
-  Module*              business logic
+  Module*              business logic, shared with the REST API and the Agent
 ----
 
-The handler never calls an interface: it does not know whether the path targets a principal, a calendar or a contact, and asks the resource (see <<Resources>>).
-A resource never calls a module or a manager: it reads the authenticated user of the account of the `DavContext`, loaded by `InterfaceAuthUser` during the authentication, or calls the `InterfaceDav*` of its domain.
-The resolver builds `InterfaceDavCalendar` and calls it to find a calendar; the home of the calendars calls it to list the calendars. The root and the principal only read the user and hand the interface down to their members. The address books are not served over DAV yet.
+The main building blocks:
 
-[cols="1,1,1,1"]
-|===
-| Layer | REST API | Agent | DAV
+* *build_app* - Builds the application for both launchers, like the REST API: worker initialisation, authenticator, handlers, dispatcher.
+* *DavApp* - Converts the Flask request into a `DavRequest` and the `DavResponse` back, redirects the well-known URIs, turns off the Flask behaviours meant for web applications (see <<flask>>).
+* *DavDispatcher* - Routes a request to the handler of its method. Answers 503 while SOGo is not configured, and the HTTP status of a `RequestException` raised by a handler, with an XML body when the error is a condition of the protocol (see <<error-bodies>>).
+* *DavHandler* - One handler per HTTP method. `handle`, which handlers cannot override, authenticates the request then calls `process`. Handlers only see `DavRequest`, `DavContext` and `DavResponse`: they are tested without WSGI layer.
+* *DavResource* - The resources of the DAV tree of the account (see <<Resources>>). A handler never calls an interface: it does not know whether the path targets a principal or a calendar, and asks the resource.
+* *InterfaceDavCalendar* - Reads the calendars and their events through `ModuleCalendar` and converts them with the serializers the resolver gives it (see <<calendar-objects>>). A resource never calls a module.
+* *DavTag* - The tags clients compare to find what changed (see <<tags>>).
+* *app/manager/dav/protocol* - The XML of WebDAV, CalDAV and CardDAV, without Flask nor business model (see <<xml>>).
 
-| Framework wrapper
-| `create_app` (Flask-Smorest)
-| `Agent` (Celery)
-| `DavApp` (Flask)
-
-| Routing
-| blueprints
-| `Agent` job handlers
-| `DavDispatcher`
-
-| Protocol
-| `MethodView` and schemas
-| `Job`
-| `DavHandler`, with `app/manager/dav/protocol` for the XML
-
-| Target of the request
-| -
-| -
-| `DavResource*`, found by `DavResourceResolver`
-
-| Glue between modules
-| `InterfaceApi*`
-| `InterfaceAgent*`
-| `InterfaceDav*`
-
-| Business logic
-| `Module*`
-| `Module*`
-| `Module*`
-|===
+The DAV server follows the layers of the other entry points (xref:1_4_archi_interfaces.adoc[], xref:agent.adoc[]): `InterfaceDav*` live next to `InterfaceApi*` and `InterfaceAgent*`. It never imports the REST layer (`app.api`): no Smorest, no JSON middleware, no `ApiBaseResponse`.
 
 == Routes
 
@@ -114,275 +52,227 @@ The resolver builds `InterfaceDavCalendar` and calls it to find a calendar; the 
 | Path | Behaviour
 
 | `/dav/` and below, `/SOGo/dav/` and below
-| The methods of `DAV_METHODS` (`app/dav/DavConst.py`) are forwarded to the dispatcher. Any other method is answered 405 with an `Allow` header listing them. `/SOGo/dav/` (`DAV_SOGO5_ROOT_PATH`) is the root of SOGo 5, served for the clients set up on it (see <<sogo5-root>>).
+| The methods a DAV client may send (`DAV_RECOGNIZED_METHODS`, `app/dav/DavConst.py`) go to the dispatcher. The methods served (`DAV_SERVED_METHODS`) go to their handler, the other ones, as PUT while the calendars are read only, are answered 405 with the methods of the resource. Any other method is answered 501 (RFC 9110 section 15.6.2).
 
 | `/.well-known/caldav`, `/.well-known/carddav`
-| 301 redirect to `/dav/` whatever the method (RFC 6764 section 5). The redirect is sent with `Cache-Control: no-cache`, so that clients follow the DAV root if a deployment moves it.
+| 301 to `/dav/` whatever the method (RFC 6764 section 5), with `Cache-Control: no-cache`.
 |===
 
-`DAV_METHODS` lists the methods served, each one by its own handler: it feeds the routes, the `Allow` header of OPTIONS and of 405 responses. Serving a new method means adding its handler in `build_app` and the method to `DAV_METHODS`; a unit test checks that both match.
+Serving a new method means adding its handler in `build_app` and the method to `DAV_SERVED_METHODS`; a unit test checks that both match.
+The handlers get the path relative to the root of the request, percent-decoded: `/dav/alice%40example.org/` and `/SOGo/dav/alice%40example.org/` both reach them as `alice@example.org/`.
 
-The path given to the handlers is relative to the root of the request (`DavRequest.root`) and percent-decoded: `/dav/alice%40example.org/` and `/SOGo/dav/alice%40example.org/` both reach them as `alice@example.org/`.
-`/SOGo/dav/` is kept for backward compatibility with SOGo 5: the clients of an account set up on SOGo 5 go on using their URLs, without setting the account up again (see <<sogo5-root>>).
-
+[[Resources]]
 == Resources
 
-A path below the root targets a resource of the DAV tree of the account of the request. The tree below `/SOGo/dav/` is the same, its paths starting with that root (see <<sogo5-root>>). The tree only holds the resources of that account: the other accounts are neither listed nor reachable.
+A path below the root targets a resource of the tree of the account of the request; the other accounts are neither listed nor reachable.
 
 ----
-  /dav/                              DavRootResource             member: the principal of the account
+  /dav/                              DavRootResource             member: the principal
   /dav/<account>/                    DavPrincipalResource        members: the two homes
-  /dav/<account>/Calendar/           DavCalendarHomeResource     members: the calendars of the user
-  /dav/<account>/Calendar/<name>/    DavCalendarResource         calendar, read only, without member yet
+  /dav/<account>/Calendar/           DavCalendarHomeResource     members: the calendars
+  /dav/<account>/Calendar/<name>/    DavCalendarResource         calendar, read only, members: its objects
+  /dav/<account>/Calendar/<name>/<key>.ics
+                                     DavCalendarObjectResource   calendar object, read only
   /dav/<account>/Contacts/           DavAddressBookHomeResource  home of the address books
 ----
 
-`<account>` is the login of the Basic authentication, followed by `!<alias>` for an account signed in with an alias (see <<account-alias>>).
-`<name>` is `personal` for the default calendar (`DAV_DEFAULT_COLLECTION`, given by the resolver to `InterfaceDavCalendar`, which names the calendars) and the key of the calendar for the other ones: SOGo 5 named the default calendar `personal`, and the clients of an account set up on SOGo 5 keep their URLs (see <<calendars>>). The address books are not served over DAV yet.
+* `<account>` is the Basic login, followed by `!<alias>` for an account signed in with an alias (see <<account-alias>>).
+* `<name>` is `personal` for the default calendar (`DAV_DEFAULT_COLLECTION`), the key of the calendar otherwise (see <<calendars>>).
+* `<key>` is the key of a calendar object (see <<calendar-objects>>).
 
-* *DavPath* - Builds the paths of the tree of an account (`DavAccount`), from the root of the request, its user and the alias of its login, and normalizes the paths of the requests to compare them: the only class knowing the layout of the URLs. A normalized path ends with `/` and has no empty segment. Its account is read as the Basic login: the domain is case-insensitive, the local part is not, and the alias is kept as is.
-* *DavResource* - Abstract resource of an account, built with the `DavAccount` of the request, and with the interface a resource needs to list its members: its path, its properties by name (`properties()`), and its members (`children()`), listed by a PROPFIND with `Depth: 1`. `properties()` gives the properties of every resource, `resourcetype` and `current-user-principal`, followed by the own properties of the resource.
-* *DavPrincipalResource* - The principal of the account (RFC 3744), which is also the collection holding the two homes. Its properties are the paths of the account, `principal-URL` and the homes of its calendars and address books (`calendar-home-set`, `addressbook-home-set`), followed by the properties converted from the user by `UserSerializerDavProps`.
-* *DavCalendarHomeResource*, *DavAddressBookHomeResource* - The homes; their only own property is their name (`displayname`). The home of the calendars lists the calendars of the user through `InterfaceDavCalendar`.
-* *DavCalendarResource* - A calendar of the user (see <<calendars>>).
-* *DavResourceResolver* - Finds the resource of a path among the paths of the account, and builds it from the `DavContext` and `InterfaceDavCalendar`. Any other path, of another user or another alias included, is answered 404 (`ERROR_DAV_RESOURCE_NOT_FOUND`), which does not disclose whether the account exists.
+*DavPath* is the only class knowing the layout of the URLs: it builds the paths of an account and normalizes the paths of the requests. *DavResourceResolver* finds the resource of a path and builds `InterfaceDavCalendar`; any other path, of another account included, is answered 404, which does not disclose whether the account exists.
+
+A resource gives its properties by name (the ones of every resource, `resourcetype` and `current-user-principal`, then its own ones), its members (`children()`, for `Depth: 1`), the members a report names by href (`resources_named()`), its content when it has one, and the methods it serves (`methods()`, listed by OPTIONS and by a 405). `getcontentlength` is computed only when it is asked.
+
+The properties of a business model are never built by hand: a serializer of `app/dav/serializer`, `<Model>SerializerDavProps`, converts it. These serializers belong to the DAV server, neither to the protocol package, which knows no business model, nor to the modules, which return business objects and the formats of their domain (iCalendar, vCard). The interface converts what it reads with the serializer given by the resolver, typed on the `Serializer` contract, so that it does not depend on `app/dav`:
+
+* *CalCalendarSerializerDavProps* - A calendar into the properties of its collection.
+* *CalEventsSerializerDavProps* - The rows of a calendar object into the properties of its resource.
+* *UserSerializerDavProps* - The user into the properties of its principal: `displayname`, and `calendar-user-address-set` with its mail address then its aliases, so that an invitation sent to an alias is matched to the principal.
 
 [[calendars]]
 === Calendars
 
-The home of the calendars lists all the calendars owned by the user, whatever their source (local, ICS or CalDAV subscription), through `InterfaceDavCalendar.get_all_calendars`.
-The calendars shared by other users are not listed, and their keys are not found: the interface asks the module for the calendars the user owns only (`ModuleCalendar.get_all_owned_calendars`, which does not read the shares), and looks a name up among the listed calendars only (`InterfaceDavCalendar.get_calendar`). Listed, a default calendar shared by another user would take the path of `personal`, held by the default calendar of the user.
+The home lists the calendars owned by the user, whatever their source (local, ICS or CalDAV subscription). The calendars shared by other users are neither listed nor found: a default calendar shared by another user would take the path `personal`, held by the default calendar of the user.
 
-The default calendar is listed as `personal`, as on SOGo 5: DAVx5 and the Apple clients read the home again at each sync, and a calendar found under another name would be deleted and created again on the device. A request may also name it by its key, and gets the path it asked for. The name is case-sensitive.
+The default calendar is `personal`, as on SOGo 5: DAVx5 and the Apple clients read the home at each sync, and a calendar found under another name would be deleted and created again on the device. A request may also name it by its key.
 
-The resource gives the `resourcetype`, `collection` and `calendar` (RFC 4791 section 4.2).
-The properties of a calendar are converted by `CalCalendarSerializerDavProps` (see <<business-model-properties>>):
+Properties: `displayname`, `calendar-description` and the Apple `calendar-color` when set, `getctag` (see <<tags>>), `supported-calendar-component-set` (`VEVENT`, `VTODO`), `calendar-timezone` (the VTIMEZONE written by `CalCalendarTimezoneSerializerIcal` of the calendar module, UTC for an unknown time zone), and the privileges `read` and `read-free-busy` (RFC 3744, RFC 4791 section 6.1.1): the calendars are not written over DAV yet, clients show them read only.
 
-* `displayname`, `calendar-description` (when set) and the Apple `calendar-color` (when set).
-* `getctag` of CalendarServer - the `ctag` of the calendar, changed with every object of the calendar: clients compare it before syncing.
-* `supported-calendar-component-set` - `VEVENT` and `VTODO` (`DAV_CALENDAR_COMPONENTS`).
+[[calendar-objects]]
+=== Calendar objects
 
-`InterfaceDavCalendar` adds:
+A calendar object holds the rows of one UID as the calendar module stores them (RFC 4791 section 4.1): a recurring master with its detached occurrences, a single event, a task, or the occurrences of an invitation to some occurrences only. `InterfaceDavCalendar` calls it an event, as the calendar module does. Its path is `<key>.ics`, `<key>` being the key of its first row, the one the REST API uses: the master, or the first occurrence without master. The key of a detached occurrence whose master exists names no object: 404.
 
-* `calendar-timezone` - the time zone of the calendar, as a VCALENDAR holding its VTIMEZONE alone (RFC 4791 section 5.2.2), written by `CalCalendarTimezoneSerializerIcal` of the calendar module: the DAV server does not write iCalendar itself. An unknown time zone is written as UTC. The VTIMEZONE of a time zone is built once per process.
+A series shortened or made non-recurring leaves its detached occurrences in the database. The listings do not show them, but the rows of an object are written as they are stored, like in an export: the clients show them until they are deleted. The rows are not filtered: for a shortened series, the expansion, in UTC, cannot tell them for sure from the occurrences of a series imported with a time zone, which must not be lost.
 
-`DavCalendarResource` adds:
+The rows are read with the listings of the calendar module, `ModuleCalendar.get_all_events` and `get_all_tasks`, as stored (`expand=False`), for one calendar:
 
-* `supported-privilege-set` (RFC 3744 section 5.3) - `read`, which aggregates the `read-free-busy` privilege of CalDAV (RFC 4791 section 6.1.1).
-* `current-user-privilege-set` (RFC 3744 section 5.4) - `read` and `read-free-busy`, an aggregate privilege being listed with the privileges it holds. The calendars are not written over DAV yet: clients show them read only instead of failing on each change.
+* *Objects named by their keys* (GET, PROPFIND on an object, `calendar-multiget`) - the rows of the keys are read (`event_keys`), then the rows of their UIDs (`uids`), by batches of 200 keys: a client syncing a large calendar by small batches never reads the whole calendar, and a body naming thousands of hrefs never builds one huge query.
+* *The objects of a calendar* (PROPFIND with `Depth: 1`) - the rows of the calendar are read at once, then grouped by UID.
 
-OPTIONS does not announce `calendar-access` yet: it promises every requirement of CalDAV (RFC 4791 sections 2 and 5.1), among which the calendar reports, the ETags and `supported-report-set`. It is announced once they are served. Thunderbird does not need it to add a calendar.
+What is read is kept for the request: an allprop on a calendar reads the database once, whatever the number of its objects.
 
-[[account-alias]]
-=== Account alias: one address book per account (macOS Contacts)
+Properties: `getcontenttype` (`text/calendar; charset=utf-8`), `getetag` (see <<tags>>), `getcontentlength`.
+The content is the VCALENDAR of the rows, written by `CalObjectSerializerIcal` of the calendar module, without the header of the calendar nor METHOD. The `DTSTAMP` of a component is the last update of its row (RFC 5545 section 3.8.7.2), so that the content does not change between two writes. The dates are written in UTC, without VTIMEZONE, and those of an all-day event (`DTSTART`, `DTEND`, `DUE`, `RECURRENCE-ID`, `UNTIL`, `RDATE`, `EXDATE`) as `DATE` values, but for an `EXDATE` at another time than the start of the event, which excludes no occurrence. The slot of a detached occurrence, in the EXDATE of its series in the database, is not written as an `EXDATE`, and its `RECURRENCE-ID` has the type of the `DTSTART` of the series (see xref:calendar.adoc[]). The iCalendar of the calendar module is completed in a later step.
 
-macOS Contacts syncs a single address book per CardDAV account and picks it through its own discovery: it ignores the principal URL of a configuration profile, follows `current-user-principal`, and tells its accounts apart by login.
-To sync several address books, the user adds one account per address book, with the login `<login>!<alias>`, `<alias>` being the key of the address book.
+[[tags]]
+=== Tags
 
-The authentication, the paths and the resolution handle the alias as a part of the account, without reading it as an address book:
+Clients sync in two steps: they compare the change tag of a calendar (`getctag` of CalendarServer) with the one they kept, and when it changed, list the entity tags of its objects (`getetag`) and fetch only the objects whose entity tag changed. A later write will also send the entity tag in `If-Match`, so that it does not overwrite a change made meanwhile.
 
-* *Authentication* - `DavAuthenticator` splits the alias off before any other check: the password, the blocking counters and the onboarding are the ones of the login. The alias is kept in the account of the context (`DavAccount.alias`). An empty login or alias, or an alias with a character refused in a login, is refused like a wrong password. `!` is always the separator: a login can never contain it.
-* *Paths* - the principal of the account is `/dav/<login>!<alias>/`, and every path of its tree derives from it: `current-user-principal`, `principal-URL` and the homes keep the alias, so that macOS stays on the tree of that account.
-* *Resolution* - an account with an alias only reaches the tree of that alias, an account without alias only the canonical tree. The alias of the path is compared as is, case included.
+`DavTag` computes both, for every kind of collection and resource, without storing anything:
 
-The alias is not checked at sign-in: an alias that is not the key of an address book of the user gives an account without address book, which discloses nothing.
-The calendars of the account are not restricted: Calendar on macOS syncs several calendars per account.
+* *Change tag of a collection* - the revision kept by the module, incremented by every write of a member (`CalCalendar.ctag`).
+* *Entity tag of a resource* - a digest of its rows as they are stored (`CalEventSerializerDict`, without the fields computed when a row is read), whatever their order. It changes with any change of any row, even two writes within the same second, which the update time would miss on MariaDB (`DATETIME`, precise to the second), and needs no change to the database schema.
 
-[[sogo5-root]]
-=== Root of SOGo 5
+== Methods
 
-SOGo 5 served DAV under `/SOGo/dav/`. The clients of an account set up on SOGo 5 keep their URLs, and moving to SOGo 6 does not require setting the accounts up again: DAVx5 and the Apple clients read the home again at each sync and compare the hrefs with the URLs they keep, a calendar found under another href being deleted and created again on the device.
+=== PROPFIND
 
-The server answers under both roots, `/dav/` and `/SOGo/dav/` (`DAV_SOGO5_ROOT_PATH`), and the paths of a response start with the root of its request: `href`, `current-user-principal`, `principal-URL` and the homes. `DavApp` sets the root from the route (`DavRequest.root`), the authentication keeps it in the account of the context (`DavAccount.root`), and `DavPath` builds every path from it.
+A multistatus, 207 in `application/xml`: one response for the resource of the path and, with `Depth: 1`, one for each of its members (RFC 4918 section 9.1).
 
-* A redirect to `/dav/` would not do: the clients keep the URLs they stored, and a PROPFIND or a REPORT redirected with 301 or 302 may be sent again as a GET.
-* A rewrite by the reverse proxy would not either: the hrefs of the bodies would still start with `/dav/`.
+* *Depth* - `0` or `1`. `infinity`, which a request without `Depth` stands for, is refused with 403 and `DAV:propfind-finite-depth`: listing a whole tree would read every calendar of the account. Another value is answered 400.
+* *prop* - the properties found in a 200 propstat, the other ones in a 404 propstat. *propname* - the names only. *allprop* - the properties defined by WebDAV (`DAV_ALLPROP_PROPERTIES`), plus the include element; a request without body is an allprop. The other specifications ask clients to name their properties.
 
-The well-known URIs still lead to `/dav/`: only the accounts set up on SOGo 5 use `/SOGo/dav/`.
+=== GET, HEAD and OPTIONS
 
-The `principal-URL` of a user follows the root of the request, as it follows the alias of the login (see <<account-alias>>): the same user has one principal URL per root and alias, where RFC 3744 section 4.2 asks for a single one.
-The deviation is assumed:
+GET answers the content of a calendar object, with its `ETag`, the same as its `getetag`. A GET on a collection is answered 405 (RFC 4918 section 9.4 leaves it to the server). HEAD is answered as GET, the WSGI layer dropping the body.
 
-* A client sees only the URLs of the tree it was set up on. Given a `principal-URL` under `/dav/`, a client set up on SOGo 5 could move to the `/dav/` tree at its next discovery, where its calendars have other hrefs and would be created again.
-* The principal URL identifies the principal in the ACL requests (RFC 3744 section 8.1), which are not served: the `access-control` class is not announced. Serving them will require comparing principal URLs regardless of their root and alias.
+OPTIONS lists in `Allow` the methods of the resource of the path: `OPTIONS, PROPFIND` on a collection, plus `REPORT` on a calendar, plus `GET, HEAD` on a calendar object.
+It does not announce `calendar-access` yet: the class promises every requirement of CalDAV, `calendar-query` and `supported-report-set` included (RFC 4791 sections 2 and 5.1). Thunderbird needs neither.
 
-The other parts of the SOGo 5 URLs, as the login in the account segment, the names of the calendars other than `personal` and the names of the objects, depend on the data kept by the migration and are not covered here.
+=== REPORT calendar-multiget
 
-[[business-model-properties]]
-=== Properties of a business model
+The report with which Thunderbird reads the objects whose entity tag changed (RFC 4791 section 7.9): for each href, in the order of the request, the properties asked. On a calendar object, the report answers the object itself.
 
-The properties of a business model are never built by hand: a serializer of `app/dav/serializer`, named `<Model>SerializerDavProps`, converts the model into its properties, by name in Clark notation.
-These serializers belong to the DAV server:
+* *calendar-data* - the VCALENDAR of the object, as GET answers it, written only when it is asked; a PROPFIND never answers it (RFC 4791 section 9.6).
+* *href* - an href naming no object of the calendar, of another account or the calendar itself included, gets its own 404 response.
+* *Depth* - ignored, as the report requires.
 
-* not to `app/manager/dav/protocol`, which knows no business model: they depend on the models and on the choices of the server (properties exposed), which a DAV client does not share;
-* not to the modules, which return business objects and the formats of their domain (iCalendar, vCard), never DAV properties.
+With an `expand` element, `calendar-data` holds the instances of the object over its time range (RFC 4791 section 9.6.5), as the listings of the calendar module expand them (`expand=True`, with the `uids` of the objects named, read at once): one component per instance, the occurrences with their `RECURRENCE-ID`, every date in UTC. `CalObjectInstancesSerializerIcal` writes them without `RRULE`, `RDATE` nor `EXDATE`, which the occurrences of a listing keep for the REST API; their `RECURRENCE-ID` have the type of the `DTSTART` of the series, known from the rows of the object. An object without instance in the range gets its `calendar-data` in a 404 propstat: a VCALENDAR without component is not valid (RFC 5545 section 3.6).
+The range is limited as the one of a listing (`MAX_EVENT_FETCH_DAYS`, 400 beyond). A listing keeps both bounds of the range, and every occurrence of a task without due date since the first one: `InterfaceDavCalendar` keeps the instances that overlap the range as RFC 4791 section 9.9 defines it, its end excluded. An event ending at the start of the range or starting at its end, and a task without due date starting before the range, are not answered.
+The elements restricting the components or the properties (`comp`, `prop`, `limit-recurrence-set`) are ignored.
 
-A model read through an interface is converted by that interface, with the serializer the resolver gives to its constructor: the interface returns DAV properties without depending on `app/dav`, its parameter being typed on the `Serializer` contract. The interface adds the values written in a format of the domain by a serializer of the module, as the time zone of a calendar.
-The properties depending on the account and not on the model only, as the paths, are added by the resource.
-
-* *CalCalendarSerializerDavProps* - Converts a calendar into the properties of its collection, given to `InterfaceDavCalendar` by the resolver (see <<calendars>>).
-* *UserSerializerDavProps* - Converts the user of the `DavContext` into the properties of its principal, applied by `DavPrincipalResource`: its name (`displayname`) and its mail address followed by its aliases (`calendar-user-address-set`, as `mailto:` URIs), so that an invitation sent to an alias is matched to the principal. `alternate-URI-set` and `group-membership`, required by RFC 3744 section 4, are empty.
-
-[[PROPFIND]]
-== PROPFIND
-
-`DavPropfindHandler` answers a PROPFIND (RFC 4918 section 9.1) with a multistatus, 207 in `application/xml`: one response for the resource of the path and, with `Depth: 1`, one for each of its members.
-
-* *Depth* - `0` or `1`. `infinity`, which a request without `Depth` stands for, is refused with 403 and the condition `DAV:propfind-finite-depth` (`ERROR_DAV_PROPFIND_INFINITE_DEPTH`), as RFC 4918 section 9.1.1 allows: listing a whole tree would read every calendar and address book of the account. Any other value is malformed (RFC 4918 section 10.2) and answered 400 (`ERROR_DAV_DEPTH_INVALID`).
-* *prop* - the properties asked: the ones of the resource in a 200 propstat, the other ones in a 404 propstat.
-* *propname* - the names of all the properties of the resource, without their value.
-* *allprop* - the properties defined by WebDAV (`DAV_ALLPROP_PROPERTIES`, RFC 4918 section 15), plus the ones of the include element. A request without body is an allprop. The other specifications ask not to return their properties in an allprop (RFC 3744, RFC 4791, RFC 6352, RFC 6638), and RFC 5397 leaves `current-user-principal` to the server: clients ask for them by name.
-
-A property shows up once per resource, even when asked twice.
+Another report, as `calendar-query` or `sync-collection`, is refused with 403 and `DAV:supported-report` (RFC 3253 section 3.6); a REPORT on a resource that is not a calendar is answered 405. DAVx5 and the Apple clients will need `calendar-query`, `sync-collection` and `supported-report-set`.
 
 [[error-bodies]]
 === Error bodies
 
-An error tied to a precondition or a postcondition of the protocol is answered with an XML body naming the condition (RFC 4918 section 16):
+An error tied to a condition of the protocol is answered with an XML body naming it (RFC 4918 section 16): `DAV:propfind-finite-depth`, `DAV:supported-report`. A handler only raises its `RequestException`; the dispatcher looks the condition up and writes the body. The other errors have no body.
 
 ----
 <D:error xmlns:D="DAV:"><D:propfind-finite-depth /></D:error>
 ----
 
-A handler only raises its `RequestException`: the dispatcher looks the error up in its table of conditions, and writes the body with `DavErrorSerializerXml`. The other errors have no body.
+== Special cases
 
+[[account-alias]]
+=== Account alias: one address book per account (macOS Contacts)
+
+macOS Contacts syncs a single address book per CardDAV account, follows `current-user-principal` whatever the configuration profile says, and tells its accounts apart by login. To sync several address books, the user adds one account per address book, with the login `<login>!<alias>`, `<alias>` being the key of the address book.
+
+* *Authentication* - the alias is split off before any other check: the password, the blocking counters and the onboarding are the ones of the login. An empty alias, or one with a character refused in a login, is refused like a wrong password. `!` can never be part of a login.
+* *Paths* - the principal is `/dav/<login>!<alias>/` and every path derives from it, so that macOS stays on the tree of that account. An account with an alias only reaches the tree of that alias, compared as is.
+
+The alias is not checked at sign-in: an alias that is not the key of an address book gives an account without address book, which discloses nothing. The calendars are not restricted.
+
+[[sogo5-root]]
+=== Root of SOGo 5
+
+SOGo 5 served DAV under `/SOGo/dav/`. DAVx5 and the Apple clients compare the hrefs with the URLs they keep, a calendar found under another href being deleted and created again on the device: the server answers under both roots, `/dav/` and `/SOGo/dav/` (`DAV_SOGO5_ROOT_PATH`), and the paths of a response start with the root of its request. Neither a redirect (a PROPFIND redirected may be sent again as a GET) nor a rewrite by the reverse proxy (the hrefs of the bodies would still start with `/dav/`) would do. The well-known URIs lead to `/dav/`.
+
+The `principal-URL` follows the root and the alias, where RFC 3744 section 4.2 asks for a single one per principal. The deviation is assumed: a client sees only the URLs of the tree it was set up on, and the ACL requests, which identify principals by URL, are not served. Serving them will require comparing principal URLs regardless of their root and alias.
+
+The login in the account segment, the names of the calendars other than `personal` and the names of the objects depend on the data kept by the migration.
+
+[[xml]]
 == XML protocol
 
-The XML of WebDAV, CalDAV and CardDAV is read and written in `app/manager/dav/protocol`, with the `xml.etree` module of the standard library: no DAV library. The package depends neither on Flask nor on the DAV server, so that a DAV client can reuse it.
-As for the calendars and the contacts, the messages are models (`model/`) converted by serializers (`serializer/`): the DAV server builds and reads objects, never XML.
-Element and property names use the Clark notation of ElementTree, `\{namespace\}name`, for instance `{DAV:}displayname`.
+`app/manager/dav/protocol` reads and writes the XML with the `xml.etree` module of the standard library, without DAV library. It depends neither on Flask nor on the DAV server, so that a DAV client can reuse it. The messages are models (`model/`) converted by serializers (`serializer/`): the DAV server never handles XML. Names use the Clark notation, `\{namespace\}name`, for instance `{DAV:}displayname`.
 
-* *PropfindRequest* - The properties asked by a PROPFIND: all of them (allprop, with the extra ones of its include element), their names only (propname), or a list (prop).
-* *DavMultistatus* - The responses of a multistatus, one *DavPropResponse* per resource: its path, the properties found with their value, the names of the missing ones. A value is a text, or a value written as child elements: *DavHrefs* (references to resources), *DavResourceType*, *DavComponentSet* (`comp` elements of `supported-calendar-component-set`), *DavPrivilegeSet* (`privilege` elements of `current-user-privilege-set`), *DavSupportedPrivilegeSet* (tree of *DavSupportedPrivilege* of `supported-privilege-set`, each one with its description and the privileges it aggregates).
-* *DavError* - The body of an error response: the name of the condition the request failed (see <<error-bodies>>).
-* *PropfindRequestDeserializerXml* - Reads a PROPFIND body. A PROPFIND without body asks for all the properties (RFC 4918 section 9.1). A malformed body, or a body declaring a document type, is refused with 400 (`ERROR_DAV_XML_INVALID`). The body is given to the parser by chunks of 4 KB, so that a document type stops the parse at the end of its chunk; expat bounds the expansion of the entities of that chunk. Unknown elements are ignored, as WebDAV requires for its extensions (RFC 4918 section 17).
-* *DavMultistatusSerializerXml* - Writes a multistatus: for each resource, the properties found in a 200 propstat and the missing ones in a 404 propstat. An href is the percent-encoded path of the resource, `@` kept as is. The characters XML 1.0 forbids, as the control characters, are removed from the text values.
-* *DavErrorSerializerXml* - Writes an error body: an `error` element holding the condition as an empty element (RFC 4918 section 16).
+* *Requests* - `PropfindRequest` (allprop, propname or prop), `CalendarMultigetRequest` (properties, hrefs, `expand` as a `DavTimeRange`), read by their `*DeserializerXml`. Unknown elements are ignored (RFC 4918 section 17).
+* *Responses* - `DavMultistatus`, one `DavPropResponse` per resource (properties found, missing ones, or a status of the resource), and `DavError`, written by their `*SerializerXml`. An href is the percent-encoded path, `@` kept as is; the characters XML 1.0 forbids are removed from the text values.
+* *DavXmlParser* - Refuses a malformed body or a document type with 400 (`ERROR_DAV_XML_INVALID`). The body is parsed by chunks of 4 KB, so that a document type stops the parse at the end of its chunk.
 
-The namespaces get fixed prefixes (`D:` WebDAV, `C:` CalDAV, `CR:` CardDAV, `CS:` CalendarServer, `IC:` Apple iCal), which keep the logs of the clients readable. They are registered once, when the package of the serializers is loaded: ElementTree keeps them in a registry shared by the whole process.
+The namespaces get fixed prefixes (`D:`, `C:` CalDAV, `CR:` CardDAV, `CS:` CalendarServer, `IC:` Apple iCal), registered once per process, which keep the logs of the clients readable.
 
 == Authentication
 
-DAV clients authenticate with HTTP Basic and send their credentials with every request: there is no session.
-Every request is authenticated, OPTIONS included: `DavHandler.handle` calls the authenticator before `process`, so that no handler can skip it.
-The REST API authenticates in a Flask middleware run before its views; the DAV server reduces Flask to a single route, and the base handler plays that role.
+DAV clients send their Basic credentials with every request, without session. Every request is authenticated, OPTIONS included: `DavHandler.handle` calls the authenticator before `process`.
+The credentials are checked against the user sources at every request, like the REST API does for a voucher (`InterfaceAuthUser.check_user`), without cache: a password changed or an account disabled is refused from the next request on.
 
 [cols="1,3"]
 |===
 | Case | Answer
 
 | Connection without TLS
-| 403, without challenge. Basic credentials travel in clear: RFC 4918 section 20.1 forbids both using them and sending the Basic challenge on an insecure connection.
+| 403, without challenge: RFC 4918 section 20.1 forbids Basic credentials on an insecure connection.
 
 | Credentials missing, malformed or refused
-| 401 with `WWW-Authenticate: Basic realm="SOGo", charset="UTF-8"`, so that the client asks for the password again.
+| 401 with `WWW-Authenticate: Basic realm="SOGo", charset="UTF-8"`.
 
 | Login altering the user source queries, empty password
-| 401, like a wrong password, before the user source is queried. See <<login-checks>>.
+| 401, before the user source is queried (see <<login-checks>>).
 
 | Login blocked after too many wrong passwords
-| 429, before the user source is queried, even with the right password. See <<login-blocking>>.
+| 429, before the user source is queried, even with the right password (see <<login-blocking>>).
 
 | Domain authenticated by an identity provider (`SOGO_D_AUTH_TYPE` other than `plain`)
-| 403, before the user source is queried. The user source password would bypass the provider and its second factor.
-Checked again with the domain of the account found in the user source, when it differs from the domain of the login: the password has then been checked, and the refusal is answered 401 and counted like a wrong password, so that the answer does not tell whether the password is right.
+| 403: the password would bypass the provider and its second factor. When the domain of the account found differs from the one of the login, the refusal comes after the password check: 401, counted as a wrong password.
 
-| Login refused by the domain rules (no domain while `SOGO_S_DOMAINLESS_LOGIN` is off, unknown domain while `SOGO_S_REJECT_UNKNOWN_DOMAIN` is on)
-| 401, like a wrong password, before the user source is queried. `ModuleAuth` raises this refusal without error code: the web sign-in answers it 500, that DAV clients would not take for a wrong login.
+| Login refused by the domain rules (`SOGO_S_DOMAINLESS_LOGIN`, `SOGO_S_REJECT_UNKNOWN_DOMAIN`)
+| 401, like a wrong password.
 
 | User who never signed in
-| Onboarded by its first request, like at the first web sign-in: profile, personal calendar and address book, special mail folders. See <<onboarding>>.
-
-| Onboarding running in another request for more than 10 seconds
-| 503, so that the client tries again. See <<onboarding>>.
+| Onboarded by its first request (see <<onboarding>>); 503 while another request has been onboarding it for 10 seconds.
 |===
-
-The credentials are checked against the user sources on every request, like the REST API does for the user of a voucher: `DavAuthenticator` calls `InterfaceAuthUser.check_user`, then `InterfaceAuthUser.onboard_user_and_fill_info` once the domain of the account is checked.
-Logins with or without domain follow the same rules as the web sign-in.
-There is no cache: a password changed or an account disabled in the user source is refused from the next request on.
 
 [[onboarding]]
 === First connection
 
-A user can add the account to a client before ever signing in to the web interface. The first request onboards the user like the first web sign-in, with the same code (`InterfaceAuthUser.onboard_user_and_fill_info`): profile, personal calendar and address book, special mail folders.
-The onboarding comes after the check of the domain of the account: an account whose domain refuses passwords is not onboarded, and its password is not sent to the mail server. The DAV server onboards with the settings of the domain of the account.
+A user can add the account to a client before ever signing in to the web interface: the first request onboards the user with the code of the web sign-in (`InterfaceAuthUser.onboard_user_and_fill_info`), after the check of the domain of the account.
+Clients adding an account send several requests at once: the onboarding runs under a Redis lock per user (`onboarding_lock:<login>`, 60 seconds, longer than the gunicorn worker timeout). The other requests wait, and give up after 10 seconds with 503. A user whose profile has its folders goes on without reading the lock; without Redis, the requests of a user not onboarded yet fail with 500.
 
-Every request, DAV or web sign-in, reads the profile first. Its folders are set once the personal calendar and address book exist: with folders, the request goes on without reading the lock.
-
-Clients adding an account often send several requests at once. The onboarding runs under a Redis lock per user (`onboarding_lock:<login>`, `SET NX`, 60 seconds): the other requests of the user wait until it is released, checking every 0.2 seconds, and give up after 10 seconds with `ERROR_LOGIN_ONBOARDING_RUNNING` (503).
-The time to live frees the lock of a worker killed during the onboarding: it is longer than the gunicorn worker timeout (30 seconds by default).
-
-Known limits, rare cases left as is:
-
-* An onboarding failing once the profile is created is not resumed, like at the web sign-in: the profile keeps no folders, and each request of the user then reads the lock.
-* A request losing the race for the lock waits for the request holding it: if that one fails before creating the profile, the waiting one fails as well. The next request onboards the user.
-* The lock key is the login as sent: two spellings of an account differing by their case do not share it.
-* The lock is released by a read then a deletion, not atomically.
-* Waiting requests hold their worker, up to 10 seconds.
+Rare cases left as is: an onboarding failing after the profile is created is not resumed (each request then reads the lock); the lock key is the login as sent, case included; the lock is released by a read then a deletion; waiting requests hold their worker.
 
 [[login-checks]]
 === Login and password checks
 
-The login is inserted in the LDAP filters and DNs, and in the SQL queries of the user sources. Before they are queried, `DavAuthenticator` refuses the logins with:
+The login is inserted in LDAP filters and DNs and in SQL queries. Before they are queried, `DavAuthenticator` refuses a login with a space, a non-printable character, a leading `#` (hexadecimal BER in a DN, RFC 4514 section 2.4), a character of `DAV_LOGIN_FORBIDDEN_CHARS` (the LDAP specials `* ( ) \ , = ; < > "`, and `/`, the login being a segment of the path), or more than one `@`.
+`+` is accepted for subaddresses; with an LDAP source building the DN from the login, the bind fails. The domain part is lowercased (RFC 4343), the local part kept as is.
 
-* a space: LDAP ignores the spaces around a value, while the domain settings are looked up with the exact domain name;
-* a non-printable character: control, invisible (zero width space, soft hyphen...);
-* a leading `#`: a DN value starting with it is read as hexadecimal BER (RFC 4514 section 2.4), another spelling of the same account with its own counters;
-* a character of `DAV_LOGIN_FORBIDDEN_CHARS`: the characters of the LDAP filters and DNs `* ( ) \ , = ; < > "`, as a wildcard would test the password against another account, and `/`, as the login is a segment of the path of the principal of the user, `/dav/<login>/` (see <<Resources>>);
-* more than one `@`.
-
-`!` never reaches these checks: it separates the login from the alias of the account (see <<account-alias>>), the login is the part before it.
-
-`+` is accepted on purpose, for subaddresses (`alice+tag@example.org`), although it separates the values of an LDAP DN: such logins only work with SQL user sources and with LDAP sources that search the DN of the user (`US_LDAP_BIND_FIELD`). When the DN is built from the login, the bind fails.
-The domain part of the login is lowercased: domain names ignore case (RFC 4343), the domain settings are looked up with the exact name. The local part is kept as is.
-
-The password is never altered nor filtered, it can hold any character, colons included.
-Only the empty password is refused: LDAP takes it as an unauthenticated bind request (RFC 4513 section 5.1.2), that some directories (Active Directory by default) grant without checking anything.
+The password is never altered. Only the empty password is refused: LDAP takes it as an unauthenticated bind (RFC 4513 section 5.1.2), granted by some directories without any check.
 
 [[login-blocking]]
 === Blocking after wrong passwords
 
-A login is blocked for `SOGO_D_LOGIN_CHECK_BLOCK_TIME` seconds (300 by default) once `SOGO_D_LOGIN_CHECK_MAX_ATTEMPT` distinct wrong passwords were sent, each within `SOGO_D_LOGIN_CHECK_TIME_SPAN` seconds (600 by default) of the previous one.
-These are the authentication settings of the login domain, read before the block is checked. `SOGO_D_LOGIN_CHECK_MAX_ATTEMPT` at 0, its default value, turns the blocking off.
+A login is blocked for `SOGO_D_LOGIN_CHECK_BLOCK_TIME` seconds (300 by default) once `SOGO_D_LOGIN_CHECK_MAX_ATTEMPT` distinct wrong passwords were sent, each within `SOGO_D_LOGIN_CHECK_TIME_SPAN` seconds (600 by default) of the previous one; 0 attempts, the default, turns it off. These are the settings of the login domain.
 
-* *Distinct passwords* - a device still sending an old password counts once, and does not block the account in a loop.
+* *Distinct passwords* - a device sending an old password counts once.
 * *No reset on success* - a client syncing every few minutes would clear the count before an attacker reaches the limit.
-* *Blocked login* - answered 429 without querying the user source, even with the right password: the brute force cannot go on during the block. A 401 would make the client ask the password again, in vain.
-* *Login variants* - the counters are shared by the variants of a login that the user sources take as the same (case, accents, Unicode compatibility forms): the default MariaDB collations ignore accents, `álice@example.org` finds the account `alice@example.org`.
-* *What counts* - the refusals of the user source, and the password refused by the domain of the account. Malformed credentials and 403 answers do not count.
-* *Account alias* - the counters are the ones of the login, without its alias: changing the alias at each try does not escape the block.
+* *Shared counters* - the variants of a login the user sources take as the same (case, accents) share them; the alias does not escape them.
+* *What counts* - the refusals of the user source and of the domain of the account, not the malformed credentials nor the 403.
 
-`DavLoginLimiter` keeps, per login, a Redis hash whose fields are keyed fingerprints of the wrong passwords (HMAC-SHA256, key derived from `SOGO_AES_ENC_KEY`): a dump of the cache gives away neither the wrong passwords, often typos of the right one, nor a way to brute-force them.
-Each wrong password adds its field with one `HSET`: requests sent in parallel never overwrite each other's fingerprints, which a read then write of a list would do. Each one also restarts the time to live of the hash.
-When Redis is unreachable and the blocking is on for the domain of the login, DAV requests fail with a 500 error, like the REST API whose sessions live in Redis: passwords are never tried without the counters.
-With the blocking off, the requests of an onboarded user do not use Redis. The onboarding of a user needs Redis for its lock whatever the blocking: without Redis, the requests of a user who never signed in, or whose onboarding failed, fail with a 500 error.
-
-The block is checked before the user source is queried and set after the refusal: requests sent at the same time all pass the check before the block is set.
-The overshoot is bounded by the number of requests the DAV server processes at once, one per gunicorn worker (`GUNICORN_WORKERS`) and per container.
-
-Anyone knowing a login can block the DAV access of that account. The block only applies to the DAV server: the web sign-in reads neither these counters nor the `SOGO_D_LOGIN_CHECK_*` settings.
+`DavLoginLimiter` keeps per login a Redis hash of keyed fingerprints of the wrong passwords (HMAC-SHA256, key derived from `SOGO_AES_ENC_KEY`), one `HSET` per wrong password, so that parallel requests never overwrite each other. Without Redis, a domain with the blocking on answers 500: passwords are never tried without the counters.
+Requests sent at the same time all pass the check before the block is set: the overshoot is bounded by the number of gunicorn workers. Anyone knowing a login can block its DAV access; the web sign-in is not affected.
 
 === Request context
 
-Handlers receive a `DavContext`: process and system settings, settings of the user domain, the account of the request (`DavAccount`: the user filled with its directory info and profile, the alias of the login, if any, and the DAV root the request went through), and the cache client of the worker.
-The user keeps the password in memory, for the mail servers.
-Handlers pass it to `DavResourceResolver`, which builds `InterfaceDavCalendar` from it, with the process settings, the user and the cache client, along with the serializer of the calendar properties and the name of the default calendar (see <<Resources>>): a handler never builds an interface.
-The cache client comes from `sogo_cache()`, called by `DavHandler.handle`: one client per worker, shared by all its requests and threads, never closed by a request. It runs without the client side cache of redis-py, which is not thread-safe.
+Handlers receive a `DavContext`, the DAV counterpart of Flask `g`: settings, the account of the request (`DavAccount`: the user with its directory info and profile, the alias of the login, the DAV root of the request) and the cache client of the worker (`sogo_cache()`, one client per worker, without the client side cache of redis-py, which is not thread-safe). The user keeps the password in memory, for the mail servers. Handlers pass the context to `DavResourceResolver`: a handler never builds an interface.
 
+[[flask]]
 == Flask behaviours turned off
 
-DAV clients trip on three defaults that suit web applications:
-
-* *Automatic OPTIONS* - Flask answers OPTIONS itself, without the `DAV` header clients look for. The routes disable it so that `DavOptionsHandler` answers.
-* *Trailing slash redirects* - clients address a collection with or without its trailing slash. Strict slashes are disabled, so both forms reach the same handler without a redirect.
-* *HTML pages* - errors raised by Flask (unknown path or method, oversized body, unexpected exception) are answered without body. Responses without body carry no `Content-Type`.
+* *Automatic OPTIONS* - Flask would answer without the `DAV` header clients look for.
+* *Trailing slash redirects* - clients address a collection with or without its final slash.
+* *HTML pages* - the errors raised by Flask are answered without body.
 
 Unexpected exceptions are not caught by the dispatcher: Flask logs them and answers 500.
 
 == Running
 
-Development, on the Werkzeug server (port 5001 by default, so that it runs next to `poetry run start`).
-It has no reverse proxy in front of it and accepts Basic authentication over plain HTTP:
+Development, on the Werkzeug server (port 5001 by default), without reverse proxy, Basic authentication accepted over plain HTTP:
 
 [source,bash]
 ----
@@ -390,14 +280,7 @@ poetry run dav
 poetry run dav --port 5001 --no-debug
 ----
 
-Production, with gunicorn and the same settings file as the REST API (`app/gunicorn.conf.py`):
-
-[source,bash]
-----
-gunicorn -c app/gunicorn.conf.py app.dav.run_server:app
-----
-
-Each service runs in its own container, from the same image:
+Production, with gunicorn and the settings file of the REST API, in its own container from the same image:
 
 [cols="1,3"]
 |===
@@ -416,18 +299,12 @@ Each service runs in its own container, from the same image:
 | `poetry run gunicorn -c app/gunicorn.conf.py app.dav.run_server:app`
 |===
 
-The `GUNICORN_*` variables (`GUNICORN_WORKERS`, `GUNICORN_BIND`...) are set per container. Like the REST API, the master checks the database and the cache once before starting the workers (`init_once`), and each worker reads the configuration state at start-up: a SOGo configured afterwards needs a restart of the DAV server.
+The `GUNICORN_*` variables are set per container. Each worker reads the configuration state at start-up: a SOGo configured afterwards needs a restart of the DAV server.
 
-The reverse proxy routes `/dav/`, `/SOGo/dav/` (the root of SOGo 5, see <<sogo5-root>>), `/.well-known/caldav` and `/.well-known/carddav` to the DAV container, everything else to the REST API. Without the route of `/SOGo/dav/`, the clients set up on SOGo 5 reach the REST API and get 404.
-
-=== Reverse proxy and TLS
-
-The reverse proxy terminates TLS.
-The DAV server learns that the client used https from the `X-Forwarded-Proto` header, which gunicorn only trusts from the addresses listed in `FORWARDED_ALLOW_IPS` (`app/gunicorn.conf.py`, `127.0.0.1,::1` by default).
-For the dav container:
+The reverse proxy routes `/dav/`, `/SOGo/dav/`, `/.well-known/caldav` and `/.well-known/carddav` to the DAV container, everything else to the REST API, and terminates TLS. The DAV server learns that the client used https from `X-Forwarded-Proto`, trusted only from the addresses of `FORWARDED_ALLOW_IPS` (`127.0.0.1,::1` by default). For the dav container:
 
 * set `FORWARDED_ALLOW_IPS` to the address of the reverse proxy;
-* make the proxy overwrite `X-Forwarded-Proto` instead of passing on the header sent by the client (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`);
-* expose `/dav/`, `/SOGo/dav/` and the well-known URIs over https only.
+* make the proxy overwrite `X-Forwarded-Proto` (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`);
+* expose these routes over https only.
 
 Without `FORWARDED_ALLOW_IPS`, every authenticated request is answered 403.

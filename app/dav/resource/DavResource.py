@@ -3,14 +3,24 @@ from typing import TYPE_CHECKING, final
 
 from abc import ABC, abstractmethod
 
+from app.dav.DavConst import DAV_COLLECTION_METHODS, DAV_OBJECT_METHODS
 from app.dav.DavPath import DavPath
-from app.manager.dav.protocol.DavProtocolConst import DAV_CURRENT_USER_PRINCIPAL, DAV_RESOURCETYPE
+from app.manager.dav.protocol.DavProtocolConst import (
+    DAV_ALLPROP_PROPERTIES,
+    DAV_CURRENT_USER_PRINCIPAL,
+    DAV_GETCONTENTLENGTH,
+    DAV_RESOURCETYPE,
+)
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
+from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
+from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
+    from app.dav.model.DavContent import DavContent
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 
 
 class DavResource(ABC):
@@ -25,24 +35,101 @@ class DavResource(ABC):
         self._account: DavAccount = account
 
     @final
-    def properties(self) -> dict[str, DavPropValue]:
-        """Return the properties of the resource, by name in Clark notation: the ones of every resource, then
-        its own ones."""
+    def properties(self, names: frozenset[str] | None = None) -> dict[str, DavPropValue]:
+        """Return the properties of the resource, by name in Clark notation: the ones of every resource, its own
+        ones, then the length of its content when it has one (RFC 4918 section 15.4).
+
+        :param names: The properties asked: the length, which reads the content, is computed only when it is asked,
+            or for None, which stands for all the properties
+        :type names: frozenset[str] | None
+        :return: The properties of the resource
+        :rtype: dict[str, DavPropValue]
+        """
+        properties: dict[str, DavPropValue] = self._properties_without_content()
+        if names is None or DAV_GETCONTENTLENGTH in names:
+            content: DavContent | None = self.content()
+            if content is not None:
+                properties[DAV_GETCONTENTLENGTH] = str(len(content.body))
+        return properties
+
+    @final
+    def property_names(self) -> tuple[str, ...]:
+        """Return the names of the properties of the resource, for a propname: the length of the content is named
+        without reading the content."""
+        names: tuple[str, ...] = tuple(self._properties_without_content())
+        if self.has_content():
+            names += (DAV_GETCONTENTLENGTH,)
+        return names
+
+    @final
+    def prop_response(self, propfind: PropfindRequest, extra: dict[str, DavPropValue] | None = None) -> DavPropResponse:
+        """
+        Return the properties of the resource asked by a PROPFIND or a report: the names alone for a propname,
+        the WebDAV properties and the included ones for an allprop. For a prop, only the properties asked are
+        computed.
+
+        :param propfind: The properties asked
+        :type propfind: PropfindRequest
+        :param extra: Values a report answers as properties without being properties of the resource, as
+            calendar-data (RFC 4791 section 9.6), answered when asked by name
+        :type extra: dict[str, DavPropValue] | None
+        :return: The response of the resource
+        :rtype: DavPropResponse
+        """
+        if propfind.kind is PropfindKind.PROPNAME:
+            # The names are written as empty elements
+            names: dict[str, DavPropValue] = {name: "" for name in self.property_names()}
+            return DavPropResponse(href=self.path, found=names)
+        properties: dict[str, DavPropValue] = self.properties(
+            frozenset(propfind.props) if propfind.kind is PropfindKind.PROP else None
+        )
+        asked: tuple[str, ...] = propfind.props
+        if propfind.kind is PropfindKind.ALLPROP:
+            asked = tuple(name for name in properties if name in DAV_ALLPROP_PROPERTIES) + asked
+        properties.update(extra or {})
+        # A property shows up once in a response, even when asked twice (RFC 4918 section 9.1)
+        unique: tuple[str, ...] = tuple(dict.fromkeys(asked))
+        return DavPropResponse(
+            href=self.path,
+            found={name: properties[name] for name in unique if name in properties},
+            missing=tuple(name for name in unique if name not in properties),
+        )
+
+    def methods(self) -> frozenset[str]:
+        """Return the methods served on the resource, listed by OPTIONS and by a 405: GET and HEAD for a resource
+        with a content, the methods of a collection otherwise."""
+        return DAV_OBJECT_METHODS if self.has_content() else DAV_COLLECTION_METHODS
+
+    def has_content(self) -> bool:
+        """Return whether the resource has a content, answered by GET: a collection has none."""
+        return False
+
+    def children(self) -> list[DavResource]:
+        """Return the members of the collection, listed by a PROPFIND with Depth 1."""
+        return []
+
+    def resources_named(self, paths: tuple[str, ...]) -> dict[str, DavResource]:
+        """Return, by path, the resources a report names by href among the resource and its members: the resource
+        itself when its path is named."""
+        return {self.path: self} if self.path in paths else {}
+
+    def content(self) -> DavContent | None:
+        """Return the content of the resource, answered by GET, or None for a collection, which has none."""
+        return None
+
+    def _own_properties(self) -> dict[str, DavPropValue]:
+        """Return the properties specific to the resource, by name in Clark notation: properties() adds them to the
+        ones of every resource."""
+        return {}
+
+    def _properties_without_content(self) -> dict[str, DavPropValue]:
+        """Return the properties of every resource, then the own ones of the resource."""
         properties: dict[str, DavPropValue] = {
             DAV_RESOURCETYPE: DavResourceType(types=self._resource_types()),
             DAV_CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavPath.principal(self._account),)),
         }
         properties.update(self._own_properties())
         return properties
-
-    def children(self) -> list[DavResource]:
-        """Return the members of the collection, listed by a PROPFIND with Depth 1."""
-        return []
-
-    def _own_properties(self) -> dict[str, DavPropValue]:
-        """Return the properties specific to the resource, by name in Clark notation: properties() adds them to the
-        ones of every resource."""
-        return {}
 
     @abstractmethod
     def _resource_types(self) -> tuple[str, ...]:

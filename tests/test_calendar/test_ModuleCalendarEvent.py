@@ -50,7 +50,7 @@ class FakeCalendarSource(CalendarSource):
         self.deleted_occurrence_keys = []
         self.calendar_updated = False
 
-    def _fetch_events(self, start, end, search=None):
+    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
         return list(self._events.values())
 
     def is_writable(self):
@@ -119,14 +119,16 @@ def _build_module(sources: dict):
 
     sources_mock.require_event.side_effect = _require_event
 
-    def _get_events(uid, start, end, search, calendar_key=None, subscribed_keys=None):
+    def _get_events(
+        uid, start, end, search, calendar_key=None, subscribed_keys=None, expand=True, event_keys=None, uids=None
+    ):
         if calendar_key is not None:
             source = sources.get(calendar_key)
             if source is None:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
             if subscribed_keys is not None and calendar_key not in subscribed_keys:
                 return []
-            return source.get_all_events(start, end, search)
+            return source.get_all_events(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
         return [
             e for key, s in sources.items()
             if subscribed_keys is None or key in subscribed_keys
@@ -480,6 +482,15 @@ def test_get_events_no_key_unknown_calendar_not_raised():
     assert results == []
 
 
+def test_get_events_listing_options_given_to_the_sources():
+    module = _build_module({})
+    module._sources.get_all_events.side_effect = None
+    module._sources.get_all_events.return_value = []
+    module.get_all_events(_fake_user(), None, None, None, "cal-key", expand=False, event_keys=["k1"], uids=["e@x"])
+    kwargs = module._sources.get_all_events.call_args.kwargs
+    assert (kwargs["expand"], kwargs["event_keys"], kwargs["uids"]) == (False, ["k1"], ["e@x"])
+
+
 def test_get_events_applies_acl_masking():
     event = _make_event(key="evt-key")
     source = _make_source("cal-key", events=[event])
@@ -487,6 +498,16 @@ def test_get_events_applies_acl_masking():
     module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars: []  # ACL hides everything
     results = module.get_all_events(_fake_user(), None, None, None, "cal-key")
     assert results == []
+
+
+@pytest.mark.parametrize("key, calendar_keys", [("cal-a", ["cal-a"]), (None, ["cal-a", "cal-b"])])
+def test_get_events_masked_with_the_calendars_listed(key, calendar_keys):
+    """A listing of one calendar resolves this calendar only, not every calendar shared with the user."""
+    source_a = _make_source("cal-a", events=[_make_event(key="e1", uid="e1@example.com", calendar_key="cal-a")])
+    module = _build_module({"cal-a": source_a, "cal-b": _make_source("cal-b")})
+    module.get_all_events(_fake_user(), None, None, None, key)
+    assert list(module._acl.sanitize_listing.call_args.args[2]) == calendar_keys
+    assert module._sources.get_all.called is (key is None)
 
 
 # ========== clean ==========

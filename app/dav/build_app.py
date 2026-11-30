@@ -6,8 +6,12 @@ from app.config.settings.ProcessSetting import process_config
 from app.dav.DavApp import DavApp
 from app.dav.DavAuthenticator import DavAuthenticator
 from app.dav.DavDispatcher import DavDispatcher
+from app.dav.handler.DavGetHandler import DavGetHandler
+from app.dav.handler.DavHeadHandler import DavHeadHandler
+from app.dav.handler.DavNotAllowedHandler import DavNotAllowedHandler
 from app.dav.handler.DavOptionsHandler import DavOptionsHandler
 from app.dav.handler.DavPropfindHandler import DavPropfindHandler
+from app.dav.handler.DavReportHandler import DavReportHandler
 from app.service import set_agent, set_cache
 from app.utils import constants as cs
 from app.utils.logger.logger import logger_dav
@@ -22,7 +26,8 @@ def build_app(require_secure: bool = True) -> Flask:
     """Build the DAV app for both dev and prod launcher.
 
     The configuration state is read once per worker, like the REST API does: a SOGo configured after
-    start-up needs a restart of the DAV server. Every method of ``DAV_METHODS`` needs its handler here.
+    start-up needs a restart of the DAV server. Every method of ``DAV_SERVED_METHODS`` needs its handler
+    here, the other recognized methods are answered by DavNotAllowedHandler.
     ``require_secure`` refuses Basic authentication without TLS; only the development server, which
     has no reverse proxy in front of it, turns it off.
     """
@@ -34,8 +39,13 @@ def build_app(require_secure: bool = True) -> Flask:
 
     authenticator: DavAuthenticator = DavAuthenticator(process_config, require_secure=require_secure)
     handlers: list[DavHandler] = [
+        DavGetHandler(authenticator=authenticator),
+        DavHeadHandler(authenticator=authenticator),
         DavOptionsHandler(authenticator=authenticator),
         DavPropfindHandler(authenticator=authenticator),
+        DavReportHandler(authenticator=authenticator),
     ]
-    dispatcher: DavDispatcher = DavDispatcher(handlers=handlers, sogo_state=sogo_state)
+    dispatcher: DavDispatcher = DavDispatcher(
+        handlers=handlers, not_allowed_handler=DavNotAllowedHandler(authenticator=authenticator), sogo_state=sogo_state
+    )
     return DavApp(dispatcher).create_flask_app()

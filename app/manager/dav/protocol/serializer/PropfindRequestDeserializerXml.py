@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from xml.etree.ElementTree import Element, ParseError, TreeBuilder, XMLParser
+from xml.etree.ElementTree import Element
 
 from app.manager.dav.protocol.DavProtocolConst import (
     DAV_ALLPROP,
@@ -9,20 +9,12 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_PROPFIND,
     DAV_PROPNAME,
 )
+from app.manager.dav.protocol.DavXmlParser import DavXmlParser
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
-from app.utils.logger.logger import logger_dav
 from app.utils.serializer.Deserializer import Deserializer
-
-
-class _DoctypeRefusingBuilder(TreeBuilder):
-    """Tree builder refusing a document type declaration, and so the entities it defines."""
-
-    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-        """Refuse the document type declaration."""
-        raise RequestException(error=err.ERROR_DAV_XML_INVALID)
 
 
 class PropfindRequestDeserializerXml(Deserializer[bytes, PropfindRequest]):
@@ -31,9 +23,6 @@ class PropfindRequestDeserializerXml(Deserializer[bytes, PropfindRequest]):
     A body declaring a document type is refused. Unknown elements are ignored, as WebDAV requires for its
     extensions (RFC 4918 section 17).
     """
-
-    # Small enough to stop early on a refused body, without slowing down the parse of a valid one
-    _FEED_CHUNK_BYTES: int = 4096
 
     def deserialize(self, data: bytes) -> PropfindRequest:
         """
@@ -48,7 +37,7 @@ class PropfindRequestDeserializerXml(Deserializer[bytes, PropfindRequest]):
         """
         if not data.strip():
             return PropfindRequest(kind=PropfindKind.ALLPROP)
-        root: Element = PropfindRequestDeserializerXml._parse(data)
+        root: Element = DavXmlParser.parse(data)
         if root.tag != DAV_PROPFIND:
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
         for child in root:
@@ -61,23 +50,3 @@ class PropfindRequestDeserializerXml(Deserializer[bytes, PropfindRequest]):
                 included: tuple[str, ...] = tuple(prop.tag for prop in include) if include is not None else ()
                 return PropfindRequest(kind=PropfindKind.ALLPROP, props=included)
         raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-
-    @staticmethod
-    def _parse(body: bytes) -> Element:
-        """Parse a request body, refusing a document type declaration.
-
-        Expat raises the refusal only once it has processed all the data it was given, entities included. The
-        body is given by chunks, so that the parse stops at the end of the chunk holding the declaration: the
-        expansion of the entities of that chunk is bounded by expat.
-        """
-        chunk: int = PropfindRequestDeserializerXml._FEED_CHUNK_BYTES
-        parser: XMLParser = XMLParser(target=_DoctypeRefusingBuilder())
-        try:
-            for start in range(0, len(body), chunk):
-                parser.feed(body[start : start + chunk])
-            root: Element = parser.close()
-        except (ParseError, ValueError, LookupError) as ex:
-            # ValueError and LookupError: an encoding expat does not support, or an unknown one
-            logger_dav.warning("Invalid DAV XML body: %s", ex)
-            raise RequestException(error=err.ERROR_DAV_XML_INVALID) from ex
-        return root

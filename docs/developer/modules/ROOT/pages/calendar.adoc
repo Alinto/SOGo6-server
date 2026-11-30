@@ -33,7 +33,7 @@ It is built around two domain objects - `CalCalendar` and `CalEvent` - that flow
 * *CalendarSources* - Factory for CalendarSource instances, multi-calendar merge. Single entry point for all attendee propagation via `propagate()` which replicates touched events and syncs the attendee list.
 * *CalendarSourceDb* - Writable source backed by the database. Handles insert, update, split, detached occurrence EXDATE. No cross-calendar propagation - that belongs to CalendarSources.
 * *CalendarSourceIcsMirror* - Read-only DB mirror for external ICS subscriptions. Extends CalendarSourceDb with `is_writable() -> False`. Events are populated by SyncEngine, not by direct API writes.
-* *SyncEngine* - Fetches a remote ICS feed via IcsFetcher, diffs by (UID, recurrence_id) against local DB, inserts/updates/deletes accordingly. Updates sync_config status on the calendar.
+* *SyncEngine* - Fetches a remote ICS feed via IcsFetcher, diffs by (UID, recurrence_id) against local DB, inserts/updates/deletes accordingly. The slots of the detached occurrences of the feed are added to the EXDATE of their series, which the feed may leave out, as the exports of SOGo do: the update of a series would otherwise lose them. Updates sync_config status on the calendar.
 * *RruleEngine* - RRULE expansion into occurrences, EXDATE suppression, override replacement. Overrides take priority over EXDATE.
 * *ReminderEngine* - Determines which reminders are currently active based on trigger_at, event end, and optional lookahead. Expands recurring events.
 * *RepositoryEvent / RepositoryCalendar / RepositoryReminder* - SQL-only persistence. No business logic.
@@ -48,7 +48,7 @@ Fields are either *relational* (dedicated columns for filtering: `date_start`, `
 
 `date_end` holds the component end instant: DTEND for a VEVENT, DUE for a VTODO. It is nullable: a VEVENT always has a DTEND (enforced by `CalEvent.validate`), but a VTODO may have no DUE, in which case `date_end` is `NULL` and the task API surfaces `date_due: null`. A task with no due date has no end, so it is treated as open-ended (zero duration on expansion, never filtered out as "finished").
 
-`CalCalendar` maps to the `sogo6_calendar_calendars` table. `ctag` is incremented on every event mutation by `CalendarSourceDb._bump_ctag()` (CalDAV change detection via the `CS:getctag` extension).
+`CalCalendar` maps to the `sogo6_calendar_calendars` table. `ctag` is incremented on every event mutation by `CalendarSourceDb._bump_ctag()` (CalDAV change detection via the `CS:getctag` extension), and on the calendars of the other local copies a participation status is propagated to (`_bump_ctag_of()`).
 
 All datetimes are stored and processed in UTC. The original TZID is preserved in `CalEvent.timezone` for display only.
 
@@ -74,7 +74,7 @@ Defaults split into two layers by their lifecycle:
 
 . Resolve and normalize date bounds to UTC
 . `_fetch_events()` - subclass-specific query
-. `_expand_recurring()` - RRULE expansion
+. `_expand_recurring()` - RRULE expansion. A detached occurrence that the expansion of its master does not generate, moved into the range from a slot outside it, is kept while its slot still belongs to the series: a series shortened or made non-recurring leaves its detached occurrences in the database, they are no longer listed. A slot more than `MAX_RRULE_EXPANSION_YEARS` after the date of its occurrence is out of the series too, as are the slots of a series whose expansion fails: the `RECURRENCE-ID` comes from the organizer, who must not break the listings nor choose how far a series is expanded. The masters not read with the range are read by UID, in one more fetch. The detached occurrences without master (an invitation to some occurrences of a series only) are kept
 . `_filter()` - date range + optional full-text search
 . Sort and stamp `calendar_key` / `calendar_timezone`
 
@@ -94,7 +94,7 @@ Override priority: when both an EXDATE and a detached override (RECURRENCE-ID) e
 
 A recurring event can be modified at three granularity levels:
 
-* *Single occurrence* - A detached row with `recurrence_id` replaces one generated slot. The master's EXDATE list is updated for CalDAV compatibility, but the RRULE expander prefers the override over the EXDATE.
+* *Single occurrence* - A detached row with `recurrence_id` replaces one generated slot. Its slot is added to the EXDATE list of the master, in the database only (the iCalendar leaves it out, see _Export_), and the RRULE expander prefers the override over the EXDATE.
 * *This and following* - The original series is truncated (`COUNT` converted to `UNTIL`). A new independent master is created from the split point with `uid_parent_split` linking back.
 * *All events* - Standard update applied to the master. Detached occurrences are realigned when the master time changes.
 
@@ -193,7 +193,7 @@ Both export and import run *asynchronously* as Agent jobs (see xref:agent.adoc[]
 
 The serialised ICS is offloaded to the agent's `ClientStorage` (the shared file store, see xref:agent.adoc[]); the job result carries only the storage reference (`sogo:file:<key>`) plus `{filename, size_bytes}`. The caller fetches the bytes from `GET /jobs/\{job_id\}/result` (`text/calendar`); `?download=true` adds `Content-Disposition: attachment` so browsers download instead of inlining.
 
-Worker-side (`JobExportIcs` -> `InterfaceAgentCalendar` -> `ModuleCalendar`), the module fetches both events and tasks without expansion via `CalendarSource.get_all_events(..., expand=False)` and `get_all_tasks(..., expand=False)`, attaches them to the `CalCalendar` (its transient `events` field), then `CalCalendarSerializerIcal.serialize(calendar)` builds the VCALENDAR: it owns the calendar-level header (`PRODID`, `VERSION`, `CALSCALE`, the `X-WR-CALNAME`/`X-WR-CALDESC`/`X-WR-TIMEZONE` descriptors) and delegates the body - one `VEVENT`/`VTODO` per event - to `CalEventsSerializerIcal`. `expand=False` keeps recurring masters with their `RRULE` (no flat occurrences) and skips the Python date filter since the SQL fetch already bounds the range.
+Worker-side (`JobExportIcs` -> `InterfaceAgentCalendar` -> `ModuleCalendar`), the module fetches both events and tasks without expansion via `CalendarSource.get_all_events(..., expand=False)` and `get_all_tasks(..., expand=False)`, attaches them to the `CalCalendar` (its transient `events` field), then `CalCalendarSerializerIcal.serialize(calendar)` builds the VCALENDAR: it owns the calendar-level header (`PRODID`, `VERSION`, `CALSCALE`, the `X-WR-CALNAME`/`X-WR-CALDESC`/`X-WR-TIMEZONE` descriptors) and delegates the body - one `VEVENT`/`VTODO` per event - to `CalEventsSerializerIcal`. A series and its detached occurrences are written together: the slot of a detached occurrence is left out of the `EXDATE`, as Thunderbird applies `EXDATE` to the detached occurrences too, and its `RECURRENCE-ID` has the value type of the `DTSTART` of the series (RFC 5545 §3.8.4.4). Without its series in the list, a detached occurrence is written alone, with a `RECURRENCE-ID` of the type given to the serializer, or of its own type. A detached occurrence, which keeps the exceptions of its series in the database, is written without `EXDATE`. `expand=False` keeps recurring masters with their `RRULE` (no flat occurrences) and skips the Python date filter since the SQL fetch already bounds the range.
 
 === Import
 
@@ -247,7 +247,7 @@ Centralizes all permission logic. Three responsibilities:
 
 * `get_permissions(calendar, calendar_user)` -> `CalendarPermissions` - resolves what the user can do on this calendar. Owner gets full access. ICS calendars get read-only (VIEW_ALL, no create/delete). Non-owner permissions are stubbed (denied) until the ACL module is implemented.
 * `check_permission(permissions, action, event=None, calendar_user=None)` - raises `ERROR_CALENDAR_ACCESS_DENIED` if the action is not allowed. Event-level callers (update event/task) pass the event and the acting user so the conditional `MODIFY_IF_ORG` level can be resolved; calendar-level MODIFY checks (e.g. managing the public subscription) pass neither and are never satisfied by `MODIFY_IF_ORG` alone.
-* `sanitize_events(events, permissions)` - masks event fields based on visibility class (public/confidential/private) and permission level. Events with NONE level are excluded. VIEW_DATETIME level replaces title with "Busy" and hides details.
+* `sanitize_events(events, permissions)` - masks event fields based on visibility class (public/confidential/private) and permission level. Events with NONE level are excluded. VIEW_DATETIME level replaces title with "Busy" and hides details. The listings apply it through `sanitize_listing()`, with the calendars of the user: only the calendar listed when the listing names one, every calendar owned or shared otherwise.
 
 === Permission model
 
@@ -278,7 +278,7 @@ All serializers extend `Serializer[TIn, TOut]`, all deserializers extend `Deseri
 
 The organizer is always set by the caller (interface) as a `CalOrganizer` object. The module never constructs organizer identity.
 
-`get_all_events` and `get_all_tasks` enforce a maximum date range (configurable via `CalendarConst`).
+`get_all_events` and `get_all_tasks` enforce a maximum date range (configurable via `CalendarConst`). With `expand=False` they return the rows as stored, recurring masters with their RRULE next to their detached occurrences; `event_keys` and `uids` restrict the rows read to the given event keys or UIDs (used by the DAV server, see xref:dav.adoc[]).
 
 == iMIP
 

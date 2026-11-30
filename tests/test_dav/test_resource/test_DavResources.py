@@ -1,18 +1,25 @@
 """Unit tests for the resources of the DAV tree: properties and members."""
 
+from datetime import datetime, timezone
+
 from app.auth.User import User
 from app.dav.model.DavAccount import DavAccount
+from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
+from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.serializer.UserSerializerDavProps import UserSerializerDavProps
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
+from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
+from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
+from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 
 PRINCIPAL = "/dav/alice@example.org/"
 ALIAS_PRINCIPAL = "/dav/alice@example.org!work/"
@@ -22,14 +29,34 @@ PRINCIPAL_URL = "{DAV:}principal-URL"
 ADDRESSBOOK_HOME_SET = "{urn:ietf:params:xml:ns:carddav}addressbook-home-set"
 DEFAULT_CALENDAR = {"{DAV:}displayname": "Personal"}
 WORK_CALENDAR = {"{DAV:}displayname": "Work", "{urn:ietf:params:xml:ns:caldav}calendar-timezone": "VTIMEZONE"}
+CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+EVENT = {"{DAV:}getcontenttype": "text/calendar; charset=utf-8", "{DAV:}getetag": '"v1"'}
 
 
 class FakeCalendarInterface:
-    def __init__(self, calendars=None):
+    def __init__(self, calendars=None, objects=None):
         self.calendars = calendars or {}
+        self.objects = objects or {}
+        self.listed = []
+        self.named = []
+        self.read = []
 
     def get_all_calendars(self):
         return self.calendars
+
+    def get_all_events(self, calendar_name, keys=None):
+        if keys is None:
+            self.listed.append(calendar_name)
+            return self.objects
+        self.named.append(keys)
+        return {key: self.objects[key] for key in keys if key in self.objects}
+
+    def get_event_instances_ics(self, calendar_name, key, start, end):
+        return f"INSTANCES {key} {start.year}-{end.year}"
+
+    def get_event_ics(self, calendar_name, key):
+        self.read.append(key)
+        return f"VCALENDAR {calendar_name} {key}"
 
 
 def _user():
@@ -101,7 +128,9 @@ def test_calendar_home_lists_calendars():
 
 
 def test_calendar():
-    calendar = DavCalendarResource(account=ACCOUNT, name="k-work", properties=WORK_CALENDAR)
+    calendar = DavCalendarResource(
+        account=ACCOUNT, name="k-work", properties=WORK_CALENDAR, calendar_interface=FakeCalendarInterface()
+    )
     assert calendar.path == PRINCIPAL + "Calendar/k-work/"
     read_free_busy = "{urn:ietf:params:xml:ns:caldav}read-free-busy"
     assert calendar.properties() == {
@@ -120,6 +149,97 @@ def test_calendar():
         "{DAV:}current-user-privilege-set": DavPrivilegeSet(privileges=("{DAV:}read", read_free_busy)),
     }
     assert not calendar.children()
+    assert calendar.content() is None
+    assert calendar.methods() == frozenset({"OPTIONS", "PROPFIND", "REPORT"})
+
+
+def test_calendar_lists_objects():
+    interface = FakeCalendarInterface(objects={"k-event": EVENT, "k-task": EVENT})
+    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
+    assert [child.path for child in calendar.children()] == [
+        PRINCIPAL + "Calendar/personal/k-event.ics",
+        PRINCIPAL + "Calendar/personal/k-task.ics",
+    ]
+    assert interface.listed == ["personal"]
+
+
+def test_calendar_resources_named_read_for_their_keys():
+    interface = FakeCalendarInterface(objects={"k-event": EVENT, "k-task": EVENT})
+    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
+    named = calendar.resources_named(
+        (
+            PRINCIPAL + "Calendar/personal/",
+            PRINCIPAL + "Calendar/personal/k-event.ics",
+            PRINCIPAL + "Calendar/personal/unknown.ics",
+            PRINCIPAL + "Calendar/k-work/k-task.ics",
+            PRINCIPAL + "Calendar/personal/k-task",
+        )
+    )
+    assert list(named) == [PRINCIPAL + "Calendar/personal/k-event.ics"]
+    assert interface.named == [["k-event", "unknown"]]
+    assert not interface.listed
+
+
+# ========== Tests for DavCalendarObjectResource ==========
+
+
+def _calendar_object(interface):
+    return DavCalendarObjectResource(
+        account=ACCOUNT, calendar_name="personal", key="k-event", properties=EVENT, calendar_interface=interface
+    )
+
+
+def test_calendar_object():
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    assert calendar_object.path == PRINCIPAL + "Calendar/personal/k-event.ics"
+    assert calendar_object.properties() == {
+        "{DAV:}resourcetype": DavResourceType(types=()),
+        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
+        **EVENT,
+        "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event")),
+    }
+    assert calendar_object.methods() == frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+    assert not calendar_object.children()
+    assert calendar_object.content() == DavContent(
+        body=b"VCALENDAR personal k-event", content_type="text/calendar; charset=utf-8", etag='"v1"'
+    )
+
+
+def test_calendar_object_content_read_only_for_its_length():
+    interface = FakeCalendarInterface(objects={"k-event": EVENT})
+    calendar_object = _calendar_object(interface)
+    assert "{DAV:}getcontentlength" not in calendar_object.properties(frozenset({"{DAV:}getetag"}))
+    assert not interface.read
+    assert calendar_object.properties(frozenset({"{DAV:}getcontentlength"}))["{DAV:}getcontentlength"] == "26"
+    assert interface.read == ["k-event"]
+    assert "{DAV:}getcontentlength" in calendar_object.property_names()
+    assert interface.read == ["k-event"]
+
+
+def test_calendar_object_named_by_its_own_path():
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    assert calendar_object.resources_named((calendar_object.path,)) == {calendar_object.path: calendar_object}
+    assert not calendar_object.resources_named((PRINCIPAL + "Calendar/personal/other.ics",))
+
+
+def test_calendar_data_answered_only_as_an_extra():
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    propfind = PropfindRequest(kind=PropfindKind.PROP, props=("{DAV:}getetag", CALENDAR_DATA))
+    reported = calendar_object.prop_response(propfind, {CALENDAR_DATA: "BEGIN:VCALENDAR"})
+    assert reported.found == {"{DAV:}getetag": '"v1"', CALENDAR_DATA: "BEGIN:VCALENDAR"}
+    assert not reported.missing
+    found = calendar_object.prop_response(propfind)
+    assert found.found == {"{DAV:}getetag": '"v1"'}
+    assert found.missing == (CALENDAR_DATA,)
+
+
+def test_calendar_data_whole_or_expanded():
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    expand = DavTimeRange(
+        start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=datetime(2027, 1, 1, tzinfo=timezone.utc)
+    )
+    assert calendar_object.calendar_data(None) == "VCALENDAR personal k-event"
+    assert calendar_object.calendar_data(expand) == "INSTANCES k-event 2026-2027"
 
 
 # ========== Tests for the account alias ==========

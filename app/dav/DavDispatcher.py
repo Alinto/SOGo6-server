@@ -6,7 +6,7 @@ from http import HTTPStatus
 
 from app.dav.DavConst import DAV_AUTH_CHALLENGE, DAV_XML_CONTENT_TYPE
 from app.dav.model.DavResponse import DavResponse
-from app.manager.dav.protocol.DavProtocolConst import DAV_PROPFIND_FINITE_DEPTH
+from app.manager.dav.protocol.DavProtocolConst import DAV_PROPFIND_FINITE_DEPTH, DAV_SUPPORTED_REPORT
 from app.manager.dav.protocol.model.DavError import DavError
 from app.manager.dav.protocol.serializer.DavErrorSerializerXml import DavErrorSerializerXml
 from app.utils import constants as cs
@@ -23,18 +23,22 @@ class DavDispatcher:
     """Route a DAV request to the handler of its HTTP method.
 
     Every request is refused with 503 while SOGo has no configuration, so that clients retry later
-    instead of dropping the account. The WSGI layer only lets through the methods of ``DAV_METHODS``,
-    which all have a handler: a method without one is a wiring error, answered 501. A
+    instead of dropping the account. The WSGI layer lets through the methods of ``DAV_RECOGNIZED_METHODS``: a
+    method without handler goes to ``not_allowed_handler``, which answers 405 with the methods of the resource. A
     ``RequestException`` raised by a handler, authentication included, is turned into the HTTP status of
     its error, with an XML body naming the condition the request failed when the error has one (RFC 4918
     section 16); unexpected exceptions are left to the WSGI layer, which logs them.
     """
 
     # Condition named in the body of an error response, by error raised
-    _CONDITIONS: dict[err.E, str] = {err.ERROR_DAV_PROPFIND_INFINITE_DEPTH: DAV_PROPFIND_FINITE_DEPTH}
+    _CONDITIONS: dict[err.E, str] = {
+        err.ERROR_DAV_PROPFIND_INFINITE_DEPTH: DAV_PROPFIND_FINITE_DEPTH,
+        err.ERROR_DAV_REPORT_NOT_SUPPORTED: DAV_SUPPORTED_REPORT,
+    }
 
-    def __init__(self, handlers: list[DavHandler], sogo_state: int) -> None:
+    def __init__(self, handlers: list[DavHandler], not_allowed_handler: DavHandler, sogo_state: int) -> None:
         self._handlers: dict[str, DavHandler] = {handler.method: handler for handler in handlers}
+        self._not_allowed_handler: DavHandler = not_allowed_handler
         self._sogo_state: int = sogo_state
         self._error_serializer: DavErrorSerializerXml = DavErrorSerializerXml()
 
@@ -45,9 +49,7 @@ class DavDispatcher:
         """
         if self._sogo_state != cs.SOGO_OK:
             return DavResponse(status=HTTPStatus.SERVICE_UNAVAILABLE)
-        handler: DavHandler | None = self._handlers.get(request.method)
-        if handler is None:
-            return DavResponse(status=HTTPStatus.NOT_IMPLEMENTED)
+        handler: DavHandler = self._handlers.get(request.method, self._not_allowed_handler)
         try:
             return handler.handle(request)
         except RequestException as ex:

@@ -2,8 +2,9 @@
 Tests unitaires pour CalEventSerializerIcal.
 Verifie la conformite RFC 5545 des proprietes, de l'encodage TEXT et du folding.
 """
+import dataclasses
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -466,6 +467,49 @@ def test_rrule_monthly_with_until(serializer):
     assert "UNTIL=20241231T235959Z" in rrule_line
 
 
+@pytest.mark.parametrize("component_type", [ComponentType.EVENT, ComponentType.TASK])
+def test_rrule_until_date_for_all_day(serializer, component_type):
+    event = CalEvent(
+        uid="rrule@test.com",
+        title="Vacation",
+        component_type=component_type,
+        date_start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        date_end=datetime(2024, 1, 2, tzinfo=timezone.utc),
+        all_day=True,
+        recurrence_rule=CalRecurrenceRule(
+            frequency=RecurrenceFrequency.DAILY, until=datetime(2024, 1, 9, 23, 59, 59, tzinfo=timezone.utc)
+        ),
+    )
+    assert _has_line(serializer.serialize(event), "RRULE:FREQ=DAILY;UNTIL=20240109")
+
+
+@pytest.mark.parametrize(
+    "all_day, hour, lines",
+    [
+        (True, 0, {"RDATE;VALUE=DATE:20240120", "EXDATE;VALUE=DATE:20240103", "EXDATE:20240104T230000Z"}),
+        (False, 9, {"RDATE:20240120T090000Z", "EXDATE:20240103T090000Z", "EXDATE:20240104T230000Z"}),
+    ],
+)
+@pytest.mark.parametrize("component_type", [ComponentType.EVENT, ComponentType.TASK])
+def test_rdate_and_exdate_of_the_type_of_dtstart(serializer, component_type, all_day, hour, lines):
+    start = datetime(2024, 1, 1, hour, tzinfo=timezone.utc)
+    event = CalEvent(
+        uid="rrule@test.com",
+        title="Vacation",
+        component_type=component_type,
+        date_start=start,
+        date_end=start + timedelta(days=1),
+        all_day=all_day,
+        recurrence_rule=CalRecurrenceRule(
+            frequency=RecurrenceFrequency.DAILY, additional_dates=[start + timedelta(days=19)]
+        ),
+        # The last one, a local midnight, is not the slot of an occurrence: its date would exclude the 4th
+        recurrence_exceptions=[start + timedelta(days=2), datetime(2024, 1, 4, 23, tzinfo=timezone.utc)],
+    )
+    output = serializer.serialize(event)
+    assert {line for line in _unfolded_lines(output) if line.startswith(("RDATE", "EXDATE"))} == lines
+
+
 # ==========================================================================
 # VALARM
 # ==========================================================================
@@ -552,6 +596,70 @@ def test_events_serializer_dispatches_vtodo_and_vevent():
     )
     components = s.serialize([event, task])
     assert [c.name for c in components] == ["VEVENT", "VTODO"]
+
+
+def _series_and_occurrence(component_type, all_day, occurrence_all_day):
+    start = datetime(2026, 11, 2, 0 if all_day else 9, tzinfo=timezone.utc)
+    deleted, modified = start + timedelta(days=1), start + timedelta(days=2)
+    master = CalEvent(
+        uid="serie@e.com",
+        title="Series",
+        component_type=component_type,
+        date_start=start,
+        date_end=start + timedelta(days=1),
+        all_day=all_day,
+        recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY),
+        recurrence_exceptions=[deleted, modified],
+    )
+    # As stored, with the exceptions of its series
+    occurrence = dataclasses.replace(master, all_day=occurrence_all_day, recurrence_id=modified, recurrence_rule=None)
+    return master, occurrence
+
+
+def _lines(component, name):
+    lines = _unfolded_lines(component.to_ical().decode("utf-8"))
+    return [line for line in lines if line.startswith(name)]
+
+
+@pytest.mark.parametrize("component_type", [ComponentType.EVENT, ComponentType.TASK])
+def test_events_serializer_no_exdate_for_a_detached_occurrence(component_type):
+    master, occurrence = _series_and_occurrence(component_type, all_day=False, occurrence_all_day=False)
+    # Another series with the same slots, without detached occurrence
+    other = dataclasses.replace(master, uid="other@e.com")
+    s = CalEventsSerializerIcal(CalEventSerializerIcal())
+    exdates = [_lines(component, "EXDATE") for component in s.serialize([master, occurrence, other])]
+    deleted, modified = "EXDATE:20261103T090000Z", "EXDATE:20261104T090000Z"
+    assert exdates == [[deleted], [], [deleted, modified]]
+    assert len(master.recurrence_exceptions) == 2
+
+
+@pytest.mark.parametrize("component_type", [ComponentType.EVENT, ComponentType.TASK])
+@pytest.mark.parametrize(
+    "all_day, occurrence_all_day, line",
+    [
+        (False, True, "RECURRENCE-ID:20261104T090000Z"),
+        (True, False, "RECURRENCE-ID;VALUE=DATE:20261104"),
+        (False, False, "RECURRENCE-ID:20261104T090000Z"),
+        (True, True, "RECURRENCE-ID;VALUE=DATE:20261104"),
+    ],
+)
+def test_events_serializer_recurrence_id_of_the_type_of_the_series(component_type, all_day, occurrence_all_day, line):
+    master, occurrence = _series_and_occurrence(component_type, all_day, occurrence_all_day)
+    # The master is found wherever it is in the list
+    components = CalEventsSerializerIcal(CalEventSerializerIcal()).serialize([occurrence, master])
+    assert [_lines(component, "RECURRENCE-ID") for component in components] == [[line], []]
+
+
+@pytest.mark.parametrize(
+    "series_all_day, line",
+    [(None, "RECURRENCE-ID;VALUE=DATE:20261104"), (False, "RECURRENCE-ID:20261104T090000Z")],
+)
+def test_events_serializer_occurrence_without_its_series(series_all_day, line):
+    _, occurrence = _series_and_occurrence(ComponentType.EVENT, all_day=False, occurrence_all_day=True)
+    serializer = CalEventsSerializerIcal(CalEventSerializerIcal(), series_all_day=series_all_day)
+    [component] = serializer.serialize([occurrence])
+    assert _lines(component, "RECURRENCE-ID") == [line]
+    assert _lines(component, "EXDATE") == []
 
 
 def test_events_serializer_empty_list():

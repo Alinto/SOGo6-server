@@ -45,10 +45,10 @@ class FakeTaskSource(CalendarSource):
         self.deleted_uids = []
         self.calendar_updated = False
 
-    def _fetch_events(self, start, end, search=None):
+    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
         return []
 
-    def _fetch_tasks(self, start, end, search=None):
+    def _fetch_tasks(self, start, end, search=None, event_keys=None, uids=None):
         return [t for t in self._items.values() if t.component_type == ComponentType.TASK]
 
     def is_writable(self):
@@ -108,12 +108,12 @@ def _build_module(sources: dict):
 
     sources_mock.require_event.side_effect = _require_event
 
-    def _get_tasks(uid, start, end, search, calendar_key=None):
+    def _get_tasks(uid, start, end, search, calendar_key=None, expand=True, event_keys=None, uids=None):
         if calendar_key is not None:
             source = sources.get(calendar_key)
             if source is None:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
-            return source.get_all_tasks(start, end, search)
+            return source.get_all_tasks(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
         return [t for s in sources.values() for t in s.get_all_tasks(start, end, search)]
 
     sources_mock.get_all_tasks.side_effect = _get_tasks
@@ -296,6 +296,15 @@ def test_get_tasks_returns_tasks():
     module = _build_module({"cal-key": source})
     results = module.get_all_tasks(_fake_user(), None, None, None, "cal-key")
     assert len(results) == 2
+
+
+def test_get_tasks_listing_options_given_to_the_sources():
+    module = _build_module({})
+    module._sources.get_all_tasks.side_effect = None
+    module._sources.get_all_tasks.return_value = []
+    module.get_all_tasks(_fake_user(), None, None, None, "cal-key", expand=False, event_keys=["k1"], uids=["e@x"])
+    kwargs = module._sources.get_all_tasks.call_args.kwargs
+    assert (kwargs["expand"], kwargs["event_keys"], kwargs["uids"]) == (False, ["k1"], ["e@x"])
 
 
 def test_get_tasks_unknown_calendar_raises():

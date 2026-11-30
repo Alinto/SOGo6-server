@@ -63,14 +63,36 @@ class CalendarSourceDb(CalendarSource):
         self._repo_event.delete_all(self._calendar.require_key)
         self._repo_calendar.delete(self._calendar.require_id)
 
-    def _fetch_events(self, start: datetime, end: datetime, search: str | None = None) -> list[CalEvent]:
-        """Query non-deleted VEVENT components overlapping [start, end]."""
-        return self._repo_event.find_by_calendar(self._calendar.require_key, start, end, search)
-
-    def _fetch_tasks(self, start: datetime, end: datetime, search: str | None = None) -> list[CalEvent]:
-        """Query non-deleted VTODO components overlapping [start, end]."""
+    def _fetch_events(
+        self,
+        start: datetime,
+        end: datetime,
+        search: str | None = None,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
+    ) -> list[CalEvent]:
+        """Query non-deleted VEVENT components overlapping [start, end], of the given keys or UIDs only."""
         return self._repo_event.find_by_calendar(
-            self._calendar.require_key, start, end, search, component_type=ComponentType.TASK
+            self._calendar.require_key, start, end, search, event_keys=event_keys, uids=uids
+        )
+
+    def _fetch_tasks(
+        self,
+        start: datetime,
+        end: datetime,
+        search: str | None = None,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
+    ) -> list[CalEvent]:
+        """Query non-deleted VTODO components overlapping [start, end], of the given keys or UIDs only."""
+        return self._repo_event.find_by_calendar(
+            self._calendar.require_key,
+            start,
+            end,
+            search,
+            component_type=ComponentType.TASK,
+            event_keys=event_keys,
+            uids=uids,
         )
 
     def get_sync_metadata(self) -> list:
@@ -163,6 +185,14 @@ class CalendarSourceDb(CalendarSource):
         self._calendar.ctag = (self._calendar.ctag or 0) + 1
         self._repo_calendar.update(self._calendar)
 
+    def _bump_ctag_of(self, calendar_key: str) -> None:
+        """Increment the ctag of another calendar, whose events this source wrote."""
+        calendar: CalCalendar | None = self._repo_calendar.find_by_key_only(calendar_key)
+        if calendar is None:
+            return
+        calendar.ctag = (calendar.ctag or 0) + 1
+        self._repo_calendar.update(calendar)
+
     def _prepare_for_persistence(self, event: CalEvent) -> None:
         """Normalize the event and resolve calendar-default reminder offsets before any write.
 
@@ -248,6 +278,7 @@ class CalendarSourceDb(CalendarSource):
         attendees see the updated status immediately, without waiting for an iMIP REPLY.
         Scope is respected via the recurrence_id: accepting a single occurrence only touches
         the matching detached occurrence on other calendars, never the master series.
+        The ctag of every calendar whose copy is updated is incremented, as for a write on its own source.
         """
         other_copies: list[CalEvent] = self._repo_event.find_all_by_uid(
             event.require_uid,
@@ -257,6 +288,7 @@ class CalendarSourceDb(CalendarSource):
         # The reply-ordering couple travels with the status: without it, a copy updated through
         # propagation would accept a later out-of-order response the origin row already refused.
         origin: CalAttendee | None = event.attendee_for(attendee_email)
+        updated_calendar_keys: set[str] = set()
         for copy in other_copies:
             copy.set_attendance(
                 email=attendee_email, status=status,
@@ -265,10 +297,13 @@ class CalendarSourceDb(CalendarSource):
             )
             try:
                 self._repo_event.update(copy, self._date_end_recurrence(copy))
+                updated_calendar_keys.add(copy.require_calendar_key)
             except RequestException:
                 logger_calendar.warning(
                     "Could not propagate PARTSTAT to calendar %s (uid=%s)", copy.calendar_key, event.uid
                 )
+        for calendar_key in sorted(updated_calendar_keys):
+            self._bump_ctag_of(calendar_key)
 
     def split_event(self, uid: str, until: datetime, from_dt: datetime) -> list[tuple[CalEvent, EventAction]]:
         """Truncate a recurring series within this calendar at `until` and soft-delete future detached occurrences.

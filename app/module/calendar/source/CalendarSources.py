@@ -152,12 +152,16 @@ class CalendarSources:
         search: str | None = None,
         calendar_key: str | None = None,
         subscribed_keys: set[str] | None = None,
+        expand: bool = True,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return events for user_uid, optionally restricted to a single calendar.
 
         When calendar_key is None, events from all user calendars are merged and sorted.
         When subscribed_keys is not None, calendars whose key is not in that set are skipped
         entirely (e.g. ``only_subscribe`` filtering from folders.CALENDAR).
+        ``expand``, ``event_keys`` and ``uids`` are given to the sources (see CalendarSource.get_all_events).
         Raises ERROR_CALENDAR_NOT_FOUND if calendar_key is given but does not exist.
         """
         if calendar_key is not None:
@@ -166,12 +170,12 @@ class CalendarSources:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
             if subscribed_keys is not None and calendar_key not in subscribed_keys:
                 return []
-            return source.get_all_events(start, end, search)
+            return source.get_all_events(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
         events: list[CalEvent] = []
         for source in self.get_all(user_uid):
             if subscribed_keys is not None and source.calendar.key not in subscribed_keys:
                 continue
-            events.extend(source.get_all_events(start, end, search))
+            events.extend(source.get_all_events(start, end, search, expand=expand, event_keys=event_keys, uids=uids))
         events.sort(key=lambda e: e.require_date_start)
         return events
 
@@ -201,20 +205,24 @@ class CalendarSources:
         end: datetime | None = None,
         search: str | None = None,
         calendar_key: str | None = None,
+        expand: bool = True,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return tasks for user_uid, optionally restricted to a single calendar.
 
         When calendar_key is None, tasks from all user calendars are merged and sorted.
+        ``expand``, ``event_keys`` and ``uids`` are given to the sources (see CalendarSource.get_all_tasks).
         Raises ERROR_CALENDAR_NOT_FOUND if calendar_key is given but does not exist.
         """
         if calendar_key is not None:
             source = self.get_by_key(user_uid, calendar_key)
             if source is None:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
-            return source.get_all_tasks(start, end, search)
+            return source.get_all_tasks(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
         tasks: list[CalEvent] = []
         for source in self.get_all(user_uid):
-            tasks.extend(source.get_all_tasks(start, end, search))
+            tasks.extend(source.get_all_tasks(start, end, search, expand=expand, event_keys=event_keys, uids=uids))
         tasks.sort(key=lambda e: e.require_date_start)
         return tasks
 

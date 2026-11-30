@@ -309,6 +309,29 @@ def test_find_by_calendar_no_search_has_no_fulltext():
     assert db.last_rank_by is None
 
 
+def test_find_by_calendar_of_keys_and_uids():
+    db = FakeDB()
+    RepositoryEvent(db).find_by_calendar(
+        "cal-key-1",
+        datetime(1970, 1, 1, tzinfo=_UTC),
+        datetime(9999, 12, 31, tzinfo=_UTC),
+        event_keys=["k1", "k2"],
+        uids=["e@x"],
+    )
+    by_keys = db.last_select_condition.conditions[0].conditions[1]
+    by_uids = db.last_select_condition.conditions[1]
+    assert isinstance(by_keys, OrCondition)
+    assert [(c.param_name, c.param_value) for c in by_keys.conditions] == [("key", "k1"), ("key", "k2")]
+    assert (by_uids.param_name, by_uids.param_value) == ("uid", "e@x")
+
+
+def test_find_by_calendar_without_key_reads_nothing():
+    db = FakeDB()
+    start, end = datetime(1970, 1, 1, tzinfo=_UTC), datetime(9999, 12, 31, tzinfo=_UTC)
+    assert RepositoryEvent(db).find_by_calendar("cal-key-1", start, end, event_keys=[]) == []
+    assert not hasattr(db, "last_select_condition")
+
+
 # ========== find_by_key ==========
 
 def test_find_by_key_returns_none_when_empty():

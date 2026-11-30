@@ -7,7 +7,7 @@ from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException, MethodNotAllowed
 
 from app.dav.DavConst import (
-    DAV_METHODS,
+    DAV_RECOGNIZED_METHODS,
     DAV_ROOT_PATH,
     DAV_SOGO5_ROOT_PATH,
     WELL_KNOWN_CALDAV_PATH,
@@ -44,7 +44,7 @@ class DavApp:
                 root,
                 endpoint=f"{endpoint}_root",
                 view_func=self._serve,
-                methods=DAV_METHODS,
+                methods=DAV_RECOGNIZED_METHODS,
                 defaults={"path": "", "root": root},
                 provide_automatic_options=False,
             )
@@ -52,7 +52,7 @@ class DavApp:
                 f"{root}<path:path>",
                 endpoint=f"{endpoint}_path",
                 view_func=self._serve,
-                methods=DAV_METHODS,
+                methods=DAV_RECOGNIZED_METHODS,
                 defaults={"root": root},
                 provide_automatic_options=False,
             )
@@ -64,10 +64,10 @@ class DavApp:
                 well_known_path,
                 endpoint=endpoint,
                 view_func=DavApp._redirect_to_root,
-                methods=DAV_METHODS,
+                methods=DAV_RECOGNIZED_METHODS,
                 provide_automatic_options=False,
             )
-        app.register_error_handler(MethodNotAllowed, DavApp._method_not_allowed)
+        app.register_error_handler(MethodNotAllowed, DavApp._method_not_recognized)
         app.register_error_handler(HTTPException, DavApp._empty_error)
         return app
 
@@ -104,9 +104,10 @@ class DavApp:
         )
 
     @staticmethod
-    def _method_not_allowed(error: MethodNotAllowed) -> Response:
-        """Answer 405 with the methods served, which this status requires (RFC 9110 section 15.5.6)."""
-        return DavApp._bodyless(HTTPStatus.METHOD_NOT_ALLOWED, headers={"Allow": ", ".join(sorted(DAV_METHODS))})
+    def _method_not_recognized(error: MethodNotAllowed) -> Response:
+        """Answer 501 to a method missing from DAV_RECOGNIZED_METHODS, which the server does not recognize (RFC 9110
+        section 15.6.2): a 405 would have to list the methods of a resource the server has not resolved."""
+        return DavApp._bodyless(HTTPStatus.NOT_IMPLEMENTED)
 
     @staticmethod
     def _empty_error(error: HTTPException) -> Response:

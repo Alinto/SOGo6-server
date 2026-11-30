@@ -8,9 +8,11 @@ from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalEventSyncMeta import CalEventSyncMeta
+from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalSyncResult import CalSyncResult
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.CalendarSyncStatus import CalendarSyncStatus
+from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.sync.SyncEngine import SyncEngine
 from app.utils.exceptions import RequestException
 
@@ -299,6 +301,37 @@ def test_apply_diff_keeps_override_when_master_in_local(_mock_fetcher):
     result = engine._apply_diff(_make_calendar(), [override], delete_missing=False)
     assert result.skipped == 0
     assert result.inserted == 1
+
+
+# ========== slots of the overrides ==========
+
+def test_apply_diff_keeps_the_slots_of_the_overrides():
+    engine, sources, _ = _build_engine()
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY)
+    deleted, moved, listed = _dt(2026, 6, 3, 10), _dt(2026, 6, 5, 10), _dt(2026, 6, 4, 10)
+    master = _make_event("series@x", sequence=2, recurrence_rule=rule, recurrence_exceptions=[deleted, listed])
+    other = _make_event("other@x", sequence=2, recurrence_rule=rule)
+    single = _make_event("single@x", sequence=2)
+    overrides = [
+        _make_event("series@x", recurrence_id=moved),
+        _make_event("series@x", recurrence_id=listed),
+        _make_event("single@x", recurrence_id=moved),
+    ]
+    mock_source = MagicMock()
+    # The masters are updated by the feed, their overrides are unchanged
+    mock_source.get_sync_metadata.return_value = [
+        _make_meta(uid, sequence=1) for uid in ("series@x", "other@x", "single@x")
+    ] + [_make_meta(override.uid, recurrence_id=override.recurrence_id) for override in overrides]
+    sources.get.return_value = mock_source
+
+    engine._apply_diff(_make_calendar(), [master, other, single] + overrides, delete_missing=True)
+    updated = [call.args[0] for call in mock_source.update_event.call_args_list]
+    assert [(event.uid, event.recurrence_exceptions) for event in updated] == [
+        ("series@x", [deleted, listed, moved]),
+        ("other@x", []),
+        # A series made non-recurring
+        ("single@x", []),
+    ]
 
 
 # ========== ownership rewrite (on the deserialized models) ==========

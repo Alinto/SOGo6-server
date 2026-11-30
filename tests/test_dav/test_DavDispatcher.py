@@ -27,8 +27,20 @@ class FakePropfindHandler:
         return DavResponse(status=HTTPStatus.MULTI_STATUS)
 
 
-def _dispatch(handler, request, sogo_state=cs.SOGO_OK):
-    return DavDispatcher(handlers=[handler], sogo_state=sogo_state).dispatch(request)
+class FakeNotAllowedHandler:
+    def __init__(self):
+        self.method = "*"
+        self.calls = []
+
+    def handle(self, request):
+        self.calls.append(request)
+        return DavResponse(status=HTTPStatus.METHOD_NOT_ALLOWED, headers={"Allow": "OPTIONS, PROPFIND"})
+
+
+def _dispatch(handler, request, sogo_state=cs.SOGO_OK, not_allowed_handler=None):
+    return DavDispatcher(
+        handlers=[handler], not_allowed_handler=not_allowed_handler or FakeNotAllowedHandler(), sogo_state=sogo_state
+    ).dispatch(request)
 
 
 def test_dispatch_to_method_handler():
@@ -38,10 +50,12 @@ def test_dispatch_to_method_handler():
     assert handler.calls == [request]
 
 
-def test_method_without_handler_not_implemented():
-    response = _dispatch(FakePropfindHandler(), DavRequest(method="REPORT", path=""))
-    assert response.status == HTTPStatus.NOT_IMPLEMENTED
-    assert response.body == b""
+def test_method_without_handler_not_allowed():
+    not_allowed_handler = FakeNotAllowedHandler()
+    request = DavRequest(method="PUT", path="alice@example.org/Calendar/")
+    response = _dispatch(FakePropfindHandler(), request, not_allowed_handler=not_allowed_handler)
+    assert response.status == HTTPStatus.METHOD_NOT_ALLOWED
+    assert not_allowed_handler.calls == [request]
 
 
 def test_not_configured_unavailable():
@@ -64,6 +78,12 @@ def test_failed_condition_named_in_body():
     assert response.status == HTTPStatus.FORBIDDEN
     assert response.headers == {"Content-Type": "application/xml; charset=utf-8"}
     assert response.body.endswith(b'<D:error xmlns:D="DAV:"><D:propfind-finite-depth /></D:error>')
+
+
+def test_report_not_supported_named_in_body():
+    response = _dispatch(FakePropfindHandler(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED), DavRequest("PROPFIND", ""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert response.body.endswith(b'<D:error xmlns:D="DAV:"><D:supported-report /></D:error>')
 
 
 def test_unauthorized_carries_challenge():

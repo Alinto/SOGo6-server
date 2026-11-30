@@ -4,7 +4,6 @@ from http import HTTPStatus
 from unittest.mock import MagicMock
 
 from app.dav.DavApp import DavApp
-from app.dav.DavConst import DAV_METHODS
 from app.dav.model.DavResponse import DavResponse
 
 
@@ -43,6 +42,14 @@ def test_request_root():
         assert (request.root, request.path) == (root, path)
 
 
+def test_head_without_body():
+    client, _ = _client(DavResponse(status=HTTPStatus.OK, headers={"ETag": '"v1"'}, body=b"BEGIN:VCALENDAR"))
+    response = client.open("/dav/alice@example.org/Calendar/personal/k.ics", method="HEAD")
+    assert response.status_code == HTTPStatus.OK
+    assert response.headers["ETag"] == '"v1"'
+    assert response.data == b""
+
+
 def test_https_request_secure():
     client, dispatcher = _client()
     client.open("/dav/", method="OPTIONS", base_url="https://localhost")
@@ -78,11 +85,18 @@ def test_response_converted_without_default_content_type():
 # ========== Errors ==========
 
 
-def test_method_not_served_lists_allowed():
+def test_known_method_routed_to_dispatcher():
     client, dispatcher = _client()
-    response = client.open("/dav/", method="PATCH")
-    assert response.status_code == HTTPStatus.METHOD_NOT_ALLOWED
-    assert set(response.headers["Allow"].split(", ")) == DAV_METHODS
+    for method in ("PUT", "DELETE", "REPORT"):
+        client.open("/SOGo/dav/alice@example.org/Calendar/", method=method)
+        assert dispatcher.dispatch.call_args.args[0].method == method
+
+
+def test_unknown_method_not_implemented():
+    client, dispatcher = _client()
+    response = client.open("/dav/", method="BREW")
+    assert response.status_code == HTTPStatus.NOT_IMPLEMENTED
+    assert "Allow" not in response.headers
     assert response.data == b""
     dispatcher.dispatch.assert_not_called()
 

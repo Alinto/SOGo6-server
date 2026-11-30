@@ -4,12 +4,15 @@ Unit tests for CalendarSource base class.
 Covers: filter_date_start, filter_date_end, search (case + accent insensitive),
 filter pipeline, get_all_events UTC normalization and default bounds.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
+from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.source.CalendarSource import CalendarSource, _DEFAULT_START
 
 _UTC = timezone.utc
@@ -26,12 +29,16 @@ def _event(uid, start, end, **kwargs):
 
 
 class FakeCalendarSource(CalendarSource):
-    def __init__(self, events=None):
+    def __init__(self, events=None, outside=()):
         super().__init__(CalCalendar(user_uid="test", name="Test"))
         self._events = events or []
+        # Rows outside the range listed, read by UID only
+        self._outside = list(outside)
+        self.fetched = []
 
-    def _fetch_events(self, start, end, search=None):
-        return list(self._events)
+    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
+        self.fetched.append((event_keys, uids))
+        return list(self._events) + [event for event in self._outside if uids and event.uid in uids]
 
 
 @pytest.fixture
@@ -175,3 +182,133 @@ def test_expand_false_default_end_captures_future():
     source = FakeCalendarSource([future])
     assert any(e.uid == "future" for e in source.get_all_events(expand=False))
     assert not any(e.uid == "future" for e in source.get_all_events(expand=True))
+
+
+def test_keys_and_uids_given_to_the_fetch():
+    source = FakeCalendarSource()
+    source.get_all_events(expand=False, event_keys=["k1"], uids=["e@x"])
+    assert source.fetched == [(["k1"], ["e@x"])]
+
+
+# ========== expansion of the detached occurrences ==========
+
+def test_expand_keeps_an_occurrence_moved_into_the_range():
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, count=4)
+    # As stored: the slot of a detached occurrence is in the EXDATE of its series
+    master = _event(
+        "weekly",
+        _dt(2026, 11, 2, 9),
+        _dt(2026, 11, 2, 10),
+        recurrence_rule=rule,
+        recurrence_exceptions=[_dt(2026, 11, 2, 9)],
+    )
+    # The occurrence of the first Monday is moved into the range, three weeks later
+    moved = _event(
+        "weekly", _dt(2026, 11, 25, 9), _dt(2026, 11, 25, 10), title="Moved", recurrence_id=_dt(2026, 11, 2, 9)
+    )
+    events = FakeCalendarSource([master, moved]).get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
+    assert [(e.title, e.date_start) for e in events] == [
+        ("weekly", _dt(2026, 11, 23, 9)),
+        ("Moved", _dt(2026, 11, 25, 9)),
+    ]
+
+
+def test_expand_keeps_the_occurrences_without_master():
+    # An invitation to some occurrences of a series only
+    invited = _event("invited", _dt(2026, 11, 25, 9), _dt(2026, 11, 25, 10), recurrence_id=_dt(2026, 11, 25, 9))
+    later = _event("invited", _dt(2026, 12, 2, 9), _dt(2026, 12, 2, 10), recurrence_id=_dt(2026, 12, 2, 9))
+    events = FakeCalendarSource([invited, later]).get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
+    assert events == [invited]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        # The series shortened to its first two weeks
+        CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, count=2),
+        # The series made non-recurring
+        None,
+    ],
+)
+def test_expand_drops_the_occurrences_out_of_the_series(rule):
+    master = _event("weekly", _dt(2026, 11, 2, 9), _dt(2026, 11, 2, 10), recurrence_rule=rule)
+    moved = _event("weekly", _dt(2026, 11, 24, 9), _dt(2026, 11, 24, 10), recurrence_id=_dt(2026, 11, 23, 9))
+    source = FakeCalendarSource([moved], outside=[master])
+    assert not source.get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
+    assert source.fetched == [(None, None), (None, ["weekly"])]
+
+
+def test_expand_drops_an_occurrence_of_a_slot_left_by_the_series():
+    # The weekly series now happens every two weeks: the slot of the 23rd is no longer generated
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, interval=2)
+    master = _event("weekly", _dt(2026, 11, 2, 9), _dt(2026, 11, 2, 10), recurrence_rule=rule)
+    moved = _event("weekly", _dt(2026, 11, 24, 9), _dt(2026, 11, 24, 10), recurrence_id=_dt(2026, 11, 23, 9))
+    source = FakeCalendarSource([master, moved])
+    assert not source.get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
+    assert source.fetched == [(None, None)]
+
+
+def test_expand_compares_the_moved_occurrences_to_one_expansion():
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, interval=2)
+    slots = [_dt(2026, 11, 2, 9), _dt(2026, 11, 9, 9), _dt(2026, 11, 16, 9)]
+    master = _event(
+        "weekly",
+        _dt(2026, 11, 2, 9),
+        _dt(2026, 11, 2, 10),
+        recurrence_rule=rule,
+        recurrence_exceptions=slots,
+    )
+    # All moved into the range: the slot of the 9th is not generated every two weeks
+    moved = [_event("weekly", _dt(2026, 11, 25, 9), _dt(2026, 11, 25, 10), recurrence_id=slot) for slot in slots]
+    source = FakeCalendarSource(moved, outside=[master])
+    with patch.object(source._rrule_engine, "expand", wraps=source._rrule_engine.expand) as expand:
+        events = source.get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
+    assert events == [moved[0], moved[2]]
+    assert expand.call_count == 1
+
+
+def _moved(slot):
+    return _event("serie", _dt(2026, 11, 25, 9), _dt(2026, 11, 25, 10), recurrence_id=slot)
+
+
+def _listed_moved(rule, date_start, overrides):
+    master = _event("serie", date_start, date_start.replace(hour=date_start.hour + 1), recurrence_rule=rule)
+    source = FakeCalendarSource(overrides, outside=[master])
+    return source.get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
+
+
+def test_expand_drops_an_occurrence_of_a_slot_too_far():
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, interval=200)
+    start = _dt(2026, 11, 2, 9)
+    # The slot of the year 9999 must hide neither the occurrence of the first slot nor the one years after it
+    kept = [_moved(start), _moved(start + timedelta(weeks=200))]
+    assert _listed_moved(rule, start, [kept[0], _moved(_dt(9999, 12, 30, 9)), kept[1]]) == kept
+
+
+@pytest.mark.parametrize("error", [OverflowError, ValueError])
+def test_expand_failing_out_of_the_series(error):
+    single = _event("single", _dt(2026, 11, 24, 9), _dt(2026, 11, 24, 10))
+    master = _recurring_master("serie")
+    source = FakeCalendarSource([single, _moved(_dt(2026, 1, 1, 9))], outside=[master])
+    with patch.object(source._rrule_engine, "expand", side_effect=error):
+        assert source.get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30)) == [single]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        # The last of the days of the week, the Friday
+        CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, by_day=["MO", "FR"], by_set_pos=[-1]),
+        # The last of the hours of the day, 15:00
+        CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, by_hour=[9, 15], by_set_pos=[-1]),
+    ],
+)
+def test_expand_last_slot_not_the_last_of_its_period(rule):
+    # Monday the 9th, 9:00
+    assert not _listed_moved(rule, _dt(2026, 11, 2, 9), [_moved(_dt(2026, 11, 9, 9))])
+
+
+def test_expand_last_slot_before_the_time_of_the_first_day():
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.MONTHLY, by_month_day=[1], by_hour=[8, 9])
+    moved = _moved(_dt(2026, 12, 1, 8))
+    assert _listed_moved(rule, _dt(2026, 11, 1, 9), [moved]) == [moved]

@@ -81,7 +81,7 @@ class FakeImipSource(CalendarSource):
         self.occurrences = {}
         self.partstat_propagated = []
 
-    def _fetch_events(self, start, end, search=None):
+    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
         return list(self._by_uid.values())
 
     def is_writable(self):

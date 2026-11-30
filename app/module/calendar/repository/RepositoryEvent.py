@@ -11,9 +11,9 @@ from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
 from app.utils import errors as err
-from app.utils.db.Condition import (AndCondition, EqualCondition, FullTextCondition, GreaterOrEqualCondition,
-                                     IsNotNullCondition, IsNullCondition, LessOrEqualCondition,
-                                     NotEqualCondition, OrCondition)
+from app.utils.db.Condition import (AndCondition, Condition, EqualCondition, FullTextCondition,
+                                     GreaterOrEqualCondition, IsNotNullCondition, IsNullCondition,
+                                     LessOrEqualCondition, NotEqualCondition, OrCondition)
 from app.utils.db.FullTextValue import FullTextValue
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_calendar
@@ -78,6 +78,8 @@ class RepositoryEvent:
         end: datetime,
         search: str | None = None,
         component_type: ComponentType = ComponentType.EVENT,
+        event_keys: list[str] | None = None,
+        uids: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return all non-deleted components of the given type for a calendar overlapping [start, end].
 
@@ -86,7 +88,10 @@ class RepositoryEvent:
         When search is provided, a full-text filter is applied against the search_vector column
         (word/token match via the database full-text index, not a substring match), and results
         are ordered by relevance first, then by date_start as a tiebreaker.
+        When event_keys or uids are provided, only the rows of these keys or UIDs are returned, none for an empty list.
         """
+        if event_keys == [] or uids == []:
+            return []
         non_recurring = AndCondition(
             EqualCondition(tbl.COL_EVT_IS_RECURRING.name, False),
             AndCondition(
@@ -117,6 +122,10 @@ class RepositoryEvent:
             ),
             OrCondition(non_recurring, recurring),
         )
+        if event_keys is not None:
+            condition = AndCondition(condition, RepositoryEvent._any_of(tbl.COL_EVT_KEY.name, event_keys))
+        if uids is not None:
+            condition = AndCondition(condition, RepositoryEvent._any_of(tbl.COL_EVT_UID.name, uids))
         search_condition = (
             FullTextCondition(tbl.COL_EVT_SEARCH_VECTOR.name, strip_accents(search))
             if search else None
@@ -131,6 +140,13 @@ class RepositoryEvent:
             rank_by=search_condition,
         )
         return [self._row_to_event(row) for row in rows]
+
+    @staticmethod
+    def _any_of(column: str, values: list[str]) -> Condition:
+        """Return a condition matching a row whose column holds one of the values, as one flat OR."""
+        if len(values) == 1:
+            return EqualCondition(column, values[0])
+        return OrCondition(*(EqualCondition(column, value) for value in values))
 
     def find_by_key(self, calendar_key: str, key: str) -> CalEvent | None:
         """Return a single event by key within the given calendar, or None."""

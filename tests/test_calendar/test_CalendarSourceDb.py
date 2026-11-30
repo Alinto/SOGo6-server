@@ -13,9 +13,12 @@ from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.source.CalendarSourceDb import CalendarSourceDb
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
 
@@ -53,7 +56,8 @@ def test_propagate_partstat_carries_the_reply_couple():
     """The copies must record the same reply couple as the origin row, or they would accept a replay it refused."""
     source = _build_source()
     source._repo_event = MagicMock()
-    copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9),
+    source._repo_calendar = MagicMock()
+    copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k",
                   attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.NEEDS_ACTION)])
     source._repo_event.find_all_by_uid.return_value = [copy]
     origin_att = CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED,
@@ -67,6 +71,29 @@ def test_propagate_partstat_carries_the_reply_couple():
     assert copy.attendees[0].reply_dtstamp == _dt(2026, 6, 25, 10)
 
 
+def test_propagate_partstat_bumps_the_ctag_of_the_calendars_updated():
+    """A client comparing the ctag of the organizer's calendar must see the response of an attendee."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_event.update.side_effect = [None, None, RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)]
+    source._repo_calendar = MagicMock()
+    calendars = {
+        "org-k": CalCalendar(user_uid="boss", name="B", key="org-k", ctag=4),
+        "bob-k": CalCalendar(user_uid="bob", name="B", key="bob-k", ctag=7),
+    }
+    source._repo_calendar.find_by_key_only.side_effect = calendars.get
+    attendees = [CalAttendee(email="bob@example.com", status=AttendeeStatus.NEEDS_ACTION)]
+    master = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=attendees)
+    occurrence = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=attendees)
+    failed = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="bob-k", attendees=attendees)
+    source._repo_event.find_all_by_uid.return_value = [master, occurrence, failed]
+
+    source.propagate_partstat_to_copies(master, "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    assert [call.args[0].key for call in source._repo_calendar.update.call_args_list] == ["org-k"]
+    assert (calendars["org-k"].ctag, calendars["bob-k"].ctag) == (5, 7)
+
+
 def test_propagate_partstat_of_master_targets_masters():
     """Accepting the whole series targets the master copies (recurrence_id None)."""
     source = _build_source()
@@ -77,6 +104,17 @@ def test_propagate_partstat_of_master_targets_masters():
     source.propagate_partstat_to_copies(master, "bob@example.com", AttendeeStatus.ACCEPTED)
     _, kwargs = source._repo_event.find_all_by_uid.call_args
     assert kwargs["recurrence_id"] is None
+
+
+# ========== listing of keys or UIDs ==========
+
+def test_fetch_tasks_of_uids():
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_event.find_by_calendar.return_value = []
+    source.get_all_tasks(expand=False, uids=["e@x"])
+    kwargs = source._repo_event.find_by_calendar.call_args.kwargs
+    assert (kwargs["component_type"], kwargs["event_keys"], kwargs["uids"]) == (ComponentType.TASK, None, ["e@x"])
 
 
 # ========== realign_detached_occurrences ==========

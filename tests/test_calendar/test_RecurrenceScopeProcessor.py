@@ -61,7 +61,7 @@ class FakeSource(CalendarSource):
         self.deleted_occurrences = []
         self._events_by_uid = {}
 
-    def _fetch_events(self, start, end, search=None):
+    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
         return []
 
     def is_writable(self):

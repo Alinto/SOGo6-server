@@ -23,7 +23,9 @@ class DavCalendarHomeResource(DavResource):
     def children(self) -> list[DavResource]:
         """Return the calendars of the user, each one under its name in the path."""
         return [
-            DavCalendarResource(account=self._account, name=name, properties=properties)
+            DavCalendarResource(
+                account=self._account, name=name, properties=properties, calendar_interface=self._calendar_interface
+            )
             for name, properties in self._calendar_interface.get_all_calendars().items()
         ]
 

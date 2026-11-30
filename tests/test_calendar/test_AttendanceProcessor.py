@@ -53,7 +53,7 @@ class FakeSource(CalendarSource):
     def is_writable(self):
         return True
 
-    def _fetch_events(self, start, end, search=None):
+    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
         return []
 
     def get_event_by_recurrence_id(self, uid, recurrence_id):

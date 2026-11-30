@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from icalendar import Alarm, Calendar, Component, Event, Todo, vBinary, vCalAddress, vRecur, vText
@@ -21,6 +21,7 @@ from app.module.calendar.model.enums.RelationType import RelationType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventSerializer import CalEventSerializer
+from app.utils.datetime.DateTimeUtils import to_utc
 from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
@@ -225,7 +226,7 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             vevent.add("recurrence-id", recid)
 
     def _add_dates_todo(self, vtodo: Todo, event: CalEvent) -> None:
-        """Add DTSTART, DUE, DTSTAMP, CREATED, LAST-MODIFIED for a VTODO component.
+        """Add DTSTART, DUE, DTSTAMP, CREATED, LAST-MODIFIED, RECURRENCE-ID for a VTODO component.
 
         A VTODO may have no DUE (a task without a due date); the property is then omitted.
         """
@@ -242,6 +243,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             vtodo.add("created", event.created_at)
         if event.updated_at:
             vtodo.add("last-modified", event.updated_at)
+        if event.recurrence_id:
+            vtodo.add("recurrence-id", event.recurrence_id.date() if event.all_day else event.recurrence_id)
 
     def _add_status(self, vevent: Component, event: CalEvent) -> None:
         """Add STATUS, CLASS, TRANSP, and optional X-MICROSOFT-CDO-BUSYSTATUS."""
@@ -266,13 +269,19 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             vevent.add("attendee", self._format_attendee(attendee), encode=False)
 
     def _add_recurrence(self, vevent: Component, event: CalEvent) -> None:
-        """Add RRULE, RDATE, and EXDATE properties."""
+        """Add RRULE, RDATE, and EXDATE properties, with the value type of DTSTART: dates for an all-day event (RFC
+        5545 §3.8.5.1, §3.8.5.2).
+
+        A detached occurrence keeps the exceptions of its series in the database, but EXDATE belongs to a recurring
+        component: it is written without them.
+        """
         if event.recurrence_rule:
-            vevent.add("rrule", self._format_rrule(event.recurrence_rule))
+            vevent.add("rrule", self._format_rrule(event.recurrence_rule, bool(event.all_day)))
             for rdate in event.recurrence_rule.additional_dates:
-                vevent.add("rdate", rdate)
-        for exdate in event.recurrence_exceptions:
-            vevent.add("exdate", exdate)
+                vevent.add("rdate", rdate.date() if event.all_day else rdate)
+        if event.recurrence_id is None:
+            for exdate in event.recurrence_exceptions:
+                vevent.add("exdate", self._format_exdate(event, exdate))
 
     def _add_attachments(self, vevent: Component, event: CalEvent) -> None:
         """Add ATTACH properties for each attachment."""
@@ -365,13 +374,29 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
         return addr
 
     @staticmethod
-    def _format_rrule(rule: CalRecurrenceRule) -> vRecur:  # pylint: disable=too-many-branches
-        """Format a CalRecurrenceRule as a vRecur object."""
+    def _format_exdate(event: CalEvent, exdate: datetime) -> date | datetime:
+        """Return an exception of the event as a date for an all-day event, as a date-time otherwise.
+
+        An exception of an all-day event at another time than its start excludes no occurrence of the series: its
+        date would exclude one, so it stays a date-time.
+        """
+        exdate_utc: datetime = to_utc(exdate)
+        if event.all_day and exdate_utc.time() == to_utc(event.require_date_start).time():
+            return exdate_utc.date()
+        return exdate
+
+    @staticmethod
+    def _format_rrule(rule: CalRecurrenceRule, all_day: bool) -> vRecur:  # pylint: disable=too-many-branches
+        """Format a CalRecurrenceRule as a vRecur object.
+
+        UNTIL has the value type of DTSTART: a date for an all-day event, a UTC date-time otherwise (RFC 5545
+        §3.3.10).
+        """
         parts = [f"FREQ={_FREQ_OUT[rule.frequency]}"]
         if rule.interval != 1:
             parts.append(f"INTERVAL={rule.interval}")
         if rule.until is not None:
-            parts.append(f"UNTIL={rule.until.strftime('%Y%m%dT%H%M%SZ')}")
+            parts.append(f"UNTIL={rule.until.strftime('%Y%m%d' if all_day else '%Y%m%dT%H%M%SZ')}")
         elif rule.count is not None:
             parts.append(f"COUNT={rule.count}")
         if rule.by_day:

@@ -199,6 +199,20 @@ def test_require_event_raises_when_absent():
     assert exc.value.error == err.ERROR_CALENDAR_EVENT_NOT_FOUND
 
 
+# ========== get_all_events / get_all_tasks ==========
+
+def test_listing_options_given_to_the_source():
+    sources = _build_sources()
+    src = MagicMock(calendar=_cal())
+    src.get_all_events.return_value = []
+    src.get_all_tasks.return_value = []
+    sources.get_by_key = MagicMock(return_value=src)
+    sources.get_all_events("u", calendar_key="cal-k", expand=False, event_keys=["k1"], uids=["e@x"])
+    sources.get_all_tasks("u", calendar_key="cal-k", expand=False, event_keys=["k1"], uids=["e@x"])
+    src.get_all_events.assert_called_once_with(None, None, None, expand=False, event_keys=["k1"], uids=["e@x"])
+    src.get_all_tasks.assert_called_once_with(None, None, None, expand=False, event_keys=["k1"], uids=["e@x"])
+
+
 # ========== get_freebusy_events ==========
 
 def test_get_freebusy_events_excludes_non_participating_calendars():

@@ -10,11 +10,13 @@ from app.dav.model.DavContext import DavContext
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
+from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
+from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -24,19 +26,25 @@ CALENDARS = {
     "k-default": {"{DAV:}displayname": "Personal"},
     "k-work": {"{DAV:}displayname": "Work"},
 }
+# Objects found by the interface, by calendar and key
+OBJECTS = {("personal", "k-event"): {"{DAV:}getetag": '"v1"'}, ("k-default", "k-event"): {"{DAV:}getetag": '"v1"'}}
 
 
 class FakeCalendarInterface:
     instances = []
 
-    def __init__(self, process_setting, user, cache, calendar_serializer, default_calendar_name):
+    def __init__(self, process_setting, user, cache, calendar_serializer, events_serializer, default_calendar_name):
         self.built_with = (process_setting, user, cache)
         self.calendar_serializer = calendar_serializer
+        self.events_serializer = events_serializer
         self.default_calendar_name = default_calendar_name
         FakeCalendarInterface.instances.append(self)
 
     def get_calendar(self, name):
         return CALENDARS.get(name)
+
+    def get_event(self, calendar_name, key):
+        return OBJECTS.get((calendar_name, key))
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +91,7 @@ def test_interface_built_from_context():
     interface = FakeCalendarInterface.instances[0]
     assert interface.built_with == (CONTEXT.process_settings, CONTEXT.account.user, CONTEXT.cache)
     assert isinstance(interface.calendar_serializer, CalCalendarSerializerDavProps)
+    assert isinstance(interface.events_serializer, CalEventsSerializerDavProps)
     assert interface.default_calendar_name == "personal"
 
 
@@ -102,6 +111,9 @@ def test_resolve_default_calendar(name):
         "alice@example.org/Calendar/unknown/",
         "alice@example.org/Calendar/Personal/",
         "alice@example.org/Calendar/k-work/event.ics",
+        "alice@example.org/Calendar/personal/k-event",
+        "alice@example.org/Calendar/personal/k-event.ics/more",
+        "alice@example.org/Calendar/unknown/k-event.ics",
         "alice@example.org!Work/",
     ],
 )
@@ -156,3 +168,27 @@ def test_resolve_sogo5_root_with_alias():
         path="alice@example.org!Work/Calendar/personal/", context=_context(alias="Work", root="/SOGo/dav/")
     )
     assert calendar.path == "/SOGo/dav/alice@example.org!Work/Calendar/personal/"
+
+
+# ========== Tests for the calendar objects ==========
+
+
+@pytest.mark.parametrize(
+    "path, resource_path",
+    [
+        ("alice@example.org/Calendar/personal/k-event.ics", "/dav/alice@example.org/Calendar/personal/k-event.ics"),
+        ("alice@example.org/Calendar/k-default/k-event.ics/", "/dav/alice@example.org/Calendar/k-default/k-event.ics"),
+    ],
+)
+def test_resolve_calendar_object(path, resource_path):
+    resource = DavResourceResolver.resolve(path=path, context=CONTEXT)
+    assert isinstance(resource, DavCalendarObjectResource)
+    assert resource.path == resource_path
+    assert resource.properties(frozenset({"{DAV:}getetag"}))["{DAV:}getetag"] == '"v1"'
+
+
+def test_resolve_calendar_object_sogo5_root():
+    resource = DavResourceResolver.resolve(
+        path="alice@example.org/Calendar/personal/k-event.ics", context=SOGO5_CONTEXT
+    )
+    assert resource.path == "/SOGo/dav/alice@example.org/Calendar/personal/k-event.ics"

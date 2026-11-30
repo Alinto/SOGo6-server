@@ -5,10 +5,12 @@ from app.dav.DavConst import DAV_DEFAULT_COLLECTION
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
+from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
+from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -25,7 +27,8 @@ class DavResourceResolver:
 
     The calendar interface is built for every request from its context: the root and the principal need it to
     build their members, down to the home of the calendars. It is given the choices of the DAV server: the
-    serializer of the properties of a calendar and the name of the default calendar in the paths.
+    serializers of the properties of a calendar and of a calendar object, and the name of the default calendar in
+    the paths.
     """
 
     @staticmethod
@@ -50,6 +53,7 @@ class DavResourceResolver:
             user=account.user,
             cache=context.cache,
             calendar_serializer=CalCalendarSerializerDavProps(),
+            events_serializer=CalEventsSerializerDavProps(),
             default_calendar_name=DAV_DEFAULT_COLLECTION,
         )
         calendar_home: str = DavPath.calendar_home(account)
@@ -61,9 +65,7 @@ class DavResourceResolver:
             return DavCalendarHomeResource(account=account, calendar_interface=calendar_interface)
         if normalized.startswith(calendar_home):
             return DavResourceResolver._resolve_calendar(
-                name=normalized.removeprefix(calendar_home).removesuffix("/"),
-                account=account,
-                calendar_interface=calendar_interface,
+                path=normalized.removesuffix("/"), account=account, calendar_interface=calendar_interface
             )
         if normalized == DavPath.addressbook_home(account):
             return DavAddressBookHomeResource(account=account)
@@ -71,14 +73,32 @@ class DavResourceResolver:
 
     @staticmethod
     def _resolve_calendar(
-        name: str, account: DavAccount, calendar_interface: InterfaceDavCalendar
-    ) -> DavCalendarResource:
-        """Return the calendar of the user named in the path (see InterfaceDavCalendar.get_calendar).
+        path: str, account: DavAccount, calendar_interface: InterfaceDavCalendar
+    ) -> DavCalendarResource | DavCalendarObjectResource:
+        """Return the calendar, or the object of a calendar, of a path below the home of the calendars, without its
+        final "/": the home followed by "<calendar>" or "<calendar>/<key>.ics" (see InterfaceDavCalendar.get_calendar).
 
-        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown name, or a path below a calendar
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar or object, or a deeper path
         """
-        if "/" not in name:
-            properties: dict[str, DavPropValue] | None = calendar_interface.get_calendar(name)
+        segments: list[str] = path.removeprefix(DavPath.calendar_home(account)).split("/")
+        if len(segments) == 1:
+            properties: dict[str, DavPropValue] | None = calendar_interface.get_calendar(segments[0])
             if properties is not None:
-                return DavCalendarResource(account=account, name=name, properties=properties)
+                return DavCalendarResource(
+                    account=account, name=segments[0], properties=properties, calendar_interface=calendar_interface
+                )
+        elif len(segments) == 2:
+            key: str | None = DavPath.calendar_object_key(account=account, calendar_name=segments[0], path=path)
+            if key is not None:
+                object_properties: dict[str, DavPropValue] | None = calendar_interface.get_event(
+                    calendar_name=segments[0], key=key
+                )
+                if object_properties is not None:
+                    return DavCalendarObjectResource(
+                        account=account,
+                        calendar_name=segments[0],
+                        key=key,
+                        properties=object_properties,
+                        calendar_interface=calendar_interface,
+                    )
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)

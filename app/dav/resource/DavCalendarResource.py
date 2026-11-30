@@ -1,7 +1,9 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
+from app.dav.DavConst import DAV_CALENDAR_METHODS
 from app.dav.DavPath import DavPath
+from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR,
@@ -17,6 +19,7 @@ from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupported
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
+    from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
 
@@ -25,7 +28,7 @@ class DavCalendarResource(DavResource):
 
     ``name`` is the segment of the calendar in the path (see DavPath): a request naming the default calendar by
     its key instead of "personal" gets the path it asked for. ``properties`` are the ones of the calendar, as
-    InterfaceDavCalendar gives them.
+    InterfaceDavCalendar gives them. It keeps the calendar interface to list its objects.
     """
 
     # Privileges defined on a calendar, all granted to the user: reading, which aggregates the reading of the free
@@ -44,9 +47,50 @@ class DavCalendarResource(DavResource):
     # An aggregate privilege is listed with the privileges it holds (RFC 3744 section 5.4)
     _USER_PRIVILEGES: DavPrivilegeSet = DavPrivilegeSet(privileges=(DAV_READ, CALDAV_READ_FREE_BUSY))
 
-    def __init__(self, account: DavAccount, name: str, properties: dict[str, DavPropValue]) -> None:
+    def __init__(
+        self,
+        account: DavAccount,
+        name: str,
+        properties: dict[str, DavPropValue],
+        calendar_interface: InterfaceDavCalendar,
+    ) -> None:
         super().__init__(path=DavPath.calendar(account=account, name=name), account=account)
+        self._name: str = name
         self._properties: dict[str, DavPropValue] = properties
+        self._calendar_interface: InterfaceDavCalendar = calendar_interface
+
+    def children(self) -> list[DavResource]:
+        """Return the objects of the calendar, each one under its key."""
+        return [
+            self._calendar_object(key=key, properties=properties)
+            for key, properties in self._calendar_interface.get_all_events(self._name).items()
+        ]
+
+    def resources_named(self, paths: tuple[str, ...]) -> dict[str, DavResource]:
+        """Return, by path, the objects of the calendar named by the paths, read for their keys only."""
+        keys: list[str] = []
+        for path in paths:
+            key: str | None = DavPath.calendar_object_key(account=self._account, calendar_name=self._name, path=path)
+            if key is not None:
+                keys.append(key)
+        objects: list[DavCalendarObjectResource] = [
+            self._calendar_object(key=key, properties=properties)
+            for key, properties in self._calendar_interface.get_all_events(calendar_name=self._name, keys=keys).items()
+        ]
+        return {calendar_object.path: calendar_object for calendar_object in objects}
+
+    def _calendar_object(self, key: str, properties: dict[str, DavPropValue]) -> DavCalendarObjectResource:
+        """Return an object of the calendar, from its key and its properties."""
+        return DavCalendarObjectResource(
+            account=self._account,
+            calendar_name=self._name,
+            key=key,
+            properties=properties,
+            calendar_interface=self._calendar_interface,
+        )
+
+    def methods(self) -> frozenset[str]:
+        return DAV_CALENDAR_METHODS
 
     def _own_properties(self) -> dict[str, DavPropValue]:
         """Return the properties of the calendar, then the privileges: reading only, so that clients show the

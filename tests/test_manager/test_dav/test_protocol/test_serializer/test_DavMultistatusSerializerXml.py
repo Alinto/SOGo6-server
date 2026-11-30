@@ -1,5 +1,6 @@
 """Unit tests for DavMultistatusSerializerXml - the bodies are compared to the expected XML."""
 
+from http import HTTPStatus
 from xml.etree.ElementTree import fromstring
 
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
@@ -133,4 +134,15 @@ def test_supported_privilege_tree():
         b'<D:description xml:lang="en">Free busy</D:description></D:supported-privilege>'
         b"</D:supported-privilege></D:supported-privilege-set>"
         b"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
+    )
+
+
+def test_response_with_its_own_status():
+    body = _serialize(
+        DavPropResponse(href="/dav/alice@example.org/Calendar/personal/k.ics", status=HTTPStatus.NOT_FOUND)
+    )
+    assert body == (
+        DECLARATION + b'<D:multistatus xmlns:D="DAV:"><D:response>'
+        b"<D:href>/dav/alice@example.org/Calendar/personal/k.ics</D:href>"
+        b"<D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
     )

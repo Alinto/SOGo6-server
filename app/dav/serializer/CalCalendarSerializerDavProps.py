@@ -1,4 +1,5 @@
 from app.dav.DavConst import DAV_CALENDAR_COMPONENTS
+from app.dav.DavTag import DavTag
 from app.manager.dav.protocol.DavProtocolConst import (
     APPLE_ICAL_CALENDAR_COLOR,
     CALDAV_CALENDAR_DESCRIPTION,
@@ -21,8 +22,7 @@ class CalCalendarSerializerDavProps(Serializer[CalCalendar, dict[str, DavPropVal
         description when it has them."""
         properties: dict[str, DavPropValue] = {
             DAV_DISPLAYNAME: data.name,
-            # Changes with every object of the calendar: clients compare it before syncing the calendar
-            CALENDARSERVER_GETCTAG: str(data.ctag),
+            CALENDARSERVER_GETCTAG: DavTag.collection_tag(data.ctag),
             CALDAV_SUPPORTED_CALENDAR_COMPONENT_SET: DavComponentSet(components=DAV_CALENDAR_COMPONENTS),
         }
         if data.color:

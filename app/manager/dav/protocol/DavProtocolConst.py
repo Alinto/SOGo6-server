@@ -47,6 +47,11 @@ CALDAV_CALENDAR_HOME_SET: str = "{urn:ietf:params:xml:ns:caldav}calendar-home-se
 CALDAV_CALENDAR_USER_ADDRESS_SET: str = "{urn:ietf:params:xml:ns:caldav}calendar-user-address-set"
 CARDDAV_ADDRESSBOOK_HOME_SET: str = "{urn:ietf:params:xml:ns:carddav}addressbook-home-set"
 
+# Properties of a resource that is not a collection (RFC 4918 sections 15.4, 15.5 and 15.6).
+DAV_GETCONTENTLENGTH: str = "{DAV:}getcontentlength"
+DAV_GETCONTENTTYPE: str = "{DAV:}getcontenttype"
+DAV_GETETAG: str = "{DAV:}getetag"
+
 # Properties defined by WebDAV (RFC 4918 section 15), the only live properties an allprop returns (RFC 4918
 # section 9.1): the specifications of the other ones ask not to return them (RFC 3744, RFC 4791, RFC 6352,
 # RFC 6638) or leave it to the server (RFC 5397).
@@ -55,9 +60,9 @@ DAV_ALLPROP_PROPERTIES: frozenset[str] = frozenset(
         "{DAV:}creationdate",
         DAV_DISPLAYNAME,
         "{DAV:}getcontentlanguage",
-        "{DAV:}getcontentlength",
-        "{DAV:}getcontenttype",
-        "{DAV:}getetag",
+        DAV_GETCONTENTLENGTH,
+        DAV_GETCONTENTTYPE,
+        DAV_GETETAG,
         "{DAV:}getlastmodified",
         "{DAV:}lockdiscovery",
         DAV_RESOURCETYPE,
@@ -96,6 +101,14 @@ DAV_COLLECTION: str = "{DAV:}collection"
 DAV_PRINCIPAL: str = "{DAV:}principal"
 CALDAV_CALENDAR: str = "{urn:ietf:params:xml:ns:caldav}calendar"
 
-# Body of an error response and the conditions it names (RFC 4918 sections 14.5 and 16).
+# Body of an error response and the conditions it names (RFC 4918 sections 14.5 and 16, RFC 3253 section 3.6).
 DAV_ERROR: str = "{DAV:}error"
 DAV_PROPFIND_FINITE_DEPTH: str = "{DAV:}propfind-finite-depth"
+DAV_SUPPORTED_REPORT: str = "{DAV:}supported-report"
+
+# Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never
+# answered by a PROPFIND (RFC 4791 sections 7.9 and 9.6).
+CALDAV_CALENDAR_MULTIGET: str = "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
+CALDAV_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+# Child of calendar-data asking the instances of the recurrences over a time range (RFC 4791 section 9.6.5)
+CALDAV_EXPAND: str = "{urn:ietf:params:xml:ns:caldav}expand"

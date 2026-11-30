@@ -26,7 +26,7 @@ class FakeSource(CalendarSource):
         self._events = list(events or [])
         self.updated = False
 
-    def _fetch_events(self, start, end, search=None):
+    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
         return list(self._events)
 
     def is_writable(self):

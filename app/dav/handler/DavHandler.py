@@ -2,14 +2,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, final
 
 from abc import ABC, abstractmethod
+from http import HTTPStatus
 
+from app.dav.model.DavResponse import DavResponse
 from app.service import sogo_cache
 
 if TYPE_CHECKING:
     from app.dav.DavAuthenticator import DavAuthenticator
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
-    from app.dav.model.DavResponse import DavResponse
+    from app.dav.resource.DavResource import DavResource
 
 
 class DavHandler(ABC):
@@ -43,3 +45,11 @@ class DavHandler(ABC):
 
         :raises RequestException: when the operation fails
         """
+
+    @staticmethod
+    def _not_allowed(resource: DavResource) -> DavResponse:
+        """Return 405 with the methods served on the resource, which this status requires (RFC 9110 section
+        15.5.6)."""
+        return DavResponse(
+            status=HTTPStatus.METHOD_NOT_ALLOWED, headers={"Allow": ", ".join(sorted(resource.methods()))}
+        )

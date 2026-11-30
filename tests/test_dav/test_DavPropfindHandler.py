@@ -52,6 +52,12 @@ class FakeCalendarInterface:
     def get_all_calendars(self):
         return {}
 
+    def get_calendar(self, name):
+        return {DISPLAYNAME: "Personal"} if name == "personal" else None
+
+    def get_all_events(self, calendar_name, keys=None):
+        return {"k-event": {GETETAG: '"v1"'}}
+
 
 @pytest.fixture(autouse=True)
 def calendar_interface(monkeypatch):
@@ -110,6 +116,20 @@ def test_depth_1_with_members():
         PRINCIPAL + "Calendar/",
         PRINCIPAL + "Contacts/",
     ]
+
+
+def test_depth_1_on_calendar_lists_objects():
+    handler = _handler(PropfindRequest(kind=PropfindKind.PROP, props=(GETETAG,)))
+    request = DavRequest(
+        method="PROPFIND", path="alice@example.org/Calendar/personal/", headers={"depth": "1"}, body=b"<propfind/>"
+    )
+    handler.process(request, CONTEXT)
+    responses = handler._serializer.multistatuses[0].responses
+    assert [prop_response.href for prop_response in responses] == [
+        PRINCIPAL + "Calendar/personal/",
+        PRINCIPAL + "Calendar/personal/k-event.ics",
+    ]
+    assert responses[1].found == {GETETAG: '"v1"'}
 
 
 def test_sogo5_root_in_hrefs():
