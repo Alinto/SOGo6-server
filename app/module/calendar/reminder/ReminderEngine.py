@@ -47,6 +47,7 @@ class ReminderEngine:
                 continue
 
             # Fill the reminder with its event context (title/location/timezone for the popup or email).
+            reminder.all_day = event.all_day
             reminder.title = event.title
             reminder.location = event.location
             reminder.timezone = event.timezone
@@ -89,6 +90,7 @@ class ReminderEngine:
                     minutes_before=reminder.minutes_before,
                     trigger_at=occ_trigger,
                     user_uid=reminder.user_uid,
+                    all_day=occ.all_day,
                 ))
         return results
 

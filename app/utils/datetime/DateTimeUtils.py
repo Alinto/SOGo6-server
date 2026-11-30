@@ -82,11 +82,23 @@ def add_months(dt: datetime, months: int) -> datetime:
 def apply_tz(dt: datetime, tz_name: str) -> str | None:
     """Convert dt to the given IANA timezone and return an ISO 8601 string with UTC offset.
 
-    Returns None when tz_name is unknown or the conversion fails.
+    Returns None when tz_name is unknown or malformed, or the conversion fails.
     """
     try:
         return dt.astimezone(ZoneInfo(tz_name)).isoformat()
-    except (ZoneInfoNotFoundError, KeyError):
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return None
+
+
+def anchor_to_tz(dt: datetime, tz_name: str) -> str | None:
+    """Return the UTC date and time of dt, not converted, in the given IANA timezone, as an ISO 8601 string with UTC
+    offset: the dates of an all-day event, at midnight UTC, are the same days in every timezone.
+
+    Returns None when tz_name is unknown or malformed.
+    """
+    try:
+        return to_utc(dt).replace(tzinfo=ZoneInfo(tz_name)).isoformat()
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
         return None
 
 

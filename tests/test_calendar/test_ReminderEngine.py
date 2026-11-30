@@ -1,6 +1,8 @@
 """Unit tests for ReminderEngine."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalEventReminder import CalEventReminder
@@ -74,6 +76,20 @@ def test_compute_active_enriches_reminder_from_event():
     )
     assert results[0].title == "Enriched"
     assert results[0].location == "Hall B"
+
+
+@pytest.mark.parametrize("all_day", [True, False])
+@pytest.mark.parametrize("rule", [None, CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, interval=1, count=3)])
+def test_compute_active_copies_all_day(rule, all_day):
+    event = _make_event(
+        date_start=_dt(2026, 6, 1), date_end=_dt(2026, 6, 2), all_day=all_day, recurrence_rule=rule,
+    )
+    results = ReminderEngine().compute_active(
+        reminders=[_reminder(trigger_at=_dt(2026, 5, 31, 23, 45), date_end=_dt(2026, 6, 2))],
+        events_by_key={"evt-key": event},
+        now=_dt(2026, 6, 1, 10, 0),
+    )
+    assert [reminder.all_day for reminder in results] == [all_day]
 
 
 def test_skips_reminder_when_owner_has_not_accepted():

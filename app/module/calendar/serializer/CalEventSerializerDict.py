@@ -10,9 +10,12 @@ from app.module.calendar.serializer.CalEventSerializer import CalEventSerializer
 from app.module.calendar.serializer.CalOrganizerSerializerDict import CalOrganizerSerializerDict
 from app.module.calendar.serializer.CalRecurrenceRuleSerializerDict import CalRecurrenceRuleSerializerDict
 from app.module.calendar.serializer.CalReminderSerializerDict import CalReminderSerializerDict
-from app.utils.datetime.DateTimeUtils import apply_tz, fmt_dt
+from app.utils.datetime.DateTimeUtils import anchor_to_tz, apply_tz, fmt_dt
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from datetime import datetime
+
     from app.module.calendar.model.CalEvent import CalEvent
 
 
@@ -76,12 +79,13 @@ class CalEventSerializerDict(CalEventSerializer[dict]):
         }
 
     def _dates_with_tz(self, event: CalEvent) -> dict[str, str | None]:  # type: ignore[override]
-        """Build the dates_with_tz dict for the event and calendar timezones."""
+        """Build the dates_with_tz dict for the event and calendar timezones. An all-day event keeps its days."""
+        in_tz: Callable[[datetime, str], str | None] = anchor_to_tz if event.all_day else apply_tz
         event_tz = event.timezone
         cal_tz = event.calendar_timezone
         return {
-            "date_start_tz_event": apply_tz(event.require_date_start, event_tz) if event_tz else None,
-            "date_end_tz_event": apply_tz(event.date_end, event_tz) if (event_tz and event.date_end is not None) else None,
-            "date_start_tz_calendar": apply_tz(event.require_date_start, cal_tz) if cal_tz else None,
-            "date_end_tz_calendar": apply_tz(event.date_end, cal_tz) if (cal_tz and event.date_end is not None) else None,
+            "date_start_tz_event": in_tz(event.require_date_start, event_tz) if event_tz else None,
+            "date_end_tz_event": in_tz(event.date_end, event_tz) if (event_tz and event.date_end is not None) else None,
+            "date_start_tz_calendar": in_tz(event.require_date_start, cal_tz) if cal_tz else None,
+            "date_end_tz_calendar": in_tz(event.date_end, cal_tz) if (cal_tz and event.date_end is not None) else None,
         }

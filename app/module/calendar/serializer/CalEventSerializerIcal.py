@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from icalendar import Alarm, Calendar, Component, Event, Todo, vBinary, vCalAddress, vRecur, vText
@@ -212,7 +212,9 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
         """Add DTSTART, DTEND, DTSTAMP, CREATED, LAST-MODIFIED, RECURRENCE-ID."""
         if event.all_day:
             vevent.add("dtstart", event.require_date_start.date())
-            vevent.add("dtend", event.require_date_end.date())
+            dtend: date | None = self._format_all_day_end(event)
+            if dtend is not None:
+                vevent.add("dtend", dtend)
         else:
             vevent.add("dtstart", event.date_start)
             vevent.add("dtend", event.date_end)
@@ -372,6 +374,20 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
         if attendee.dir_ref:
             addr.params["DIR"] = attendee.dir_ref
         return addr
+
+    @staticmethod
+    def _format_all_day_end(event: CalEvent) -> date | None:
+        """Return the DTEND of an all-day event, the day after its last one (RFC 5545 §3.6.1), or None after 9999-12-31:
+        an event without DTEND lasts one day.
+
+        An end at the last minute of a day (23:59:59), or on the day of the start, includes this day. The other ends are
+        exclusive, even at another time than midnight UTC: some clients send the midnight of their time zone.
+        """
+        end: date = event.require_date_end.date()
+        last_day: bool = event.require_date_end.time() >= time(23, 59) or end <= event.require_date_start.date()
+        if not last_day:
+            return end
+        return end + timedelta(days=1) if end < date.max else None
 
     @staticmethod
     def _format_exdate(event: CalEvent, exdate: datetime) -> date | datetime:

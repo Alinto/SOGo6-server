@@ -254,6 +254,45 @@ def test_allday_uses_date_format(serializer):
     assert _has_line(output, "DTEND;VALUE=DATE:20240616")
 
 
+@pytest.mark.parametrize(
+    "start, end, dtend",
+    [
+        # Exclusive end
+        (datetime(2026, 11, 26), datetime(2026, 12, 2), "20261202"),
+        # Last day included
+        (datetime(2037, 7, 14), datetime(2037, 7, 14, 23, 59, 59), "20370715"),
+        (datetime(2037, 7, 14), datetime(2037, 7, 15, 23, 59), "20370716"),
+        # Never the day of DTSTART
+        (datetime(2037, 7, 14), datetime(2037, 7, 14, 17), "20370715"),
+        # Midnight in the time zone of the client: Paris, New York
+        (datetime(2026, 11, 25, 23), datetime(2026, 11, 27, 23), "20261127"),
+        (datetime(2026, 11, 26, 5), datetime(2026, 11, 28, 5), "20261128"),
+    ],
+)
+def test_allday_dtend_after_last_day(serializer, start, end, dtend):
+    event = CalEvent(
+        uid="allday@test.com",
+        title="Holiday",
+        date_start=start.replace(tzinfo=timezone.utc),
+        date_end=end.replace(tzinfo=timezone.utc),
+        all_day=True,
+    )
+    assert _has_line(serializer.serialize(event), f"DTEND;VALUE=DATE:{dtend}")
+
+
+def test_allday_no_dtend_after_the_last_date(serializer):
+    event = CalEvent(
+        uid="allday@test.com",
+        title="Holiday",
+        date_start=datetime(9999, 12, 31, tzinfo=timezone.utc),
+        date_end=datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+        all_day=True,
+    )
+    output = serializer.serialize(event)
+    assert _has_line(output, "DTSTART;VALUE=DATE:99991231")
+    assert "DTEND" not in output
+
+
 # ==========================================================================
 # Datetime avec TZID
 # ==========================================================================
