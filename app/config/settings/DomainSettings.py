@@ -576,10 +576,10 @@ class UserModuleSettingsObj(SettingsObj):
 
     SOGO_D_MODULE_ACCESS: list[str] = ['mail', 'calendar', 'contact']
     SOGO_D_EAS_ACCESS: bool = False
-    SOGO_D_FOLDER_DISABLE_EXPORT: list[str] = []
-    SOGO_D_FOLDER_DISABLE_SHARING: list[str] = []
-    SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH: list[str] = []
-    SOGO_D_AUTOCOMPLETION_MIN_LEN: int = 2
+    SOGO_D_FOLDER_DISABLE_EXPORT: list[str] = ['mail', 'calendar', 'contact']
+    SOGO_D_FOLDER_DISABLE_SHARING: list[str] = ['mail', 'calendar', 'contact']
+    SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH: list[str] = ['mail', 'calendar', 'contact']
+    SOGO_D_AUTOCOMPLETION_MIN_LEN: int = 3
     SOGO_D_API_MAX_REQUEST: int = 0
     SOGO_D_API_MAX_REQUEST_INTERVAL: int = 30
     SOGO_D_API_MAX_REQUEST_BLOCK_INTERVAL: int = 300
@@ -657,7 +657,7 @@ class MailSettings(SogoSchema):
     SOGO_D_MAIL_DRAFT = fields.String(load_default="Drafts", dump_default="Drafts") #Name of the Draft folder
     SOGO_D_MAIL_TRASH = fields.String(load_default="Trash", dump_default="Trash") #Name of the Trash folder
     SOGO_D_MAIL_JUNK = fields.String(load_default="Junk", dump_default="Junk") #Name of the Junk folder
-    SOGO_D_MAIL_TEMPLATE = fields.String(load_default="Templates", dump_default="Templates") #Name of the Junk folder
+    SOGO_D_MAIL_TEMPLATE = fields.String(load_default="Templates", dump_default="Templates") #Name of the Templates folder
     SOGO_D_SOFT_EMAIL_QUOTA = fields.Integer(load_default=10000, dump_default=10000, validate=validate.Range(min=1, max=10000)) #Percentage multiplier of the true quota as an integer between 1 (0.01%) and 10000 (100%)
     SOGO_D_MAIL_PURGE_ALLOW     = fields.Boolean(load_default=True, dump_default=True) #Allow user to purger their folder (delete all before a date)
     SOGO_D_MAIL_PURGE_MIN_DATE  = fields.Integer(load_default=0, dump_default=0) #Minimum age in days that a user can purge their mail (0 means they can purge everything)
@@ -668,7 +668,7 @@ class MailSettings(SogoSchema):
     SOGO_D_SIEVE_SERVER = fields.String() #Hostname or ip of the sieve server
     SOGO_D_SIEVE_PORT = fields.Integer(load_default=4190 , dump_default=4190 , validate=validate.Range(min=1, max=65535))
     SOGO_D_SIEVE_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
-    SOGO_D_SIEVE_AUTH_MECH =  fields.String(load_default="None", dump_default="None", validate=validate.OneOf(('plain', 'xoauth2')))
+    SOGO_D_SIEVE_AUTH_MECH =  fields.String(load_default="None", dump_default="None", validate=validate.OneOf(('None', 'plain', 'xoauth2'))) #None: let the server choose the mechanism
     SOGO_D_SIEVE_FOLDER_ENCODING = fields.String(load_default="utf-7", dump_default="utf-7", validate=validate.OneOf(('utf-7', 'utf-8')))
     SOGO_D_SIEVE_HEADER = fields.String() #Sieve script that will be set for each user sieve script at the top level
     SOGO_D_SIEVE_FOOTER = fields.String() #Sieve script that will be set for each user sieve script at the bottom level
@@ -691,7 +691,7 @@ class MailSettings(SogoSchema):
 
     SOGO_D_MAIL_OUTGOING_TYPE = fields.String(load_default="smtp", dump_default="smtp", validate=validate.OneOf(('smtp', 'sendmail'))) #For sendmail, look at SOGO_S_SENDMAIL
     SOGO_D_SMTP_SERVER = fields.String() #Hostname or ip of the smtp server
-    SOGO_D_SMTP_PORT = fields.Integer(load_default=587, dump_default=584, validate=validate.Range(min=1, max=65535))
+    SOGO_D_SMTP_PORT = fields.Integer(load_default=587, dump_default=587, validate=validate.Range(min=1, max=65535))
     SOGO_D_SMTP_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
 
     SOGO_D_SMTP_AUTH_MECH =  fields.String(load_default="None", dump_default="None", validate=validate.OneOf(('None', 'plain', 'xoauth2', 'oauthbearer')))
@@ -702,11 +702,11 @@ class MailSettings(SogoSchema):
     SOGO_D_SMTP_MASTER_PWD = fields.String()
     #Mailing -> Settings should be defined by the smtp server. But theyr are here to avoid making a smtp requets and reflect its rules.
     #SOGO_D_MAIL_MAX_SUBMISSION: max mail a user can send during SOGO_D_MAIL_MAX_SUBMISSION_INTERVAL second. If limit is reach, it will be block for
-    #SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAl seconds. SOGO_D_MAIL_MAX_SUBMISSION = 0 disable any checking.
+    #SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAL seconds. SOGO_D_MAIL_MAX_SUBMISSION = 0 disable any checking.
     #USE ZADD and ZMEMORYRANGE in redis
     SOGO_D_MAIL_MAX_SUBMISSION                = fields.Integer(load_default=0, dump_default=0, validate=validate.Range(min=0))
     SOGO_D_MAIL_MAX_SUBMISSION_INTERVAL       = fields.Integer(load_default=30, dump_default=30, validate=validate.Range(min=10))
-    SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAl = fields.Integer(load_default=300, dump_default=300, validate=validate.Range(min=5))
+    SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAL = fields.Integer(load_default=300, dump_default=300, validate=validate.Range(min=5))
     #TODO: for this kind of case, add a param to define exempt uid? For exemple a ressource room that could send a lot of mail...
     SOGO_D_MAIL_MAX_RECIPIENT = fields.Integer(load_default=0, dump_default=0, validate=validate.Range(min=0)) #0 means no limit
     SOGO_D_MAIL_CHECK_FROM = fields.Boolean(load_default=False, dump_default=False) #Make sogo check that the from is one of the user's mail (default, aliases, identities...)
@@ -721,7 +721,7 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_IMAP_SERVER: str = ""
     SOGO_D_IMAP_PORT: int = 143
     SOGO_D_IMAP_ENCRYPTION: str = "None"
-    SOGO_D_IMAP_AUTH_MECH: str = "None"
+    SOGO_D_IMAP_AUTH_MECH: str = "login"
     SOGO_D_SOFT_EMAIL_QUOTA: int = 10000
     SOGO_D_MAIL_INBOX: str = "INBOX"
     SOGO_D_MAIL_SENT: str = "Sent"
@@ -758,7 +758,7 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_NOTIFY_BLACKLIST: list[str] = []
     SOGO_D_MAIL_OUTGOING_TYPE: str = "smtp"
     SOGO_D_SMTP_SERVER: str = ""
-    SOGO_D_SMTP_PORT: int = 584
+    SOGO_D_SMTP_PORT: int = 587
     SOGO_D_SMTP_ENCRYPTION: str = "None"
     SOGO_D_SMTP_AUTH_MECH: str = "None"
     SOGO_D_SMTP_MASTER_ENABLED: bool = False
@@ -766,9 +766,10 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_SMTP_MASTER_PWD: str = ""
     SOGO_D_MAIL_MAX_SUBMISSION: int = 0
     SOGO_D_MAIL_MAX_SUBMISSION_INTERVAL: int = 30
-    SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAl: int = 300
+    SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAL: int = 300
     SOGO_D_MAIL_MAX_RECIPIENT: int = 0
-    SOGO_D_MAIL_SYSTEM_FROM: str = ""
+    SOGO_D_SMTP_MASTER_FROM: str = ""
+    SOGO_D_MAIL_CHECK_FROM: bool = False
 
     def get_mail_server_settings_for_type(self, type_server: str) -> dict:
         """
@@ -861,6 +862,6 @@ class CalendarContactSettingsObj(SettingsObj):
     SOGO_D_CARDAV_ENABLED: bool = True
     SOGO_D_CARDAV_PUBLIC_ACCESS_ENABLE: bool = False
     SOGO_D_JITSI_LINK_ENABLED: bool = True
-    SOGO_D_JITSI_BASE_URL: str = ""
+    SOGO_D_JITSI_BASE_URL: str = "https://meet.jit.si"
     SOGO_D_CALENDAR_PUBLIC_LINK_ENABLED: bool = True
     SOGO_D_REMINDER_ALLOW_MAIL: bool = True

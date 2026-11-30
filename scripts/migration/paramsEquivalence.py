@@ -77,7 +77,7 @@ system_526 = {
     "SOGoMaximumMessageSubmissionCount":  "SOGO_D_MAIL_MAX_SUBMISSION", #Maximum mail an user san send during SOGO_D_MAIL_MAX_SUBMISSION_INTERVAL
     "SOGoMaximumRecipientCount":          "SOGO_D_MAIL_MAX_RECIPIENT", #Maximum recepient allowed by SOGo
     "SOGoMaximumSubmissionInterval":      "SOGO_D_MAIL_MAX_SUBMISSION_INTERVAL", #Interval for SOGO_D_MAIL_MAX_SUBMISSION
-    "SOGoMessageSubmissionBlockInterval": "SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAl", #Number of seoncds when a user is forbid to send mail after SOGO_D_MAIL_MAX_SUBMISSION
+    "SOGoMessageSubmissionBlockInterval": "SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAL", #Number of seoncds when a user is forbid to send mail after SOGO_D_MAIL_MAX_SUBMISSION
 
     #Mailing - only sogo for this one
     "SOGoEnableMailCleaning": "SOGO_D_MAIL_ALLOW_PURGE", #Allow or not users to purge their folders (clean all before a date) BEware default value change
