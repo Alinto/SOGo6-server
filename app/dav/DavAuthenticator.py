@@ -176,12 +176,11 @@ class DavAuthenticator:
         if system_settings.SOGO_S_DOMAINLESS_LOGIN:
             return
         domain: str | None = get_domain_from_mail(login)
-        if not domain or (
-            system_settings.SOGO_S_REJECT_UNKNOWN_DOMAIN and domain not in system_settings.SOGO_S_KNOWN_DOMAIN
-        ):
+        known_domains: set[str] = {known_domain.lower() for known_domain in system_settings.SOGO_S_KNOWN_DOMAIN}
+        if not domain or (system_settings.SOGO_S_REJECT_UNKNOWN_DOMAIN and domain not in known_domains):
             raise RequestException(error=err.ERROR_LOGIN_FAILED)
 
     @staticmethod
     def _password_login_allowed(auth_settings: AuthSettingsObj) -> bool:
         """Whether the domain checks passwords against its user sources (not an identity provider)."""
-        return auth_settings.SOGO_D_AUTH_TYPE == cs.AUTH_TYPE_PLAIN
+        return auth_settings.SOGO_D_AUTH_TYPE == cs.AUTH_KIND_PLAIN

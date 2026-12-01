@@ -164,6 +164,16 @@ def test_login_refused_by_domain_rules(env, system, login):
     assert not env.interface.checked
 
 
+def test_known_domain_with_other_case_allowed(env):
+    system = {"SOGO_S_REJECT_UNKNOWN_DOMAIN": True, "SOGO_S_KNOWN_DOMAIN": ["Example.ORG"]}
+    with patch(
+        "app.dav.DavAuthenticator.init_get_system_and_default_domain_settings",
+        return_value=({SystemSettings.subparent: system}, {}),
+    ):
+        _authenticator().authenticate(_request(credentials="alice@example.org:secret"), CACHE)
+    assert env.interface.checked == [("alice@example.org", "secret")]
+
+
 def test_domainless_login_allowed(env):
     with patch(
         "app.dav.DavAuthenticator.init_get_system_and_default_domain_settings",
