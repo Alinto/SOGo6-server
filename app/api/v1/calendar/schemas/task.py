@@ -25,11 +25,13 @@ class CalendarTaskQueryArgsSchema(CalendarEventQueryArgsSchema):
 class CalendarTaskSchema(Schema):
     """Representation of a single VTODO in API responses."""
 
+    # pylint: disable=duplicate-code
     key = fields.String(allow_none=True)
     calendar_key = fields.String(allow_none=True)
     uid = fields.String()
     title = fields.String()
     description = fields.String(allow_none=True)
+    # pylint: enable=duplicate-code
     date_start = fields.String(allow_none=True, metadata={"description": "ISO 8601 UTC start (optional for VTODOs)."})
     date_due = fields.String(allow_none=True, metadata={"description": "ISO 8601 UTC due date (maps to RFC 5545 DUE)."})
     status = fields.String(validate=validate.OneOf(_TASK_STATUS_VALUES))
@@ -41,11 +43,13 @@ class CalendarTaskSchema(Schema):
     reminders = fields.List(fields.Nested(ReminderSchema))
     organizer = fields.Nested(OrganizerSchema, allow_none=True)
     attendees = fields.List(fields.Nested(AttendeeSchema))
+    # pylint: disable=duplicate-code
     related_to = fields.List(fields.Nested(EventRelationSchema))
     attachments = fields.List(fields.Nested(AttachmentCalendarSchema))
     extra_properties = fields.Dict(keys=fields.String(), values=fields.String())
     recurrence_rule = fields.Nested(RecurrenceRuleSchema, allow_none=True)
     recurrence_exceptions = fields.List(fields.String())
+    # pylint: enable=duplicate-code
     component_type = fields.String()
     created_at = fields.String(allow_none=True)
     updated_at = fields.String(allow_none=True)
@@ -77,11 +81,13 @@ class CalendarTaskCreateSchema(DatesValidationSchema):
     reminders = fields.List(fields.Nested(ReminderSchema), load_default=list, metadata={"example": []})
     organizer = fields.Nested(OrganizerSchema, load_default=None, allow_none=True, metadata={"example": None})
     attendees = fields.List(fields.Nested(AttendeeSchema), load_default=list, metadata={"example": []})
+    # pylint: disable=duplicate-code
     related_to = fields.List(fields.Nested(EventRelationSchema), load_default=list, metadata={"example": []})
     attachments = fields.List(fields.Nested(AttachmentCalendarSchema), load_default=list, metadata={"example": []})
     extra_properties = fields.Dict(keys=fields.String(), values=fields.String(), load_default=dict, metadata={"example": {}})
     recurrence_rule = fields.Nested(RecurrenceRuleSchema, load_default=None, allow_none=True, metadata={"example": None})
     recurrence_exceptions = fields.List(fields.String(), load_default=list, metadata={"example": []})
+    # pylint: enable=duplicate-code
 
 
 class CalendarTaskPatchSchema(DatesValidationSchema):
@@ -100,11 +106,13 @@ class CalendarTaskPatchSchema(DatesValidationSchema):
     reminders = fields.List(fields.Nested(ReminderSchema))
     organizer = fields.Nested(OrganizerSchema, allow_none=True)
     attendees = fields.List(fields.Nested(AttendeeSchema))
+    # pylint: disable=duplicate-code
     related_to = fields.List(fields.Nested(EventRelationSchema))
     attachments = fields.List(fields.Nested(AttachmentCalendarSchema))
     extra_properties = fields.Dict(keys=fields.String(), values=fields.String())
     recurrence_rule = fields.Nested(RecurrenceRuleSchema, allow_none=True)
     recurrence_exceptions = fields.List(fields.String())
+    # pylint: enable=duplicate-code
 
 
 class CalendarTaskResponseSchema(ApiBaseResponse):

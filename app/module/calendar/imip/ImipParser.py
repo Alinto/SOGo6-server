@@ -37,7 +37,7 @@ class ImipParser:
         :rtype: ImipMessage
         :raises RequestException: If no text/calendar part is found or the METHOD is missing/unsupported.
         """
-        msg: Message = email_lib.message_from_bytes(raw_bytes, policy=policy.default) # type: ignore [arg-type])
+        msg: Message = email_lib.message_from_bytes(raw_bytes, policy=policy.default)
         _, from_email = parseaddr(msg.get("From", ""))
         to_emails: list[str] = [
             addr for _, addr in getaddresses(msg.get_all("To", []))

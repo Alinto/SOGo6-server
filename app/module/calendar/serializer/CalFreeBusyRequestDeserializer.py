@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from abc import ABC
 from typing import Generic, TYPE_CHECKING, TypeVar
 
 from app.module.calendar.model.CalFreeBusyRequest import CalFreeBusyRequest
@@ -11,5 +12,5 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 
-class CalFreeBusyRequestDeserializer(Deserializer[T, CalFreeBusyRequest], Generic[T]):
+class CalFreeBusyRequestDeserializer(Deserializer[T, CalFreeBusyRequest], ABC, Generic[T]):
     """Abstract base class for free/busy deserializers."""

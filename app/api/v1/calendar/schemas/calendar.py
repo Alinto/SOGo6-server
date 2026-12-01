@@ -221,6 +221,7 @@ class CalendarSharePatchSchema(CalendarShareUserSchema):
     """
 
     class Meta:
+        """Set the order of the fields"""
         ordered = True
 
     @staticmethod
@@ -250,6 +251,7 @@ class CalendarSharePutSchema(CalendarShareUserSchema):
     """
 
     class Meta:
+        """Set the order of the fields"""
         ordered = True
 
     @staticmethod
@@ -291,6 +293,7 @@ class CalendarSharePostSchema(CalendarShareUserSchema):
     """
 
     class Meta:
+        """Set the order of the fields"""
         ordered = True
 
     @staticmethod

@@ -8,6 +8,7 @@ import pytest
 
 from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS
 from app.module.calendar.ModuleCalendar import ModuleCalendar
+from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.imip.ImipProcessor import ImipProcessor
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
@@ -508,6 +509,19 @@ def test_get_events_masked_with_the_calendars_listed(key, calendar_keys):
     module.get_all_events(_fake_user(), None, None, None, key)
     assert list(module._acl.sanitize_listing.call_args.args[2]) == calendar_keys
     assert module._sources.get_all.called is (key is None)
+
+
+@pytest.mark.parametrize("key", ["cal-a", None])
+def test_get_events_masked_with_the_calendars_of_the_owner(key):
+    """The calendars are resolved for the owner, as the events are: an event of an unresolved calendar is not masked."""
+    source = _make_source("cal-a", events=[_make_event(key="e1", calendar_key="cal-a")])
+    owner = _fake_user().owner
+    module = _build_module({"cal-a": source})
+    module._acl = CalendarAclEngine()
+    module._sources.get_by_key.side_effect = lambda uid, key: source if uid == owner.uid else None
+    module._sources.get_all.side_effect = lambda uid: [source] if uid == owner.uid else []
+    calendar_user = CalendarUser(user=_fake_user("bob@example.com").user, owner=owner)
+    assert module.get_all_events(calendar_user, None, None, None, key) == []
 
 
 # ========== clean ==========

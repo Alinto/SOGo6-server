@@ -77,6 +77,7 @@ def init_calendar_config() -> ResponseReturnValue | None:  # pylint: disable=mis
         user_domain_settings=g.user_domain_settings,
         user=g.user,
     )
+    return None
 
 
 @blp.route("/calendars")

@@ -65,7 +65,7 @@ class CalendarSources:
         if self._share is None:
             return []
         shared: list[CalCalendar] = []
-        seen_keys: set[str] = set()
+        seen_keys: set[str | None] = set()
         for entry in self._share.get_keys_shared_with(user_uid):
             cal: CalCalendar | None = self._repo_calendar.find_by_key_only(entry.key)
             if cal is not None and cal.key not in seen_keys:

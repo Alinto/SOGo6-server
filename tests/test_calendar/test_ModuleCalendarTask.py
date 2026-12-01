@@ -350,3 +350,13 @@ def test_get_tasks_search_bypasses_date_range_limit():
     assert (end - start).days > MAX_TASK_FETCH_DAYS
     results = module.get_all_tasks(_fake_user(), start, end, "meeting", "cal-key")
     assert results is not None
+
+
+@pytest.mark.parametrize("key, calendar_keys", [("cal-a", ["cal-a"]), (None, ["cal-a", "cal-b"])])
+def test_get_tasks_masked_with_the_calendars_listed(key, calendar_keys):
+    """A listing of one calendar resolves this calendar only, not every calendar shared with the user."""
+    source_a = _make_source("cal-a", tasks=[_make_task(key="t1", calendar_key="cal-a")])
+    module = _build_module({"cal-a": source_a, "cal-b": _make_source("cal-b")})
+    module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars: []  # ACL hides everything
+    assert module.get_all_tasks(_fake_user(), None, None, None, key) == []
+    assert list(module._acl.sanitize_listing.call_args.args[2]) == calendar_keys

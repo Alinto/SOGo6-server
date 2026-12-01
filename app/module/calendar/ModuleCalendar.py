@@ -104,38 +104,16 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     #
     # Calendars
     #
-    def get_all_calendars(self, user: User, shared_keys: list[str] | None = None) -> list[CalCalendar]:
-        """Return all calendars accessible by the user.
-
-        Includes owned calendars and optionally shared calendars identified by key.
-        Each calendar is populated with the user's permissions.
-
-        :param user: The authenticated user.
-        :param shared_keys: Additional calendar keys to include (from the ACL module).
-        """
-        # Owned calendars
-        sources: list[CalendarSource] = self._sources.get_all(user.uid)
-        # Delegated calendars (shared by other users, keys provided by the ACL module)
-        if shared_keys:
-            for key in shared_keys:
-                source: CalendarSource | None = self._sources.get_by_key(user.uid, key)
-                if source is not None:
-                    sources.append(source)
-        return self._calendars_with_permissions(user=user, sources=sources)
+    def get_all_calendars(self, user: User) -> list[CalCalendar]:
+        """Return the calendars owned by the user or shared with them, populated with the user's permissions."""
+        calendars: list[CalCalendar] = [source.calendar for source in self._sources.get_all(user.uid)]
+        self._acl.populate_permissions(user, calendars)
+        return calendars
 
     def get_all_owned_calendars(self, user: User) -> list[CalCalendar]:
-        """Return the calendars owned by the user, populated with the user's permissions. Unlike
-        get_all_calendars, the calendars shared with the user are not read."""
-        return self._calendars_with_permissions(user=user, sources=self._sources.get_all_owned(user.uid))
-
-    def _calendars_with_permissions(self, user: User, sources: list[CalendarSource]) -> list[CalCalendar]:
-        """Return the calendars of the sources, each one populated with the permissions of the user."""
-        calendars: list[CalCalendar] = []
-        for source in sources:
-            cal: CalCalendar = source.calendar
-            calendar_user: CalendarUser = CalendarUser(user=user, owner=User(uid=cal.user_uid))
-            cal.permissions = self._acl.get_permissions(cal, calendar_user)
-            calendars.append(cal)
+        """Same as get_all_calendars for the calendars owned by the user only, without reading the shared ones."""
+        calendars: list[CalCalendar] = [source.calendar for source in self._sources.get_all_owned(user.uid)]
+        self._acl.populate_permissions(user, calendars)
         return calendars
 
     def get_calendar(self, user: User, key: str) -> CalendarSource:
@@ -374,14 +352,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error deleting event %s", event_key)
             raise RequestException(error=err.ERROR_UNKOWN) from exc
 
-    def _sanitize_listing(
-        self, calendar_user: CalendarUser, items: list[CalEvent], key: str | None = None
-    ) -> list[CalEvent]:
-        """Resolve the user's calendars and delegate per-calendar ACL masking to the ACL engine.
-
-        For a listing of one calendar, given by its key, only this calendar is resolved, not every calendar shared
-        with the user.
-        """
+    def _sanitize_listing(self, calendar_user: CalendarUser, items: list[CalEvent], key: str | None) -> list[CalEvent]:
+        """Resolve the user's calendars, or the one of the key, and delegate per-calendar ACL masking to the engine."""
         if not items:
             return items
         if key is not None:
@@ -411,24 +383,15 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         When key is None, events from all user calendars are merged.
         The date-range limit is bypassed when a search query is present.
         When subscribed_keys is not None, only events whose calendar is in that set are returned.
-        With expand=False, the rows are returned as stored: recurring masters keep their recurrence rule, next to
-        their detached occurrences. event_keys and uids restrict the rows read to the ones of these event keys or
-        UIDs (see CalendarSource.get_all_events).
+        expand, event_keys and uids are given to the sources (see CalendarSource.get_all_events).
         """
         if search is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_EVENT_FETCH_DAYS):
                 raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         try:
+            owner_uid: str = calendar_user.owner.uid
             events: list[CalEvent] = self._sources.get_all_events(
-                calendar_user.owner.uid,
-                start,
-                end,
-                search,
-                key,
-                subscribed_keys,
-                expand=expand,
-                event_keys=event_keys,
-                uids=uids,
+                owner_uid, start, end, search, key, subscribed_keys, expand=expand, event_keys=event_keys, uids=uids
             )
             logger_calendar.debug("returned %d events (calendar=%s)", len(events), key or "all")
             return self._sanitize_listing(calendar_user, events, key)
@@ -487,7 +450,6 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         except Exception as exc:
             logger_calendar.exception("Unexpected error updating attendance for event %s", event_key)
             raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
-
 
     #
     # iMIP - thin wrappers delegating to ImipProcessor
@@ -605,7 +567,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
 
         When key is None, tasks from all user calendars are merged.
         The date-range limit is bypassed when a search query is present.
-        expand, event_keys and uids have the meaning they have for get_all_events.
+        expand, event_keys and uids are given to the sources (see CalendarSource.get_all_events).
         """
         if search is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_TASK_FETCH_DAYS):

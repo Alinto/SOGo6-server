@@ -129,6 +129,24 @@ def test_ics_calendar_is_read_only():
     assert perms.can_delete is False
 
 
+# ========== populate_permissions ==========
+
+def test_populate_permissions():
+    """Every calendar gets the rights of the user on this one."""
+    rights = _perms(public=CalendarShareLevel.VIEW_ALL)
+    entries = {("bob@test", "owner@test", "shared"): MagicMock()}
+    share = MagicMock()
+    share.get_user_or_anyone.side_effect = lambda *args: entries.get(args)
+    share.to_calendar_permissions.return_value = rights
+    unshared = CalCalendar(user_uid="owner@test", name="Unshared", key="unshared")
+    own = CalCalendar(user_uid="bob@test", name="Own", key="own")
+    shared = CalCalendar(user_uid="owner@test", name="Shared", key="shared")
+    CalendarAclEngine(share=share).populate_permissions(_make_user("bob@test"), [unshared, own, shared])
+    assert unshared.permissions == CalendarPermissions.denied()
+    assert own.permissions == CalendarPermissions.owner()
+    assert shared.permissions == rights
+
+
 # ========== check_permission - VIEW ==========
 
 def test_check_view_allowed_with_view_datetime():

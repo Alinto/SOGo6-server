@@ -74,6 +74,12 @@ class CalendarAclEngine:
             return CalendarPermissions.denied()
         return self._share.to_calendar_permissions(entry.rights)
 
+    def populate_permissions(self, user: User, calendars: list[CalCalendar]) -> None:
+        """Set on each calendar the permissions of the user, resolved from the owner of the calendar."""
+        for calendar in calendars:
+            calendar_user: CalendarUser = CalendarUser(user=user, owner=User(uid=calendar.user_uid))
+            calendar.permissions = self.get_permissions(calendar, calendar_user)
+
     def check_permission(self, permissions: CalendarPermissions | None, action: CalendarPermissionAction,
                          event: CalEvent | None = None, calendar_user: CalendarUser | None = None) -> None:
         """Raise ERROR_CALENDAR_ACCESS_DENIED if the action is not allowed.
