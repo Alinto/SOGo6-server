@@ -14,6 +14,7 @@ from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.serializer.UserSerializerDavProps import UserSerializerDavProps
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
+from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
@@ -30,6 +31,7 @@ ADDRESSBOOK_HOME_SET = "{urn:ietf:params:xml:ns:carddav}addressbook-home-set"
 DEFAULT_CALENDAR = {"{DAV:}displayname": "Personal"}
 WORK_CALENDAR = {"{DAV:}displayname": "Work", "{urn:ietf:params:xml:ns:caldav}calendar-timezone": "VTIMEZONE"}
 CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+REPORTS = DavReportSet(reports=("{urn:ietf:params:xml:ns:caldav}calendar-multiget",))
 EVENT = {"{DAV:}getcontenttype": "text/calendar; charset=utf-8", "{DAV:}getetag": '"v1"'}
 
 
@@ -147,6 +149,7 @@ def test_calendar():
             )
         ),
         "{DAV:}current-user-privilege-set": DavPrivilegeSet(privileges=("{DAV:}read", read_free_busy)),
+        "{DAV:}supported-report-set": REPORTS,
     }
     assert not calendar.children()
     assert calendar.content() is None
@@ -196,6 +199,7 @@ def test_calendar_object():
         "{DAV:}resourcetype": DavResourceType(types=()),
         CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
         **EVENT,
+        "{DAV:}supported-report-set": REPORTS,
         "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event")),
     }
     assert calendar_object.methods() == frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})

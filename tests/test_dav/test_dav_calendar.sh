@@ -45,7 +45,7 @@ TEST COVERAGE:
    3  Methods of each resource (OPTIONS, refused and unknown methods)
    4  PROPFIND (Depth, properties found and missing, refused bodies)
    5  Calendar home and properties of a calendar
-   6  Reports (calendar-multiget, refused reports and ranges)
+   6  Reports (announced by each resource, calendar-multiget, refused reports and ranges)
    7  Simple events: timed, in other time zones, all-day, one occurrence of everything REST accepts
    8  Content of a calendar object: properties, escaping, folding, reminders, tags, GET and HEAD
    9  Tasks
@@ -199,7 +199,7 @@ hrefs()  { xpath "//*[local-name()='response']/*[local-name()='href']/text()"; }
 prop()        { xpath "string(//*[local-name()='response'][*[local-name()='href']='$1']//*[local-name()='prop']/*[local-name()='$2'])"; }
 prop_status() { xpath "string(//*[local-name()='response'][*[local-name()='href']='$1']/*[local-name()='propstat'][*[local-name()='prop']/*[local-name()='$2']]/*[local-name()='status'])"; }
 # Names of the elements of a property. Arguments: href, name of the property.
-prop_names()  { xpath "//*[local-name()='response'][*[local-name()='href']='$1']//*[local-name()='prop']/*[local-name()='$2']//*" | grep -oE "<[A-Za-z]+:[a-z-]+" | sed 's/<//' | tr '\n' ' ' | sed 's/ $//'; }
+prop_names()  { xpath "//*[local-name()='response'][*[local-name()='href']='$1']//*[local-name()='prop']/*[local-name()='$2']/*" | grep -oE "<[A-Za-z]+:[a-z-]+" | sed 's/<//' | tr '\n' ' ' | sed 's/ $//'; }
 
 # -- CHECKS --------------------------------------------------------------------
 
@@ -615,9 +615,14 @@ tb_check "Thunderbird - empty calendar" "" events "$DAV$CAL_PATH" "$FROM" "$TO"
 
 # -- 6. REPORTS ----------------------------------------------------------------
 
-step "14. Reports - refused"
+step "14. Reports - announced and refused"
 info "Only calendar-multiget is served. An href that names no object of the calendar gets its own 404."
 
+CODE=$(propfind "$CAL_PATH" 0 D:supported-report-set)
+check_code "PROPFIND of the reports of the calendar" "$CODE" "207"
+check_equal "supported-report-set" "$(prop_names "$CAL_PATH" supported-report-set)" "D:supported-report D:report C:calendar-multiget"
+CODE=$(propfind "$HOME_PATH" 0 D:supported-report-set)
+check_contains "status of supported-report-set on the home" "$(prop_status "$HOME_PATH" supported-report-set)" " 404 "
 for report in calendar-query free-busy-query; do
     CODE=$(dav REPORT "$CAL_PATH" -H "Depth: 1" -d "<C:$report $XMLNS/>")
     check_code "REPORT $report" "$CODE" "403"
@@ -747,8 +752,9 @@ check_equal "lines without CRLF" "$(LC_ALL=C grep -vc $'\r$' "$TMPFILE" || true)
 step "20. Calendar object - tags"
 info "The entity tag is the same everywhere, and the content does not change between two readings."
 
-CODE=$(propfind "$FULL_PATH" 0 D:getetag D:getcontenttype D:getcontentlength)
+CODE=$(propfind "$FULL_PATH" 0 D:getetag D:getcontenttype D:getcontentlength D:supported-report-set)
 check_code "PROPFIND of the object" "$CODE" "207"
+check_equal "supported-report-set" "$(prop_names "$FULL_PATH" supported-report-set)" "D:supported-report D:report C:calendar-multiget"
 check_equal "getetag" "$(prop "$FULL_PATH" getetag)" "$FULL_ETAG"
 check_equal "getcontentlength" "$(prop "$FULL_PATH" getcontentlength)" "$(wc -c < "$WORKDIR/object" | tr -d ' ')"
 check_equal "getcontenttype" "$(prop "$FULL_PATH" getcontenttype)" "text/calendar; charset=utf-8"

@@ -1,11 +1,12 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE
+from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE, DAV_CALENDAR_REPORTS
 from app.dav.DavPath import DavPath
 from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavResource import DavResource
-from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
+from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG, DAV_SUPPORTED_REPORT_SET
+from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
@@ -58,7 +59,10 @@ class DavCalendarObjectResource(DavResource):
         return True
 
     def _own_properties(self) -> dict[str, DavPropValue]:
-        return dict(self._properties)
+        """Return the properties of the object, then the reports."""
+        properties: dict[str, DavPropValue] = dict(self._properties)
+        properties[DAV_SUPPORTED_REPORT_SET] = DavReportSet(reports=DAV_CALENDAR_REPORTS)
+        return properties
 
     def _resource_types(self) -> tuple[str, ...]:
         return ()

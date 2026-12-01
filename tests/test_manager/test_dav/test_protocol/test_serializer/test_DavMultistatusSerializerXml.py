@@ -8,6 +8,7 @@ from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
@@ -112,6 +113,19 @@ def test_component_and_privilege_sets():
         b"</C:supported-calendar-component-set>"
         b"<D:current-user-privilege-set><D:privilege><D:read /></D:privilege></D:current-user-privilege-set>"
         b"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
+    )
+
+
+def test_report_set():
+    reports = DavReportSet(reports=("{urn:ietf:params:xml:ns:caldav}calendar-multiget", "{DAV:}sync-collection"))
+    body = _serialize(DavPropResponse(href="/dav/", found={"{DAV:}supported-report-set": reports}))
+    assert body == (
+        DECLARATION + b'<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:response>'
+        b"<D:href>/dav/</D:href><D:propstat><D:prop><D:supported-report-set>"
+        b"<D:supported-report><D:report><C:calendar-multiget /></D:report></D:supported-report>"
+        b"<D:supported-report><D:report><D:sync-collection /></D:report></D:supported-report>"
+        b"</D:supported-report-set></D:prop>"
+        b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
     )
 
 

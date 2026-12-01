@@ -16,15 +16,18 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_PRIVILEGE,
     DAV_PROP,
     DAV_PROPSTAT,
+    DAV_REPORT,
     DAV_RESPONSE,
     DAV_STATUS,
     DAV_SUPPORTED_PRIVILEGE,
+    DAV_SUPPORTED_REPORT,
     XML_LANG,
 )
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
+from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 from app.utils.serializer.Serializer import Serializer
@@ -86,6 +89,8 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
         elif isinstance(value, DavSupportedPrivilegeSet):
             for supported in value.privileges:
                 DavMultistatusSerializerXml._append_supported_privilege(parent=prop, supported=supported)
+        elif isinstance(value, DavReportSet):
+            prop.extend(DavMultistatusSerializerXml._write_supported_report(report) for report in value.reports)
         else:
             prop.text = DavMultistatusSerializerXml._FORBIDDEN_CHARS.sub("", value)
         return prop
@@ -100,6 +105,13 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
         SubElement(node, DAV_DESCRIPTION, attrib={XML_LANG: DAV_DESCRIPTION_LANGUAGE}).text = supported.description
         for contained in supported.contained:
             DavMultistatusSerializerXml._append_supported_privilege(parent=node, supported=contained)
+
+    @staticmethod
+    def _write_supported_report(report: str) -> Element:
+        """Write a supported report: its name in a report element."""
+        supported: Element = Element(DAV_SUPPORTED_REPORT)
+        SubElement(SubElement(supported, DAV_REPORT), report)
+        return supported
 
     @staticmethod
     def _append_propstat(node: Element, props: list[Element], status: HTTPStatus) -> None:

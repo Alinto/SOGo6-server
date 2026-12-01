@@ -53,8 +53,8 @@ DAV_GETCONTENTTYPE: str = "{DAV:}getcontenttype"
 DAV_GETETAG: str = "{DAV:}getetag"
 
 # Properties defined by WebDAV (RFC 4918 section 15), the only live properties an allprop returns (RFC 4918
-# section 9.1): the specifications of the other ones ask not to return them (RFC 3744, RFC 4791, RFC 6352,
-# RFC 6638) or leave it to the server (RFC 5397).
+# section 9.1): the specifications of the other ones ask not to return them (RFC 3253, RFC 3744, RFC 4791,
+# RFC 6352, RFC 6638) or leave it to the server (RFC 5397).
 DAV_ALLPROP_PROPERTIES: frozenset[str] = frozenset(
     {
         "{DAV:}creationdate",
@@ -112,3 +112,7 @@ CALDAV_CALENDAR_MULTIGET: str = "{urn:ietf:params:xml:ns:caldav}calendar-multige
 CALDAV_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 # Child of calendar-data asking the instances of the recurrences over a time range (RFC 4791 section 9.6.5)
 CALDAV_EXPAND: str = "{urn:ietf:params:xml:ns:caldav}expand"
+
+# Reports served on a resource (RFC 3253 section 3.1.5), each one named in a supported-report element.
+DAV_SUPPORTED_REPORT_SET: str = "{DAV:}supported-report-set"
+DAV_REPORT: str = "{DAV:}report"

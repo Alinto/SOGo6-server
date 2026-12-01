@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_CALENDAR_METHODS
+from app.dav.DavConst import DAV_CALENDAR_METHODS, DAV_CALENDAR_REPORTS
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavResource import DavResource
@@ -12,8 +12,10 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_CURRENT_USER_PRIVILEGE_SET,
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
+    DAV_SUPPORTED_REPORT_SET,
 )
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
+from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 
@@ -93,11 +95,12 @@ class DavCalendarResource(DavResource):
         return DAV_CALENDAR_METHODS
 
     def _own_properties(self) -> dict[str, DavPropValue]:
-        """Return the properties of the calendar, then the privileges: reading only, so that clients show the
-        calendar read only."""
+        """Return the properties of the calendar, then the privileges, reading only so that clients show the calendar
+        read only, and the reports."""
         properties: dict[str, DavPropValue] = dict(self._properties)
         properties[DAV_SUPPORTED_PRIVILEGE_SET] = DavCalendarResource._SUPPORTED_PRIVILEGES
         properties[DAV_CURRENT_USER_PRIVILEGE_SET] = DavCalendarResource._USER_PRIVILEGES
+        properties[DAV_SUPPORTED_REPORT_SET] = DavReportSet(reports=DAV_CALENDAR_REPORTS)
         return properties
 
     def _resource_types(self) -> tuple[str, ...]:

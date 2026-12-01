@@ -15,7 +15,8 @@ from app.utils.serializer.Serializer import Serializer
 
 class CalCalendarSerializerDavProps(Serializer[CalCalendar, dict[str, DavPropValue]]):
     """Convert a calendar into the properties of its collection, by name in Clark notation. DavCalendarResource adds
-    the path and the privileges, which depend on the request, and the time zone, written by the calendar module."""
+    the path and the privileges, which depend on the request, and the reports served. InterfaceDavCalendar adds the
+    time zone, written by the calendar module."""
 
     def serialize(self, data: CalCalendar) -> dict[str, DavPropValue]:
         """Return the name, the change tag and the components of the calendar, then its color and its

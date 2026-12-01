@@ -4,6 +4,8 @@ Protocol invariants shared by the WSGI application and the handlers. Tunable kno
 settings, not here.
 """
 
+from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_MULTIGET
+
 # Mount point of every DAV resource. Clients reach it directly or through the well-known URIs below.
 DAV_ROOT_PATH: str = "/dav/"
 
@@ -59,6 +61,9 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
 DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"OPTIONS", "PROPFIND"})
 DAV_CALENDAR_METHODS: frozenset[str] = frozenset({"OPTIONS", "PROPFIND", "REPORT"})
 DAV_OBJECT_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+
+# Reports served on a calendar and on a calendar object, listed in their supported-report-set (RFC 4791 section 7).
+DAV_CALENDAR_REPORTS: tuple[str, ...] = (CALDAV_CALENDAR_MULTIGET,)
 
 # Content-Type of the XML bodies: multistatus and error responses.
 DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"
