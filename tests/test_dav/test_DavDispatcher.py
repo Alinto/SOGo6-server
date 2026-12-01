@@ -9,21 +9,23 @@ from app.dav.DavConst import DAV_AUTH_CHALLENGE
 from app.dav.DavDispatcher import DavDispatcher
 from app.dav.model.DavRequest import DavRequest
 from app.dav.model.DavResponse import DavResponse
+from app.manager.dav.protocol.DavFilterException import DavFilterException
+from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
 from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 
 class FakePropfindHandler:
-    def __init__(self, error=None):
+    def __init__(self, error=None, exception=None):
         self.method = "PROPFIND"
-        self.error = error
+        self.exception = RequestException(error=error) if error is not None else exception
         self.calls = []
 
     def handle(self, request):
         self.calls.append(request)
-        if self.error is not None:
-            raise RequestException(error=self.error)
+        if self.exception is not None:
+            raise self.exception
         return DavResponse(status=HTTPStatus.MULTI_STATUS)
 
 
@@ -84,6 +86,19 @@ def test_report_not_supported_named_in_body():
     response = _dispatch(FakePropfindHandler(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED), DavRequest("PROPFIND", ""))
     assert response.status == HTTPStatus.FORBIDDEN
     assert response.body.endswith(b'<D:error xmlns:D="DAV:"><D:supported-report /></D:error>')
+
+
+def test_filter_invalid_named_in_body():
+    response = _dispatch(FakePropfindHandler(error=err.ERROR_DAV_FILTER_INVALID), DavRequest("PROPFIND", ""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert b"<C:valid-filter />" in response.body
+
+
+def test_filter_not_supported_named_in_body():
+    refused = DavRefusedFilter(element="{urn:ietf:params:xml:ns:caldav}prop-filter", name="UID")
+    response = _dispatch(FakePropfindHandler(exception=DavFilterException(refused)), DavRequest("PROPFIND", ""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert b'<C:supported-filter><C:prop-filter name="UID" /></C:supported-filter>' in response.body
 
 
 def test_unauthorized_carries_challenge():

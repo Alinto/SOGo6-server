@@ -47,6 +47,12 @@ def test_without_prop_as_allprop():
     assert _deserialize(body).propfind == PropfindRequest(kind=PropfindKind.ALLPROP)
 
 
+def test_propname():
+    body = b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:propname/>'
+    body += b"<D:href>/a.ics</D:href></C:calendar-multiget>"
+    assert _deserialize(body).propfind == PropfindRequest(kind=PropfindKind.PROPNAME)
+
+
 def test_other_report_not_supported():
     body = b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/></D:sync-collection>'
     with pytest.raises(RequestException) as ex:
@@ -90,6 +96,7 @@ def test_expand_time_range():
     "attributes",
     [
         b'start="20261101T000000Z"',
+        b'end="20261101T000000Z"',
         b'start="20261201T000000Z" end="20261101T000000Z"',
         b'start="soon" end="later"',
         b'start="00010101T000000+0100" end="20261101T000000Z"',

@@ -4,7 +4,7 @@ Protocol invariants shared by the WSGI application and the handlers. Tunable kno
 settings, not here.
 """
 
-from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_MULTIGET
+from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_MULTIGET, CALDAV_COMPONENTS
 
 # Mount point of every DAV resource. Clients reach it directly or through the well-known URIs below.
 DAV_ROOT_PATH: str = "/dav/"
@@ -26,7 +26,7 @@ DAV_ADDRESSBOOK_HOME: str = "Contacts"
 DAV_DEFAULT_COLLECTION: str = "personal"
 
 # Components a calendar holds (RFC 4791 section 5.2.3).
-DAV_CALENDAR_COMPONENTS: tuple[str, ...] = ("VEVENT", "VTODO")
+DAV_CALENDAR_COMPONENTS: tuple[str, ...] = CALDAV_COMPONENTS
 
 # Extension of the name of a calendar object in the paths, appended to its key, and type of its content.
 DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"

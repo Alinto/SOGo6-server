@@ -9,10 +9,12 @@ from app.utils.serializer.Serializer import Serializer
 
 class DavErrorSerializerXml(Serializer[DavError, bytes]):
     """Write the body of an error response (RFC 4918 section 16): an error element holding the condition the
-    request failed, as an empty element."""
+    request failed, an empty element but for the filter refused."""
 
     def serialize(self, data: DavError) -> bytes:
         """Write the error in UTF-8, with its XML declaration."""
         error: Element = Element(DAV_ERROR)
-        SubElement(error, data.condition)
+        condition: Element = SubElement(error, data.condition)
+        if data.refused_filter is not None:
+            SubElement(condition, data.refused_filter.element, {"name": data.refused_filter.name})
         return tostring(error, encoding="utf-8", xml_declaration=True)

@@ -6,7 +6,13 @@ from http import HTTPStatus
 
 from app.dav.DavConst import DAV_AUTH_CHALLENGE, DAV_XML_CONTENT_TYPE
 from app.dav.model.DavResponse import DavResponse
-from app.manager.dav.protocol.DavProtocolConst import DAV_PROPFIND_FINITE_DEPTH, DAV_SUPPORTED_REPORT
+from app.manager.dav.protocol.DavFilterException import DavFilterException
+from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_SUPPORTED_FILTER,
+    CALDAV_VALID_FILTER,
+    DAV_PROPFIND_FINITE_DEPTH,
+    DAV_SUPPORTED_REPORT,
+)
 from app.manager.dav.protocol.model.DavError import DavError
 from app.manager.dav.protocol.serializer.DavErrorSerializerXml import DavErrorSerializerXml
 from app.utils import constants as cs
@@ -17,6 +23,7 @@ from app.utils.logger.logger import logger_dav
 if TYPE_CHECKING:
     from app.dav.handler.DavHandler import DavHandler
     from app.dav.model.DavRequest import DavRequest
+    from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
 
 
 class DavDispatcher:
@@ -34,6 +41,8 @@ class DavDispatcher:
     _CONDITIONS: dict[err.E, str] = {
         err.ERROR_DAV_PROPFIND_INFINITE_DEPTH: DAV_PROPFIND_FINITE_DEPTH,
         err.ERROR_DAV_REPORT_NOT_SUPPORTED: DAV_SUPPORTED_REPORT,
+        err.ERROR_DAV_FILTER_NOT_SUPPORTED: CALDAV_SUPPORTED_FILTER,
+        err.ERROR_DAV_FILTER_INVALID: CALDAV_VALID_FILTER,
     }
 
     def __init__(self, handlers: list[DavHandler], not_allowed_handler: DavHandler, sogo_state: int) -> None:
@@ -68,8 +77,9 @@ class DavDispatcher:
             condition: str | None = DavDispatcher._CONDITIONS.get(ex.error)
             if condition is None:
                 return DavResponse(status=status)
+            refused_filter: DavRefusedFilter | None = ex.refused if isinstance(ex, DavFilterException) else None
             return DavResponse(
                 status=status,
                 headers={"Content-Type": DAV_XML_CONTENT_TYPE},
-                body=self._error_serializer.serialize(DavError(condition=condition)),
+                body=self._error_serializer.serialize(DavError(condition=condition, refused_filter=refused_filter)),
             )

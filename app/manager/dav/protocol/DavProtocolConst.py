@@ -101,10 +101,13 @@ DAV_COLLECTION: str = "{DAV:}collection"
 DAV_PRINCIPAL: str = "{DAV:}principal"
 CALDAV_CALENDAR: str = "{urn:ietf:params:xml:ns:caldav}calendar"
 
-# Body of an error response and the conditions it names (RFC 4918 sections 14.5 and 16, RFC 3253 section 3.6).
+# Body of an error response and the conditions it names (RFC 4918 sections 14.5 and 16, RFC 3253 section 3.6,
+# RFC 4791 section 7.8).
 DAV_ERROR: str = "{DAV:}error"
 DAV_PROPFIND_FINITE_DEPTH: str = "{DAV:}propfind-finite-depth"
 DAV_SUPPORTED_REPORT: str = "{DAV:}supported-report"
+CALDAV_SUPPORTED_FILTER: str = "{urn:ietf:params:xml:ns:caldav}supported-filter"
+CALDAV_VALID_FILTER: str = "{urn:ietf:params:xml:ns:caldav}valid-filter"
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never
 # answered by a PROPFIND (RFC 4791 sections 7.9 and 9.6).
@@ -112,6 +115,19 @@ CALDAV_CALENDAR_MULTIGET: str = "{urn:ietf:params:xml:ns:caldav}calendar-multige
 CALDAV_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 # Child of calendar-data asking the instances of the recurrences over a time range (RFC 4791 section 9.6.5)
 CALDAV_EXPAND: str = "{urn:ietf:params:xml:ns:caldav}expand"
+
+# Filter of a report calendar-query, on the components of the calendar objects, nested in their VCALENDAR, and on
+# their properties (RFC 4791 sections 9.7 and 9.9).
+CALDAV_FILTER: str = "{urn:ietf:params:xml:ns:caldav}filter"
+CALDAV_COMP_FILTER: str = "{urn:ietf:params:xml:ns:caldav}comp-filter"
+CALDAV_PROP_FILTER: str = "{urn:ietf:params:xml:ns:caldav}prop-filter"
+CALDAV_TIME_RANGE: str = "{urn:ietf:params:xml:ns:caldav}time-range"
+ICAL_VCALENDAR: str = "VCALENDAR"
+# Time zone of a report calendar-query, as iCalendar text (RFC 4791 section 9.8)
+CALDAV_TIMEZONE: str = "{urn:ietf:params:xml:ns:caldav}timezone"
+
+# Components a calendar holds (RFC 4791 section 5.2.3), the only ones its objects are filtered by.
+CALDAV_COMPONENTS: tuple[str, ...] = ("VEVENT", "VTODO")
 
 # Reports served on a resource (RFC 3253 section 3.1.5), each one named in a supported-report element.
 DAV_SUPPORTED_REPORT_SET: str = "{DAV:}supported-report-set"

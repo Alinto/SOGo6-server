@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _FULL_DATE: re.Pattern[str] = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})$")  # 1985-04-12 or 19850412
 _YEARLESS_DATE: re.Pattern[str] = re.compile(r"^--(\d{2})-?(\d{2})$")     # --0412 or --04-12
+_ICAL_UTC: re.Pattern[str] = re.compile(r"[0-9]{8}T[0-9]{6}Z")             # 20261101T000000Z
 
 
 def to_utc(dt: datetime | date) -> datetime:
@@ -110,6 +111,19 @@ def parse_iso(value: str | None) -> datetime | None:
     if not value:
         return None
     return to_utc(datetime.fromisoformat(value))
+
+
+def parse_ical_utc(value: str) -> datetime:
+    """Parse an iCalendar "date with UTC time" (RFC 5545 section 3.3.5), as 20261101T000000Z, the only form accepted.
+    The second 60, a leap second, is read as 59.
+
+    Raises ValueError for another form (a date, a local time, an offset) or an impossible date.
+    """
+    if not _ICAL_UTC.fullmatch(value):
+        raise ValueError(f"Not a date with UTC time: {value[:50]!r}")
+    if value.endswith("60Z"):
+        value = value[:-3] + "59Z"
+    return to_utc(datetime.strptime(value, "%Y%m%dT%H%M%SZ"))
 
 
 def normalize_partial_date(value: str) -> str | None:

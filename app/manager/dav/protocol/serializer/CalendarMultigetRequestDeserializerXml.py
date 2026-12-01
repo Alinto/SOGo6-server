@@ -4,13 +4,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 from xml.etree.ElementTree import Element
 
-from app.manager.dav.protocol.DavProtocolConst import (
-    CALDAV_CALENDAR_DATA,
-    CALDAV_CALENDAR_MULTIGET,
-    CALDAV_EXPAND,
-    DAV_HREF,
-    DAV_PROP,
-)
+from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_MULTIGET, DAV_HREF
 from app.manager.dav.protocol.DavXmlParser import DavXmlParser
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.serializer.DavTimeRangeDeserializerElement import DavTimeRangeDeserializerElement
@@ -52,22 +46,13 @@ class CalendarMultigetRequestDeserializerXml(Deserializer[bytes, CalendarMultige
         if root.tag != CALDAV_CALENDAR_MULTIGET:
             raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)
         propfind: PropfindRequest = self._propfind_deserializer.deserialize(root)
-        expand: DavTimeRange | None = self._expand(root)
+        expand: DavTimeRange | None = self._time_range_deserializer.deserialize(root)
         hrefs: list[str] = [
             CalendarMultigetRequestDeserializerXml._path(child.text or "") for child in root if child.tag == DAV_HREF
         ]
         if not hrefs:
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
         return CalendarMultigetRequest(propfind=propfind, hrefs=tuple(hrefs), expand=expand)
-
-    def _expand(self, root: Element) -> DavTimeRange | None:
-        """Return the time range of the expand element of calendar-data, or None without expand: the one of the last
-        prop, as the properties asked."""
-        expand: DavTimeRange | None = None
-        for prop in root.findall(DAV_PROP):
-            element: Element | None = prop.find(f"{CALDAV_CALENDAR_DATA}/{CALDAV_EXPAND}")
-            expand = self._time_range_deserializer.deserialize(element) if element is not None else None
-        return expand
 
     @staticmethod
     def _path(href: str) -> str:

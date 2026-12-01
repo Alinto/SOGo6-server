@@ -9,7 +9,7 @@ from app.utils.serializer.Deserializer import Deserializer
 
 
 class PropfindRequestDeserializerElement(Deserializer[Element, PropfindRequest]):
-    """Read the properties asked by a report calendar-multiget, as in a PROPFIND (RFC 4791 section 9.10)."""
+    """Read the properties asked by a report, as in a PROPFIND (RFC 4791 sections 9.5 and 9.10)."""
 
     def deserialize(self, data: Element) -> PropfindRequest:
         """Return the properties asked by the element of the report: without prop, propname nor allprop, the ones of

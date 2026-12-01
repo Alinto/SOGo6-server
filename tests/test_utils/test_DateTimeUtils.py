@@ -2,11 +2,14 @@
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from app.utils.datetime.DateTimeUtils import (
     add_months,
     anchor_to_utc,
     combine_in_tz_to_utc,
     normalize_partial_date,
+    parse_ical_utc,
     partial_date_to_basic,
     resolve_tz,
 )
@@ -96,3 +99,35 @@ def test_resolve_tz_fallback_to_utc():
 def test_resolve_tz_malformed_name_fallback_to_utc():
     assert resolve_tz("/UTC") == ZoneInfo("UTC")
     assert resolve_tz("a//b") == ZoneInfo("UTC")
+
+
+def test_parse_ical_utc():
+    assert parse_ical_utc("20261101T083015Z") == datetime(2026, 11, 1, 8, 30, 15, tzinfo=_UTC)
+
+
+def test_parse_ical_utc_leap_second():
+    assert parse_ical_utc("19970630T235960Z") == datetime(1997, 6, 30, 23, 59, 59, tzinfo=_UTC)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "20261101",
+        "20261101T083015",
+        "20261101T083015+0100",
+        "2026-11-01T08:30:15Z",
+        " 20261101T083015Z",
+        "20261101T083015Z\n",
+        "20261301T083015Z",
+        "00000101T083015Z",
+        "20261101T240000Z",
+        "20261101T236000Z",
+        "20261101T236060Z",
+        "20261101T235961Z",
+        "\u0662\u0660\u0662\u06661101T083015Z",
+    ],
+)
+def test_parse_ical_utc_other_form(value):
+    with pytest.raises(ValueError):
+        parse_ical_utc(value)
