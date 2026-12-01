@@ -1,0 +1,866 @@
+#!/usr/bin/env bash
+# SOGo 6 DAV server - functional test script for the calendars
+#
+# Usage:
+#   ./test_dav_calendar.sh [OPTIONS] [base_url] [dav_url] [username] [password]
+#
+# Defaults: http://localhost:5000/api/user/v1   http://localhost:5001   sogo-tests1@example.org   sogo
+
+set -euo pipefail
+trap '' PIPE
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS] [base_url] [dav_url] [username] [password]
+
+Functional tests for the calendars of the SOGo 6 DAV server.
+
+The events are written with the REST API, then read in three ways, each one compared with the same
+expected lines, written by hand from what the event means and not from what a reader answers:
+
+  REST         the listing of the REST API, what the web interface shows
+  DAV          the objects expanded by the DAV server (calendar-multiget with expand)
+  Thunderbird  the objects synced by a real Thunderbird, which expands them by itself
+
+OPTIONS:
+  -d          Delete mode: delete the test calendar at the end.
+              Without this flag, it is kept so you can inspect the created data.
+  -i          Interactive mode: pause before each test section.
+              Press SPACE to continue, Q to quit.
+  -n          No Thunderbird: skip its readings.
+  -h, --help  Show this help message and exit.
+
+POSITIONAL ARGUMENTS:
+  base_url    API base URL  (default: http://localhost:5000/api/user/v1)
+  dav_url     DAV server    (default: http://localhost:5001)
+  username    Test account  (default: sogo-tests1@example.org)
+  password    Password      (default: sogo)
+
+Thunderbird is started headless on a temporary profile, removed at the end. Its readings are skipped when it is
+not installed; THUNDERBIRD names its binary when it is not in a usual place.
+
+TEST COVERAGE:
+   1  Authentication (challenge, unknown login, alias of an account)
+   2  Discovery (well-known URIs, principal, homes, root of SOGo 5)
+   3  Methods of each resource (OPTIONS, refused and unknown methods)
+   4  PROPFIND (Depth, properties found and missing, refused bodies)
+   5  Calendar home and properties of a calendar
+   6  Reports (calendar-multiget, refused reports and ranges)
+   7  Simple events: timed, in other time zones, all-day, one occurrence of everything REST accepts
+   8  Content of a calendar object: properties, escaping, folding, reminders, tags, GET and HEAD
+   9  Tasks
+  10  Changes: what a client syncs after a change, a deletion and a creation
+EOF
+    exit 0
+}
+
+DEFAULT_BASE_URL="http://localhost:5000/api/user/v1"
+DEFAULT_DAV_URL="http://localhost:5001"
+DEFAULT_LOGIN="sogo-tests1@example.org"
+DEFAULT_PASSWORD="sogo"
+
+# Time zone of Thunderbird: the readings are in UTC, but for the dates of the all-day events, which must not depend
+# on it.
+TB_TIMEZONE="Europe/Paris"
+
+DO_DELETE=false
+INTERACTIVE=false
+USE_THUNDERBIRD=true
+
+# Handle --help before getopts (getopts does not support long options)
+for arg in "$@"; do
+    [ "$arg" = "--help" ] && usage
+done
+
+while getopts "dinh" opt; do
+    case $opt in
+        d) DO_DELETE=true ;;
+        i) INTERACTIVE=true ;;
+        n) USE_THUNDERBIRD=false ;;
+        h) usage ;;
+        *) echo "Unknown option: -$OPTARG  (use -h for help)"; exit 1 ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+BASE="${1:-$DEFAULT_BASE_URL}"
+DAV="${2:-$DEFAULT_DAV_URL}"
+USER="${3:-$DEFAULT_LOGIN}"
+PASS="${4:-$DEFAULT_PASSWORD}"
+
+# Same fixed year as test_api_calendar.sh: June 1st is a Monday. A listing is limited to 45 days.
+FIXTURE_YEAR=2037
+if [ "$(date +%Y%m%d)" -ge "${FIXTURE_YEAR}0601" ]; then
+    echo "Fixture dates expired: they are pinned to $FIXTURE_YEAR and the clock has reached that window."
+    echo "Bump them to the next year whose calendar matches (2043)."
+    exit 1
+fi
+FROM="${FIXTURE_YEAR}0601"
+TO="${FIXTURE_YEAR}0716"
+
+GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'
+CYAN='\033[0;36m';  RESET='\033[0m'
+
+PASS_COUNT=0; FAIL_COUNT=0; SKIP_COUNT=0
+
+ok()   { printf "${GREEN}  [PASS]${RESET} %s\n" "$1"; PASS_COUNT=$((PASS_COUNT+1)); }
+fail() { printf "${RED}  [FAIL]${RESET} %s\n" "$1"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+skip() { printf "${YELLOW}  [SKIP]${RESET} %s\n" "$1"; SKIP_COUNT=$((SKIP_COUNT+1)); }
+info() { echo -e "${YELLOW}  ->${RESET} $1"; }
+
+summary() {
+    echo ""
+    echo -e "${CYAN}==================================================${RESET}"
+    echo -e "  Results : ${GREEN}$PASS_COUNT passed${RESET}  ${RED}$FAIL_COUNT failed${RESET}  ${YELLOW}$SKIP_COUNT skipped${RESET}"
+    if ! $DO_DELETE; then
+        echo -e "  ${YELLOW}(run with -d to also delete the test calendar)${RESET}"
+    fi
+    echo -e "${CYAN}==================================================${RESET}"
+}
+
+step() {
+    echo -e "\n${CYAN}== $1 ==${RESET}"
+    if $INTERACTIVE; then
+        echo -e "${YELLOW}  Press SPACE to run this section, Q to quit...${RESET}"
+        while IFS= read -r -s -n1 key; do
+            if [[ "$key" == " " ]]; then break; fi
+            if [[ "$key" == "q" || "$key" == "Q" ]]; then
+                echo -e "\n${YELLOW}Interrupted.${RESET}"
+                summary
+                exit 0
+            fi
+        done
+    fi
+}
+
+for tool in curl jq xmllint python3; do
+    if ! command -v "$tool" &>/dev/null; then
+        echo "$tool is required"; exit 1
+    fi
+done
+
+WORKDIR=$(mktemp -d)
+TMPFILE="$WORKDIR/body"
+HDRFILE="$WORKDIR/headers"
+TB_PID=""
+
+cleanup() {
+    if [ -n "$TB_PID" ]; then
+        kill "$TB_PID" 2>/dev/null || true
+        wait "$TB_PID" 2>/dev/null || true
+    fi
+    rm -f "$WORKDIR"/*
+    rmdir "$WORKDIR"
+}
+trap cleanup EXIT
+
+# -- REQUESTS ------------------------------------------------------------------
+
+# Sends a request to the REST API, answers its HTTP code and keeps its body.
+req() {
+    curl -s -o "$TMPFILE" -w "%{http_code}" "$@"
+}
+body()    { cat "$TMPFILE"; }
+extract() { body | jq -r "${1} // empty"; }
+
+# Sends an authenticated request to the DAV server, answers its HTTP code and keeps its headers and its body.
+# Arguments: method, path, arguments of curl.
+dav() {
+    local method="$1" path="$2"
+    shift 2
+    curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X "$method" -u "$USER:$PASS" "$@" "$DAV$path"
+}
+
+# Same as dav, with a PROPFIND. Arguments: path, depth, names of the properties with their prefix (D, C, CS, IC).
+propfind() {
+    local path="$1" depth="$2" names="" name
+    shift 2
+    for name in "$@"; do names="$names<$name/>"; done
+    dav PROPFIND "$path" -H "Depth: $depth" -H "Content-Type: application/xml" \
+        -d "<D:propfind $XMLNS><D:prop>$names</D:prop></D:propfind>"
+}
+
+# Same as dav, with a calendar-multiget. Arguments: path, expand element or empty, hrefs.
+multiget() {
+    local path="$1" expand="$2" hrefs="" href
+    shift 2
+    for href in "$@"; do hrefs="$hrefs<D:href>$href</D:href>"; done
+    dav REPORT "$path" -H "Depth: 1" -H "Content-Type: application/xml" \
+        -d "<C:calendar-multiget $XMLNS><D:prop><D:getetag/><C:calendar-data>$expand</C:calendar-data></D:prop>$hrefs</C:calendar-multiget>"
+}
+XMLNS='xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CS="http://calendarserver.org/ns/" xmlns:IC="http://apple.com/ns/ical/"'
+
+header() { grep -i "^$1:" "$HDRFILE" | tail -1 | sed -e 's/^[^:]*: *//' -e 's/\r$//' | tr -d '\r' || true; }
+xpath()  { xmllint --xpath "$1" "$TMPFILE" 2>/dev/null || true; }
+
+hrefs()  { xpath "//*[local-name()='response']/*[local-name()='href']/text()"; }
+
+# Value of a property of a resource in a multistatus, its status. Arguments: href, name of the property.
+prop()        { xpath "string(//*[local-name()='response'][*[local-name()='href']='$1']//*[local-name()='prop']/*[local-name()='$2'])"; }
+prop_status() { xpath "string(//*[local-name()='response'][*[local-name()='href']='$1']/*[local-name()='propstat'][*[local-name()='prop']/*[local-name()='$2']]/*[local-name()='status'])"; }
+# Names of the elements of a property. Arguments: href, name of the property.
+prop_names()  { xpath "//*[local-name()='response'][*[local-name()='href']='$1']//*[local-name()='prop']/*[local-name()='$2']//*" | grep -oE "<[A-Za-z]+:[a-z-]+" | sed 's/<//' | tr '\n' ' ' | sed 's/ $//'; }
+
+# -- CHECKS --------------------------------------------------------------------
+
+check_code() {
+    local label="$1" got="$2" want="$3"
+    [ "$got" = "$want" ] && ok "$label (HTTP $got)" || fail "$label - expected HTTP $want, got $got"
+}
+check_equal() {
+    local label="$1" got="$2" want="$3"
+    [ "$got" = "$want" ] && ok "$label = '$want'" || fail "$label - expected '$want', got '$got'"
+}
+check_contains() {
+    local label="$1" got="$2" want="$3"
+    case "$got" in
+        *"$want"*) ok "$label contains '$want'" ;;
+        *) fail "$label - expected '$want' in '$got'" ;;
+    esac
+}
+check_not_contains() {
+    local label="$1" got="$2" unwanted="$3"
+    case "$got" in
+        *"$unwanted"*) fail "$label - unexpected '$unwanted' in '$got'" ;;
+        *) ok "$label has no '$unwanted'" ;;
+    esac
+}
+# Compares lines, whatever their order, and shows the ones that differ. Arguments: label, lines, expected lines.
+check_lines() {
+    local label="$1" got want
+    got=$(printf '%s' "$2" | LC_ALL=C sort)
+    want=$(printf '%s' "$3" | LC_ALL=C sort)
+    if [ "$got" = "$want" ]; then
+        ok "$label ($(printf '%s\n' "$want" | grep -c .) lines)"
+        return
+    fi
+    fail "$label"
+    diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n -e 's/^< /      expected  /p' -e 's/^> /      got       /p' || true
+}
+
+# -- READINGS ------------------------------------------------------------------
+# Each one writes an event as "title|start|end": the dates in UTC, or the days of an all-day event, its end excluded.
+
+# The REST listing. An all-day event may be stored with an end at the last minute of its last day.
+rest_events() {
+    local code
+    code=$(req "$BASE/calendars/$CAL_KEY/events?start_date_time=$(iso "$FROM")&end_date_time=$(iso "$TO")" -H "$H_AUTH")
+    [ "$code" = "200" ] || { echo "HTTP $code"; return; }
+    body | jq -r '
+        def day: .[0:10] | gsub("-"; "");
+        def time: (.[0:19] | gsub("[-:]"; "")) + "Z";
+        def end_day: (.[0:19] + "Z" | fromdateiso8601 | if . % 86400 == 86399 then . + 1 else . end | todateiso8601) | day;
+        .data.events[] | [.title] + (if .all_day then [(.date_start | day), (.date_end | end_day)]
+                                     else [(.date_start | time), (.date_end | time)] end) | join("|")'
+}
+iso() { echo "${1:0:4}-${1:4:2}-${1:6:2}T00:00:00Z"; }
+
+# The objects of the calendar, expanded by the DAV server.
+dav_events() {
+    local code members
+    code=$(propfind "$CAL_PATH" 1 D:getetag)
+    [ "$code" = "207" ] || { echo "PROPFIND HTTP $code"; return; }
+    members=$(hrefs | grep '\.ics$' || true)
+    # shellcheck disable=SC2086 # one argument per href, none has a space
+    code=$(multiget "$CAL_PATH" "<C:expand start=\"${FROM}T000000Z\" end=\"${TO}T000000Z\"/>" $members)
+    [ "$code" = "207" ] || { echo "REPORT HTTP $code"; return; }
+    calendar_data | ics_events
+}
+calendar_data() {
+    xpath "//*[local-name()='calendar-data']/text()" | sed -e 's/&#13;//g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
+}
+# Reads a VCALENDAR and writes its lines unfolded (RFC 5545 section 3.1). Bytes, as a fold may cut a character.
+unfold() {
+    LC_ALL=C awk '
+        { sub(/\r$/, "") }
+        /^[ \t]/ { line = line substr($0, 2); next }
+        NR > 1 { print line }
+        { line = $0 }
+        END { print line }'
+}
+ics_events() {
+    unfold | LC_ALL=C awk '
+        function value(line) { sub(/^[^:]*:/, "", line); return line }
+        function text(line,    i, char, out) {
+            for (i = 1; i <= length(line); i++) {
+                char = substr(line, i, 1)
+                if (char == "\\") { char = substr(line, ++i, 1); if (char ~ /[nN]/) char = "\\n" }
+                out = out char
+            }
+            return out
+        }
+        { name = $0; sub(/[;:].*/, "", name) }
+        $0 == "BEGIN:VEVENT" { depth = 1; title = start = end = ""; next }
+        !depth { next }
+        name == "BEGIN" { depth++; next }
+        name == "END" { if (--depth == 0) print title "|" start "|" end; next }
+        depth > 1 { next }
+        name == "SUMMARY" { title = text(value($0)) }
+        name == "DTSTART" { start = value($0) }
+        name == "DTEND" { end = value($0) }'
+}
+
+# -- THUNDERBIRD ---------------------------------------------------------------
+
+tb_start() {
+    local status="" code=0
+    $USE_THUNDERBIRD || { info "Thunderbird: not used (-n)"; return; }
+    mkfifo "$WORKDIR/tb.in" "$WORKDIR/tb.out"
+    DAV_USER="$USER" DAV_PASSWORD="$PASS" python3 "$(dirname "$0")/thunderbird.py" "$TB_TIMEZONE" \
+        < "$WORKDIR/tb.in" > "$WORKDIR/tb.out" &
+    TB_PID=$!
+    exec 3> "$WORKDIR/tb.in" 4< "$WORKDIR/tb.out"
+    if IFS= read -r -t 240 -u 4 status && [ "$status" = "OK 0" ]; then
+        info "Thunderbird: started ($TB_TIMEZONE)"
+        return
+    fi
+    # Only a Thunderbird that is not installed is skipped: one that does not start must not go unnoticed
+    USE_THUNDERBIRD=false
+    kill "$TB_PID" 2>/dev/null || true
+    wait "$TB_PID" 2>/dev/null || code=$?
+    TB_PID=""
+    if [ "$code" = "3" ]; then
+        info "Thunderbird: not installed, its readings are skipped"
+    else
+        fail "Thunderbird does not start - ${status:-no answer}"
+    fi
+}
+
+# Runs a command of thunderbird.py and keeps its lines in TB_LINES, or fails with the error.
+tb() {
+    local status="" count line
+    TB_LINES=""
+    echo "$*" >&3 || true
+    if ! IFS= read -r -t 120 -u 4 status; then
+        TB_LINES="no answer from Thunderbird"
+        return 1
+    fi
+    case "$status" in
+        "OK "*) ;;
+        *) TB_LINES="${status#ERROR }"; return 1 ;;
+    esac
+    for ((count = ${status#OK }; count > 0; count--)); do
+        IFS= read -r -t 30 -u 4 line || return 1
+        TB_LINES="$TB_LINES$line"$'\n'
+    done
+}
+
+# Runs a command that only acts. Arguments: label, command.
+tb_do() {
+    local label="$1"
+    shift
+    $USE_THUNDERBIRD || { skip "$label"; return; }
+    tb "$@" && ok "$label" || fail "$label - $TB_LINES"
+}
+# Compares the lines a command answers. Arguments: label, expected lines, command.
+tb_check() {
+    local label="$1" want="$2"
+    shift 2
+    $USE_THUNDERBIRD || { skip "$label"; return; }
+    tb "$@" && check_lines "$label" "$TB_LINES" "$want" || fail "$label - $TB_LINES"
+}
+# Compares some of the lines a command answers, by their beginning. Arguments: label, expected lines, command.
+tb_check_some() {
+    local label="$1" want="$2" names
+    shift 2
+    $USE_THUNDERBIRD || { skip "$label"; return; }
+    tb "$@" || { fail "$label - $TB_LINES"; return; }
+    names=$(printf '%s\n' "$want" | sed -e 's/=.*/=/' -e 's/^/^/')
+    check_lines "$label" "$(printf '%s' "$TB_LINES" | grep "$names" || true)" "$want"
+}
+
+# Reads the events of the calendar in the three ways. Arguments: label. Expected lines on the standard input.
+check_events() {
+    local label="$1" want
+    want=$(cat)
+    check_lines "$label - REST" "$(rest_events)" "$want"
+    check_lines "$label - DAV" "$(dav_events)" "$want"
+    tb_check "$label - Thunderbird" "$want" events "$DAV$CAL_PATH" "$FROM" "$TO"
+}
+
+# Creates an event, or a task, and keeps its key and its UID. Arguments: label, JSON body, "tasks" for a task.
+create() {
+    local label="$1" json="$2" kind="${3:-events}" code
+    code=$(req -X POST "$BASE/calendars/$CAL_KEY/$kind" -H "$H_JSON" -H "$H_AUTH" -d "$json")
+    check_code "POST /$kind $label" "$code" "201"
+    EVT_KEY=$(extract '.data.key')
+    EVT_UID=$(extract '.data.uid')
+}
+
+echo ""
+echo -e "${CYAN}SOGo 6 DAV server - functional tests of the calendars${RESET}"
+echo -e "  Base URL : $BASE"
+echo -e "  DAV URL  : $DAV"
+echo -e "  User     : $USER"
+echo -e "  Deletes  : $(${DO_DELETE} && echo 'enabled (-d)' || echo 'disabled (omit -d to inspect DB)')"
+echo -e "  Mode     : $(${INTERACTIVE} && echo 'interactive (-i)' || echo 'batch')"
+tb_start
+
+PRINCIPAL="/dav/$USER/"
+HOME_PATH="/dav/$USER/Calendar/"
+
+for url in "$BASE" "$DAV/dav/"; do
+    if ! curl -s -o /dev/null "$url"; then
+        echo "No server answers at $url"; exit 1
+    fi
+done
+
+# -- 1. AUTHENTICATION ---------------------------------------------------------
+
+step "1. REST login and test calendar"
+info "The calendar holds every event created during this test run."
+
+CODE=$(req -X POST "$BASE/auth/login" -H "Content-Type: application/json" \
+    -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}")
+check_code "POST /auth/login" "$CODE" "200"
+TOKEN=$(extract '.data.jwt_token')
+if [ -z "$TOKEN" ]; then
+    fail "Could not extract auth token"; echo "Response: $(body)"; exit 1
+fi
+H_AUTH="Authorization: Bearer $TOKEN"
+H_JSON="Content-Type: application/json"
+
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_AUTH" -d '{
+        "name": "DAV tests & <checks>",
+        "color": "#3B82F6",
+        "description": "Created by the functional test script of the DAV server",
+        "timezone": "Europe/Paris"
+    }')
+check_code "POST /calendars" "$CODE" "201"
+CAL_KEY=$(extract '.data.key')
+if [ -z "$CAL_KEY" ]; then
+    fail "Could not create the test calendar"; echo "Response: $(body)"; exit 1
+fi
+CAL_PATH="$HOME_PATH$CAL_KEY/"
+info "Calendar: $CAL_PATH"
+
+step "2. Authentication - challenge"
+info "Every request is authenticated, OPTIONS included. A refusal carries the challenge clients wait for."
+
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" "$DAV/dav/")
+check_code "PROPFIND without credentials" "$CODE" "401"
+check_equal "WWW-Authenticate" "$(header WWW-Authenticate)" 'Basic realm="SOGo", charset="UTF-8"'
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X OPTIONS "$DAV/dav/")
+check_code "OPTIONS without credentials" "$CODE" "401"
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" \
+    -H "Authorization: Bearer abc" "$DAV/dav/")
+check_code "PROPFIND with another scheme" "$CODE" "401"
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" \
+    -u "nobody-$$@example.org:wrong" "$DAV/dav/")
+check_code "PROPFIND with an unknown login" "$CODE" "401"
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" -u "$USER:" "$DAV/dav/")
+check_code "PROPFIND with an empty password" "$CODE" "401"
+
+step "3. Authentication - alias of an account"
+info "A login <login>!<alias> signs in as the login and stays on its own tree (macOS Contacts)."
+
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" -u "$USER!work:$PASS" \
+    -d "<D:propfind $XMLNS><D:prop><D:current-user-principal/></D:prop></D:propfind>" "$DAV/dav/")
+check_code "PROPFIND with an alias" "$CODE" "207"
+check_equal "current-user-principal" "$(prop /dav/ current-user-principal)" "/dav/$USER!work/"
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" -u "$USER!work:$PASS" "$DAV$PRINCIPAL")
+check_code "PROPFIND of the tree without alias" "$CODE" "404"
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" -u "$USER!:$PASS" "$DAV/dav/")
+check_code "PROPFIND with an empty alias" "$CODE" "401"
+
+# -- 2. DISCOVERY --------------------------------------------------------------
+
+step "4. Discovery - from the well-known URI to the calendars"
+info "The way of a client that only knows the host and the login (RFC 6764)."
+
+for name in caldav carddav; do
+    CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND "$DAV/.well-known/$name")
+    check_code "/.well-known/$name" "$CODE" "301"
+    check_contains "Location" "$(header Location)" "/dav/"
+done
+CODE=$(propfind /dav/ 0 D:current-user-principal D:resourcetype)
+check_code "PROPFIND of the root" "$CODE" "207"
+check_equal "current-user-principal" "$(prop /dav/ current-user-principal)" "$PRINCIPAL"
+CODE=$(propfind "$PRINCIPAL" 0 D:displayname D:resourcetype C:calendar-home-set C:calendar-user-address-set)
+check_code "PROPFIND of the principal" "$CODE" "207"
+check_contains "resourcetype" "$(prop_names "$PRINCIPAL" resourcetype)" "D:principal"
+check_equal "calendar-home-set" "$(prop "$PRINCIPAL" calendar-home-set)" "$HOME_PATH"
+check_contains "calendar-user-address-set" "$(prop "$PRINCIPAL" calendar-user-address-set)" "mailto:"
+CODE=$(propfind "$PRINCIPAL" 1 D:resourcetype)
+check_code "PROPFIND of the members of the principal" "$CODE" "207"
+check_contains "members" "$(hrefs)" "$HOME_PATH"
+
+step "5. Discovery - root of SOGo 5"
+info "The accounts set up on SOGo 5 keep their URLs: the paths of a response start with the root of its request."
+
+CODE=$(propfind /SOGo/dav/ 0 D:current-user-principal)
+check_code "PROPFIND of /SOGo/dav/" "$CODE" "207"
+check_equal "current-user-principal" "$(prop /SOGo/dav/ current-user-principal)" "/SOGo/dav/$USER/"
+CODE=$(propfind "/SOGo$HOME_PATH" 1 D:resourcetype)
+check_code "PROPFIND of the home under /SOGo/dav/" "$CODE" "207"
+check_contains "members" "$(hrefs)" "/SOGo$CAL_PATH"
+check_contains "members" "$(hrefs)" "/SOGo${HOME_PATH}personal/"
+check_equal "paths of another root" "$(hrefs | grep -vc '^/SOGo/dav/' || true)" "0"
+
+# -- 3. METHODS ----------------------------------------------------------------
+
+step "6. Methods - OPTIONS"
+info "Allow lists the methods of the resource. calendar-access is not announced yet."
+
+for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
+    CODE=$(dav OPTIONS "$path")
+    check_code "OPTIONS $path" "$CODE" "200"
+    check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "OPTIONS PROPFIND "
+done
+CODE=$(dav OPTIONS "$CAL_PATH")
+check_code "OPTIONS of a calendar" "$CODE" "200"
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "OPTIONS PROPFIND REPORT "
+check_not_contains "DAV" "$(header DAV)" "calendar-access"
+
+step "7. Methods - refused and unknown"
+info "The calendars are read only: the writing methods are answered 405 with Allow, an unknown one 501."
+
+for method in PUT DELETE MKCALENDAR PROPPATCH MOVE COPY POST; do
+    CODE=$(dav "$method" "${CAL_PATH}new.ics" -d "")
+    check_code "$method of an unknown object" "$CODE" "404"
+    CODE=$(dav "$method" "$CAL_PATH" -d "")
+    check_code "$method of a calendar" "$CODE" "405"
+    check_contains "Allow" "$(header Allow)" "PROPFIND"
+done
+CODE=$(dav GET "$CAL_PATH")
+check_code "GET of a calendar" "$CODE" "405"
+CODE=$(dav BREW "$CAL_PATH")
+check_code "BREW of a calendar" "$CODE" "501"
+CODE=$(dav REPORT "$HOME_PATH" -d "<C:calendar-multiget $XMLNS><D:prop/></C:calendar-multiget>")
+check_code "REPORT of the home" "$CODE" "405"
+
+# -- 4. PROPFIND ---------------------------------------------------------------
+
+step "8. PROPFIND - depth"
+info "infinity, which a request without Depth stands for, is refused: it would read every calendar."
+
+for depth in infinity ""; do
+    CODE=$(dav PROPFIND "$HOME_PATH" -H "Depth: $depth")
+    check_code "PROPFIND with Depth '$depth'" "$CODE" "403"
+    check_contains "condition" "$(body)" "propfind-finite-depth"
+done
+CODE=$(dav PROPFIND "$HOME_PATH" -H "Depth: 2")
+check_code "PROPFIND with Depth 2" "$CODE" "400"
+CODE=$(propfind "$HOME_PATH" 0 D:resourcetype)
+check_code "PROPFIND with Depth 0" "$CODE" "207"
+check_equal "responses" "$(hrefs)" "$HOME_PATH"
+
+step "9. PROPFIND - properties"
+info "The properties found and the missing ones are answered apart. An unknown property is not an error."
+
+CODE=$(propfind "$CAL_PATH" 0 D:displayname D:unknown-property)
+check_code "PROPFIND of a missing property" "$CODE" "207"
+check_contains "status of displayname" "$(prop_status "$CAL_PATH" displayname)" " 200 "
+check_contains "status of unknown-property" "$(prop_status "$CAL_PATH" unknown-property)" " 404 "
+CODE=$(dav PROPFIND "$CAL_PATH" -H "Depth: 0")
+check_code "PROPFIND without body (allprop)" "$CODE" "207"
+check_equal "displayname" "$(prop "$CAL_PATH" displayname)" "DAV tests & <checks>"
+check_equal "getctag (not defined by WebDAV)" "$(prop "$CAL_PATH" getctag)" ""
+CODE=$(dav PROPFIND "$CAL_PATH" -H "Depth: 0" -d "<D:propfind $XMLNS><D:propname/></D:propfind>")
+check_code "PROPFIND propname" "$CODE" "207"
+check_equal "displayname (name only)" "$(prop "$CAL_PATH" displayname)" ""
+check_contains "status of displayname" "$(prop_status "$CAL_PATH" displayname)" " 200 "
+
+step "10. PROPFIND - refused bodies"
+info "A malformed body or a document type is refused without being read further."
+
+CODE=$(dav PROPFIND "$CAL_PATH" -H "Depth: 0" -d "<D:propfind xmlns:D='DAV:'><D:prop>")
+check_code "PROPFIND with a malformed body" "$CODE" "400"
+CODE=$(dav PROPFIND "$CAL_PATH" -H "Depth: 0" -d '<!DOCTYPE x [<!ENTITY a "b">]><D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>')
+check_code "PROPFIND with a document type" "$CODE" "400"
+CODE=$(dav PROPFIND "$CAL_PATH" -H "Depth: 0" -d "<D:other xmlns:D='DAV:'/>")
+check_code "PROPFIND with another element" "$CODE" "400"
+
+step "11. PROPFIND - unknown resources"
+info "The other accounts are answered like a path that does not exist."
+
+for path in /dav/nobody@example.org/ /dav/sogo-tests2@example.org/Calendar/personal/ "${HOME_PATH}unknown/" \
+    "${CAL_PATH}unknown.ics" "${CAL_PATH}$CAL_KEY" "${PRINCIPAL}Other/"; do
+    CODE=$(propfind "$path" 0 D:resourcetype)
+    check_code "PROPFIND of $path" "$CODE" "404"
+done
+
+# -- 5. CALENDARS --------------------------------------------------------------
+
+step "12. Calendars - home"
+info "The default calendar is named personal, the other ones by their key."
+
+CODE=$(propfind "$HOME_PATH" 1 D:resourcetype CS:getctag)
+check_code "PROPFIND of the home" "$CODE" "207"
+check_contains "members" "$(hrefs)" "$CAL_PATH"
+check_contains "members" "$(hrefs)" "${HOME_PATH}personal/"
+check_equal "resourcetype" "$(prop_names "$CAL_PATH" resourcetype)" "D:collection C:calendar"
+
+step "13. Calendars - properties"
+info "The properties clients show or need to sync. No write privilege: the clients show the calendar read only."
+
+CODE=$(propfind "$CAL_PATH" 0 D:displayname C:calendar-description IC:calendar-color CS:getctag \
+    C:supported-calendar-component-set C:calendar-timezone D:current-user-privilege-set)
+check_code "PROPFIND of the calendar" "$CODE" "207"
+check_equal "displayname" "$(prop "$CAL_PATH" displayname)" "DAV tests & <checks>"
+check_equal "calendar-description" "$(prop "$CAL_PATH" calendar-description)" "Created by the functional test script of the DAV server"
+check_contains "calendar-color" "$(prop "$CAL_PATH" calendar-color | tr 'a-f' 'A-F')" "#3B82F6"
+check_contains "components" "$(xpath "//*[local-name()='comp']/@name" | tr '\n' ' ')" 'name="VEVENT"'
+check_contains "components" "$(xpath "//*[local-name()='comp']/@name" | tr '\n' ' ')" 'name="VTODO"'
+check_contains "calendar-timezone" "$(prop "$CAL_PATH" calendar-timezone)" "TZID:Europe/Paris"
+PRIVILEGES=$(prop_names "$CAL_PATH" current-user-privilege-set)
+check_contains "privileges" "$PRIVILEGES" "D:read"
+check_contains "privileges" "$PRIVILEGES" "C:read-free-busy"
+check_not_contains "privileges" "$PRIVILEGES" "D:write"
+CTAG_EMPTY=$(prop "$CAL_PATH" getctag)
+[ -n "$CTAG_EMPTY" ] && ok "getctag is set ($CTAG_EMPTY)" || fail "getctag is empty"
+
+tb_do "Thunderbird subscribes to the empty calendar" open "$DAV$CAL_PATH"
+tb_check "Thunderbird - empty calendar" "" events "$DAV$CAL_PATH" "$FROM" "$TO"
+
+# -- 6. REPORTS ----------------------------------------------------------------
+
+step "14. Reports - refused"
+info "Only calendar-multiget is served. An href that names no object of the calendar gets its own 404."
+
+for report in calendar-query free-busy-query; do
+    CODE=$(dav REPORT "$CAL_PATH" -H "Depth: 1" -d "<C:$report $XMLNS/>")
+    check_code "REPORT $report" "$CODE" "403"
+    check_contains "condition" "$(body)" "supported-report"
+done
+CODE=$(dav REPORT "$CAL_PATH" -H "Depth: 1" -d "<D:sync-collection $XMLNS/>")
+check_code "REPORT sync-collection" "$CODE" "403"
+CODE=$(multiget "$CAL_PATH" "" "${CAL_PATH}unknown.ics" "/dav/nobody@example.org/Calendar/personal/x.ics" "$CAL_PATH")
+check_code "REPORT of unknown objects" "$CODE" "207"
+check_equal "answers" "$(hrefs | grep -c .)" "3"
+check_equal "answers not found" "$(xpath "//*[local-name()='response']/*[local-name()='status']/text()" | grep -c " 404 ")" "3"
+
+# -- 7. SIMPLE EVENTS ----------------------------------------------------------
+
+step "15. Simple events - creation"
+info "One event for each kind of date the REST API accepts."
+
+create "timed" '{"title": "Timed", "date_start": "2037-06-10T09:00:00Z", "date_end": "2037-06-10T10:00:00Z", "timezone": "Europe/Paris"}'
+TIMED_KEY=$EVT_KEY
+create "in New York" '{"title": "New York evening", "date_start": "2037-06-11T00:30:00Z", "date_end": "2037-06-11T01:30:00Z", "timezone": "America/New_York"}'
+create "in Tokyo" '{"title": "Tokyo morning", "date_start": "2037-06-11T23:00:00Z", "date_end": "2037-06-12T00:30:00Z", "timezone": "Asia/Tokyo"}'
+create "across midnight" '{"title": "Across midnight", "date_start": "2037-06-12T21:00:00Z", "date_end": "2037-06-13T02:00:00Z", "timezone": "Europe/Paris"}'
+create "of 24 hours" '{"title": "24 hours", "date_start": "2037-06-15T08:00:00Z", "date_end": "2037-06-16T08:00:00Z", "timezone": "Europe/Paris"}'
+create "with an offset" '{"title": "Offset", "date_start": "2037-06-17T09:00:00+02:00", "date_end": "2037-06-17T10:00:00+02:00", "timezone": "Europe/Paris"}'
+create "with seconds" '{"title": "Seconds", "date_start": "2037-06-18T09:00:01Z", "date_end": "2037-06-18T09:59:59Z", "timezone": "Europe/Paris"}'
+create "all-day, one day" '{"title": "Day", "date_start": "2037-06-20T00:00:00Z", "date_end": "2037-06-21T00:00:00Z", "all_day": true}'
+DAY_KEY=$EVT_KEY
+create "all-day, three days" '{"title": "Three days", "date_start": "2037-06-22T00:00:00Z", "date_end": "2037-06-25T00:00:00Z", "all_day": true}'
+create "all-day, over the end of a month" '{"title": "Two months", "date_start": "2037-06-29T00:00:00Z", "date_end": "2037-07-03T00:00:00Z", "all_day": true}'
+create "all-day, ending at the last second" '{"title": "Last second", "date_start": "2037-07-14T00:00:00Z", "date_end": "2037-07-14T23:59:59Z", "all_day": true}'
+create "all-day, three days ending at the last second" '{"title": "Last second of three days", "date_start": "2037-06-25T00:00:00Z", "date_end": "2037-06-27T23:59:59Z", "all_day": true}'
+create "all-day, ending when it starts" '{"title": "End equal to start", "date_start": "2037-07-10T00:00:00Z", "date_end": "2037-07-10T00:00:00Z", "all_day": true}'
+create "all-day, in New York" '{"title": "New York day", "date_start": "2037-07-04T00:00:00Z", "date_end": "2037-07-05T00:00:00Z", "all_day": true, "timezone": "America/New_York"}'
+create "with a special title" '{"title": "Comma, semicolon; backslash \\ quote \" & <tag>", "date_start": "2037-07-06T09:00:00Z", "date_end": "2037-07-06T10:00:00Z"}'
+create "with accents" '{"title": "R\u00e9union d\u0027\u00e9t\u00e9 \u2615 \u65e5\u672c", "date_start": "2037-07-07T09:00:00Z", "date_end": "2037-07-07T10:00:00Z"}'
+LONG_TITLE=$(printf 'Long title %.0s' $(seq 1 20))
+create "with a long title" "{\"title\": \"$LONG_TITLE\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\", \"date_start\": \"2037-07-08T09:00:00Z\", \"date_end\": \"2037-07-08T10:00:00Z\"}"
+LONG_KEY=$EVT_KEY
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+
+step "16. Simple events - the three readings"
+info "The same expected lines for the REST listing, the DAV server and Thunderbird."
+
+E_ACUTE=$'\xc3\xa9'
+SIMPLE_EVENTS="Timed|20370610T090000Z|20370610T100000Z
+New York evening|20370611T003000Z|20370611T013000Z
+Tokyo morning|20370611T230000Z|20370612T003000Z
+Across midnight|20370612T210000Z|20370613T020000Z
+24 hours|20370615T080000Z|20370616T080000Z
+Offset|20370617T070000Z|20370617T080000Z
+Seconds|20370618T090001Z|20370618T095959Z
+Day|20370620|20370621
+Three days|20370622|20370625
+Two months|20370629|20370703
+Last second|20370714|20370715
+Last second of three days|20370625|20370628
+End equal to start|20370710|20370711
+New York day|20370704|20370705
+Comma, semicolon; backslash \\ quote \" & <tag>|20370706T090000Z|20370706T100000Z
+R${E_ACUTE}union d'${E_ACUTE}t${E_ACUTE} "$'\xe2\x98\x95 \xe6\x97\xa5\xe6\x9c\xac'"|20370707T090000Z|20370707T100000Z
+$LONG_TITLE$(printf "$E_ACUTE%.0s" 1 2 3 4 5 6 7 8 9 10)|20370708T090000Z|20370708T100000Z"
+check_events "simple events" <<< "$SIMPLE_EVENTS"
+
+step "17. Simple events - refused"
+info "The ranges the DAV server refuses, and what the REST API refuses, which never reaches the clients."
+
+CODE=$(multiget "$CAL_PATH" '<C:expand start="20370601T000000Z" end="20381231T000000Z"/>' "$CAL_PATH$TIMED_KEY.ics")
+check_code "REPORT with an expand longer than a listing" "$CODE" "400"
+CODE=$(multiget "$CAL_PATH" '<C:expand start="20370602T000000Z" end="20370601T000000Z"/>' "$CAL_PATH$TIMED_KEY.ics")
+check_code "REPORT with an expand ending before its start" "$CODE" "400"
+
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"title": "Too long", "date_start": "2037-06-15T08:00:00Z", "date_end": "2037-06-16T08:00:01Z"}')
+check_code "POST /events of more than 24 hours" "$CODE" "400"
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"title": "Too long day", "date_start": "2037-06-01T00:00:00Z", "date_end": "2037-06-16T00:00:00Z", "all_day": true}')
+check_code "POST /events, all-day, of more than 14 days" "$CODE" "400"
+check_lines "refused events - DAV" "$(dav_events | grep '^Too long' || true)" ""
+
+# -- 8. CALENDAR OBJECTS -------------------------------------------------------
+
+step "18. Calendar object - every property"
+info "The properties of an event, as iCalendar writes them and as Thunderbird reads them."
+
+create "full" '{
+    "title": "Full, with everything",
+    "description": "First line\nSecond line; with a semicolon",
+    "location": "Room B, first floor",
+    "date_start": "2037-06-02T14:00:00Z",
+    "date_end": "2037-06-02T15:30:00Z",
+    "timezone": "Europe/Paris",
+    "status": "tentative",
+    "visibility": "confidential",
+    "show_as": "free",
+    "url": "https://example.org/full",
+    "categories": ["Work", "Meeting"],
+    "reminders": [{"method": "popup", "minutes_before": 15}]
+}'
+FULL_KEY=$EVT_KEY; FULL_UID=$EVT_UID
+FULL_PATH="$CAL_PATH$FULL_KEY.ics"
+
+CODE=$(dav GET "$FULL_PATH")
+check_code "GET of the object" "$CODE" "200"
+cp "$TMPFILE" "$WORKDIR/object"
+FULL=$(unfold < "$TMPFILE")
+FULL_ETAG=$(header ETag)
+check_equal "Content-Type" "$(header Content-Type)" "text/calendar; charset=utf-8"
+check_equal "Content-Length" "$(header Content-Length)" "$(wc -c < "$TMPFILE" | tr -d ' ')"
+for line in "BEGIN:VCALENDAR" "VERSION:2.0" "UID:$FULL_UID" "DTSTART:20370602T140000Z" "DTEND:20370602T153000Z" \
+    "SUMMARY:Full\\, with everything" "DESCRIPTION:First line\\nSecond line\\; with a semicolon" \
+    "LOCATION:Room B\\, first floor" "STATUS:TENTATIVE" "CLASS:CONFIDENTIAL" "TRANSP:TRANSPARENT" \
+    "URL:https://example.org/full" "CATEGORIES:Work,Meeting" "BEGIN:VALARM" "ACTION:DISPLAY" "TRIGGER:-PT15M"; do
+    if printf '%s\n' "$FULL" | grep -qxF -- "$line"; then ok "$line"; else fail "$line - not found in the object"; fi
+done
+check_equal "components" "$(printf '%s\n' "$FULL" | grep -c '^BEGIN:VEVENT')" "1"
+check_not_contains "object" "$FULL" "METHOD:"
+
+step "19. Calendar object - format"
+info "Lines of 75 bytes at most, ended by CRLF (RFC 5545 section 3.1)."
+
+CODE=$(dav GET "$CAL_PATH$LONG_KEY.ics")
+check_code "GET of the object with a long title" "$CODE" "200"
+check_equal "lines of more than 75 bytes" "$(LC_ALL=C grep -cE $'^[^\r]{76}' "$TMPFILE" || true)" "0"
+check_equal "lines without CRLF" "$(LC_ALL=C grep -vc $'\r$' "$TMPFILE" || true)" "0"
+
+step "20. Calendar object - tags"
+info "The entity tag is the same everywhere, and the content does not change between two readings."
+
+CODE=$(propfind "$FULL_PATH" 0 D:getetag D:getcontenttype D:getcontentlength)
+check_code "PROPFIND of the object" "$CODE" "207"
+check_equal "getetag" "$(prop "$FULL_PATH" getetag)" "$FULL_ETAG"
+check_equal "getcontentlength" "$(prop "$FULL_PATH" getcontentlength)" "$(wc -c < "$WORKDIR/object" | tr -d ' ')"
+check_equal "getcontenttype" "$(prop "$FULL_PATH" getcontenttype)" "text/calendar; charset=utf-8"
+CODE=$(multiget "$CAL_PATH" "" "$FULL_PATH")
+check_code "REPORT of the object" "$CODE" "207"
+check_equal "getetag" "$(prop "$FULL_PATH" getetag)" "$FULL_ETAG"
+check_lines "calendar-data, same as GET" "$(calendar_data)" "$(tr -d '\r' < "$WORKDIR/object")"
+CODE=$(dav GET "$FULL_PATH")
+check_code "GET of the object again" "$CODE" "200"
+cmp -s "$TMPFILE" "$WORKDIR/object" && ok "same content" || fail "the content changed between two readings"
+check_equal "ETag" "$(header ETag)" "$FULL_ETAG"
+CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I -u "$USER:$PASS" "$DAV$FULL_PATH")
+check_code "HEAD of the object" "$CODE" "200"
+check_equal "ETag" "$(header ETag)" "$FULL_ETAG"
+CODE=$(dav OPTIONS "$FULL_PATH")
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "GET HEAD OPTIONS PROPFIND REPORT "
+
+step "21. Calendar object - Thunderbird"
+info "What a user sees in the event."
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+tb_check_some "properties of the event - Thunderbird" "title=Full, with everything
+description=First line\\nSecond line; with a semicolon
+location=Room B, first floor
+url=https://example.org/full
+class=CONFIDENTIAL
+status=TENTATIVE
+transp=TRANSPARENT
+categories=Meeting,Work
+alarms=DISPLAY -PT15M" details "$DAV$CAL_PATH" "Full, with everything"
+
+# -- 9. TASKS ------------------------------------------------------------------
+
+step "22. Tasks"
+info "The tasks of the calendar, as VTODO in the objects and as Thunderbird lists them."
+
+create "with a due date" '{"title": "Due", "date_start": "2037-06-10T08:00:00Z", "date_due": "2037-06-12T16:00:00Z", "status": "in_process", "percent_complete": 40}' tasks
+DUE_KEY=$EVT_KEY
+create "without due date" '{"title": "No due date", "date_start": "2037-06-10T08:00:00Z"}' tasks
+NO_DUE_KEY=$EVT_KEY
+create "completed" '{"title": "Done", "date_start": "2037-06-10T08:00:00Z", "date_due": "2037-06-11T08:00:00Z", "status": "completed", "percent_complete": 100, "completed_at": "2037-06-10T18:00:00Z"}' tasks
+
+CODE=$(dav GET "$CAL_PATH$DUE_KEY.ics")
+check_code "GET of the task" "$CODE" "200"
+DUE=$(unfold < "$TMPFILE")
+for line in "BEGIN:VTODO" "SUMMARY:Due" "DTSTART:20370610T080000Z" "DUE:20370612T160000Z" "PERCENT-COMPLETE:40" "STATUS:IN-PROCESS"; do
+    if printf '%s\n' "$DUE" | grep -qxF -- "$line"; then ok "$line"; else fail "$line - not found in the task"; fi
+done
+CODE=$(dav GET "$CAL_PATH$NO_DUE_KEY.ics")
+check_code "GET of the task without due date" "$CODE" "200"
+check_not_contains "task without due date" "$(unfold < "$TMPFILE")" "DUE"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+tb_check "tasks - Thunderbird" "Due|20370610T080000Z|20370612T160000Z|IN-PROCESS|40
+No due date|20370610T080000Z||NEEDS-ACTION|0
+Done|20370610T080000Z|20370611T080000Z|COMPLETED|100" tasks "$DAV$CAL_PATH"
+SIMPLE_EVENTS="$SIMPLE_EVENTS
+Full, with everything|20370602T140000Z|20370602T153000Z"
+check_events "events next to the tasks" <<< "$SIMPLE_EVENTS"
+
+# -- 10. CHANGES ---------------------------------------------------------------
+
+step "23. Changes - nothing changed"
+info "A sync without change only reads the change tag of the calendar."
+
+CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
+check_code "PROPFIND of the calendar" "$CODE" "207"
+CTAG_BEFORE=$(prop "$CAL_PATH" getctag)
+TIMED_ETAG=$(prop "$CAL_PATH$TIMED_KEY.ics" getetag)
+DAY_ETAG=$(prop "$CAL_PATH$DAY_KEY.ics" getetag)
+[ "$CTAG_BEFORE" != "$CTAG_EMPTY" ] && ok "getctag changed since the calendar was empty" || fail "getctag did not change"
+if $USE_THUNDERBIRD; then tb requests || true; fi
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+tb_check "requests of the sync - Thunderbird" "PROPFIND 207" requests
+
+step "24. Changes - an event moved, another deleted, a third one created"
+info "The change tag changes, and only the entity tag of the object changed does."
+
+CODE=$(req -X PATCH "$BASE/events/$TIMED_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"title": "Timed, moved", "date_start": "2037-06-11T15:00:00Z", "date_end": "2037-06-11T16:00:00Z"}')
+check_code "PATCH /events moved" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/events/$LONG_KEY" -H "$H_AUTH")
+check_code "DELETE /events" "$CODE" "200"
+create "created after the first sync" '{"title": "Late", "date_start": "2037-06-19T09:00:00Z", "date_end": "2037-06-19T10:00:00Z"}'
+
+CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
+check_code "PROPFIND of the calendar" "$CODE" "207"
+[ "$(prop "$CAL_PATH" getctag)" != "$CTAG_BEFORE" ] && ok "getctag changed" || fail "getctag did not change"
+[ "$(prop "$CAL_PATH$TIMED_KEY.ics" getetag)" != "$TIMED_ETAG" ] && ok "getetag of the moved event changed" || fail "getetag of the moved event did not change"
+check_equal "getetag of another event" "$(prop "$CAL_PATH$DAY_KEY.ics" getetag)" "$DAY_ETAG"
+check_not_contains "members" "$(hrefs)" "$LONG_KEY"
+CODE=$(dav GET "$CAL_PATH$LONG_KEY.ics")
+check_code "GET of the deleted object" "$CODE" "404"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "events after the changes" <<< "$(printf '%s\n' "$SIMPLE_EVENTS" | grep -v -e '^Timed|' -e '^Long title')
+Timed, moved|20370611T150000Z|20370611T160000Z
+Late|20370619T090000Z|20370619T100000Z"
+
+# -- END -----------------------------------------------------------------------
+
+step "25. Delete - test calendar"
+info "Skipped without -d."
+
+if $DO_DELETE; then
+    CODE=$(req -X DELETE "$BASE/calendars/$CAL_KEY" -H "$H_AUTH")
+    check_code "DELETE /calendars/$CAL_KEY" "$CODE" "200"
+    CODE=$(propfind "$CAL_PATH" 0 D:resourcetype)
+    check_code "PROPFIND of the deleted calendar" "$CODE" "404"
+else
+    skip "DELETE calendar $CAL_KEY (run with -d to execute)"
+fi
+
+summary
+[ "$FAIL_COUNT" -eq 0 ] && exit 0 || exit 1
