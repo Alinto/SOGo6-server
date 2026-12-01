@@ -3,6 +3,8 @@ from __future__ import annotations
 from icalendar import Calendar, Component
 
 from app.module.calendar.serializer.IcalConst import CALSCALE, ICAL_VERSION, PRODID
+from app.module.calendar.serializer.ParserIcal import ParserIcal
+from app.utils.logger.logger import logger_calendar
 
 
 class EnvelopeIcal:
@@ -35,8 +37,9 @@ class EnvelopeIcal:
         committing to full processing.
         """
         try:
-            cal: Component = Calendar.from_ical(text)
-        except Exception:  # pylint: disable=broad-exception-caught
+            cal: Component = ParserIcal.parse(text)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger_calendar.warning("Failed to read the method of a VCALENDAR: %.200r", exc)
             return None
         method = cal.get("method")
         return str(method).upper() if method else None

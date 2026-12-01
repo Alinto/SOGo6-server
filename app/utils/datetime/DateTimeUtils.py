@@ -6,7 +6,8 @@ from __future__ import annotations
 import re
 from calendar import monthrange
 from datetime import date, datetime, time, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 _FULL_DATE: re.Pattern[str] = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})$")  # 1985-04-12 or 19850412
 _YEARLESS_DATE: re.Pattern[str] = re.compile(r"^--(\d{2})-?(\d{2})$")     # --0412 or --04-12
@@ -51,6 +52,12 @@ def anchor_to_utc(dt: datetime, default_tz_name: str | None) -> datetime:
     if default_tz_name:
         return dt.replace(tzinfo=resolve_tz(default_tz_name)).astimezone(timezone.utc)
     return dt.replace(tzinfo=timezone.utc)
+
+
+@lru_cache(maxsize=1)
+def iana_tz_names() -> frozenset[str]:
+    """Return the names of the IANA timezones, read once: listing them walks through the timezone files."""
+    return frozenset(available_timezones())
 
 
 def combine_in_tz_to_utc(day: date, wall_time: time, tz: ZoneInfo) -> datetime:

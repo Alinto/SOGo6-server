@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from typing import Any, cast
-
-from icalendar import Calendar
+from typing import TYPE_CHECKING, Any, cast
 
 from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
 from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
 from app.module.calendar.model.CalFreeBusyRequest import CalFreeBusyRequest
 from app.module.calendar.serializer.CalFreeBusyRequestDeserializer import CalFreeBusyRequestDeserializer
+from app.module.calendar.serializer.ParserIcal import ParserIcal
 from app.utils import errors as err
 from app.utils.datetime.DateTimeUtils import to_utc
 from app.utils.exceptions import RequestException
+
+if TYPE_CHECKING:
+    from icalendar import Calendar
 
 # RFC 5545 §3.2.9 - reverse mapping from iCal FBTYPE to internal enum
 _FBTYPE_TO_FB: dict[str, FreeBusyType] = {
@@ -38,7 +40,7 @@ class CalFreeBusyRequestDeserializerIcal(CalFreeBusyRequestDeserializer[str]):
         Raises RequestException if the iCal body is malformed or missing required fields.
         """
         try:
-            cal = Calendar.from_ical(data)
+            cal: Calendar = ParserIcal.parse(data)
         except Exception as exc:
             raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST) from exc
 
@@ -71,7 +73,7 @@ class CalFreeBusyRequestDeserializerIcal(CalFreeBusyRequestDeserializer[str]):
 
     def parse_reply(self, text: str) -> list[CalFreeBusyPeriod]:
         """Parse a VFREEBUSY REPLY into a flat list of CalFreeBusyPeriod."""
-        cal = Calendar.from_ical(text)
+        cal: Calendar = ParserIcal.parse(text)
         periods: list[CalFreeBusyPeriod] = []
 
         for component in cal.walk("VFREEBUSY"):

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import base64
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple
 
 from icalendar import Calendar
 
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.IcalConst import COMP_VALARM, COMP_VEVENT, COMP_VTODO
+from app.module.calendar.serializer.ParserIcal import ParserIcal
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
@@ -168,7 +169,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
     def iter_vevents(self, text: str) -> list[Any]:
         """Parse a VCALENDAR string and return the raw VEVENT components."""
         try:
-            cal: Calendar = cast(Calendar, Calendar.from_ical(text))
+            cal: Calendar = ParserIcal.parse(text)
         except Exception as exc:  # pylint: disable=broad-except
             logger_calendar.exception("Failed to parse VCALENDAR")
             raise RequestException(error=ERROR_CALENDAR_ICS_PARSE_FAILED) from exc
@@ -177,7 +178,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
     def iter_vtodos(self, text: str) -> list[Any]:
         """Parse a VCALENDAR string and return the raw VTODO components."""
         try:
-            cal: Calendar = cast(Calendar, Calendar.from_ical(text))
+            cal: Calendar = ParserIcal.parse(text)
         except Exception as exc:  # pylint: disable=broad-except
             logger_calendar.exception("Failed to parse VCALENDAR")
             raise RequestException(error=ERROR_CALENDAR_ICS_PARSE_FAILED) from exc

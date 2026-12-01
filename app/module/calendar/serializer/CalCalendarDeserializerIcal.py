@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from icalendar import Calendar
 
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.serializer.CalCalendarDeserializer import CalCalendarDeserializer
+from app.module.calendar.serializer.ParserIcal import ParserIcal
 from app.utils.errors import ERROR_CALENDAR_ICS_PARSE_FAILED
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
@@ -36,7 +37,7 @@ class CalCalendarDeserializerIcal(CalCalendarDeserializer[str]):
     def deserialize(self, text: str) -> CalCalendar:  # pylint: disable=arguments-renamed
         """Parse ICS text into a CalCalendar (header + events). Raises on unparseable input."""
         try:
-            cal: Calendar = cast(Calendar, Calendar.from_ical(text))
+            cal: Calendar = ParserIcal.parse(text)
         except Exception as exc:
             logger_calendar.error("Failed to parse VCALENDAR header: %s", exc)
             raise RequestException(error=ERROR_CALENDAR_ICS_PARSE_FAILED) from exc
