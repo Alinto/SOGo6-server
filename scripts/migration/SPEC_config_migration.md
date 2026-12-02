@@ -18,8 +18,9 @@ Output:
 |---------------------------|-------------------------------------------------|---------------------------------------------|
 | `process.conf`            | `ProcessSetting` (env / `KEY=value`)            | `/etc/sogo/process.conf` or container env   |
 | `system_settings.json`    | `SystemSettings`                                | `SOGO_INIT_SYSTEM_SETTINGS_PATH`            |
-| `domain_settings.json`    | `DomainSettings`: default domain + domain diffs | `SOGO_INIT_DOMAIN_SETTINGS_PATH` (see §9.1)  |
-| `user_settings.json`      | `UserSettings` defaults set by the admin        | not loadable yet (see §9.2)                 |
+| `domain_settings.json`    | `DomainSettings`: default domain                | `SOGO_INIT_DOMAIN_SETTINGS_PATH`            |
+| `domains/<name>.json`     | one file per domain: diff against the default   | admin "create domain" call (see §9.1)       |
+| `user_settings.json`      | `UserSettings` defaults set by the admin        | new column of `sogo6_sogo_settings` (pending PR, §9.2) |
 | `migration_report.md`     | human report                                    | the admin                                   |
 | `migration_report.json`   | machine report (same content)                   | CI, support, tooling                        |
 
@@ -467,22 +468,20 @@ values required in `process.conf` that have no SOGo 5 source.
 {"settings": {"SYSTEM_SETTINGS": {"SOGO_S_DO_DOMAIN": true, "SOGO_S_KNOWN_DOMAIN": ["example.org"]}}}
 ```
 
-`domain_settings.json`: the current init format (`settings` = default domain),
-plus a `domains` list whose items are the payload of the admin "create domain" call:
+`domain_settings.json`: the current init format (`settings` = default domain):
 
 ```json
-{
-  "settings": {"AUTH_SETTINGS": {...}, "USER_SOURCE": {"public": {...}}, "MAIL_SETTINGS": {...}, ...},
-  "domains": [
-    {"domain_name": "example.org",
-     "domain_description": "Migrated from SOGo 5 domain 'example.org'",
-     "settings": {"USER_SOURCE": {"public2": {...}}, "MAIL_SETTINGS": {"SOGO_D_IMAP_SERVER": "..."}}}
-  ]
-}
+{"settings": {"AUTH_SETTINGS": {...}, "USER_SOURCE": {"public": {...}}, "MAIL_SETTINGS": {...}, ...}}
 ```
 
-Today `check_basic_config()` reads only `settings`; `domains` is ignored until the
-loader is extended (§10.1, point 1).
+`domains/<domain_name>.json`: one small file per domain, exactly the payload of the
+admin "create domain" call (`create_domain_settings`), so it can be sent as is:
+
+```json
+{"domain_name": "example.org",
+ "domain_description": "Migrated from SOGo 5 domain 'example.org'",
+ "settings": {"USER_SOURCE": {"public2": {...}}, "MAIL_SETTINGS": {"SOGO_D_IMAP_SERVER": "..."}}}
+```
 
 ### 9.2 `user_settings.json`
 
@@ -493,22 +492,18 @@ loader is extended (§10.1, point 1).
 }
 ```
 
-There is no place in SOGo 6 to load this yet (§10.1, point 2).
+Storage: a new column of `sogo6_sogo_settings` (pending PR). The per-domain part and
+the exact file format are to be checked again once that PR is merged.
 
 ## 10. Flow and logic review — problems found
 
 ### 10.1 Backend gaps (block a full migration)
 
-1. **Per-domain settings cannot be initialised from a file.** `init_config.check_basic_config()`
-   loads only system and default domain. Per-domain entries need the admin API
-   (`create_domain_settings`). Proposal: extend the loader to create each item of
-   `domains` when the domain table is empty.
-2. **User defaults have nowhere to go.** `ModuleUserProfile` reads
-   `domain_settings["USER_DEFAULT"]`, but `check_data_for_sogo_schemas` keeps only the
-   subparents of `get_all_domain_schemas()`, so `USER_DEFAULT` is dropped on every
-   write (API and init). The column `domain_user_defaults` exists in the domain table
-   but nothing uses it, and there is no `SOGO_INIT_USER_SETTINGS_PATH`. A storage
-   (default + per domain) and a loader must be decided (§11, Q1).
+1. **Per-domain settings cannot be initialised from a file.** Decided: the script writes
+   one JSON per domain, in the "create domain" API payload format (§9.1).
+2. **User defaults storage.** Decided: new column in `sogo6_sogo_settings` (pending PR).
+   To check again after the merge: `ModuleUserProfile` still reads
+   `domain_settings["USER_DEFAULT"]`, and per-domain user defaults need a place too.
 3. **Targets missing from the SOGo 6 schemas:** `SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED`
    (exists in `UserModuleSettingsObj` but not in the schema, so it is dropped on write),
    `SOGO_U_DISPLAY_REMOTE_INLINE`, `SOGO_U_DRAFT_AUTOSAVE` (the domain has
@@ -577,11 +572,8 @@ Noticed in passing, not migration-related: `UserSourceSettings.normalize_path` u
 
 ## 11. Open questions
 
-1. **User defaults storage (blocker):** column `domain_user_defaults` of the domain table
-   plus a new key in the settings table for the default, or a `USER_DEFAULT` schema
-   inside domain settings? And which loader (`SOGO_INIT_USER_SETTINGS_PATH`)?
-2. **Per-domain init:** extend `check_basic_config()` with the `domains` list (§9.1), or
-   ship a separate `import` command that calls the admin API?
+1. ~~User defaults storage~~: new column in `sogo6_sogo_settings`, check again after the PR.
+2. ~~Per-domain init~~: one JSON per domain (§9.1).
 3. **Defaults mode:** is `--defaults sogo5` the right default? It keeps behaviour, but
    carries old choices (sharing enabled, vacation disabled, ...) into SOGo 6.
 4. **Date/time formats:** which token set does the frontend use (date-fns, dayjs, Intl)?
