@@ -20,6 +20,7 @@ from app.factory.share.shareMailFolder import (
     FOLDER_RESOURCE_TYPE, imap_permissions_to_rights, rights_to_imap_permissions, right_to_camel,
 )
 from app.module.common_module import get_sogo6_database
+from app.module.mail.crypto.ModuleMailCrypto import ModuleMailCrypto
 from app.module.mail.model.TmpDraftManager import TmpDraftManager
 from app.manager.mail.ClientMailServer import ClientMailServer
 from app.utils import constants as cs
@@ -55,6 +56,7 @@ class ModuleMail:
         self.domain_mail_folder_name: dict = {}
         self._process_setting: ProcessSetting | None = process_setting
         self._db: ClientSQL | None = None
+        self.crypto = ModuleMailCrypto(user, mail_settings, process_setting)
 
     def _get_db(self) -> ClientSQL:
         """Return the DB client, lazily initialising it on first call.
@@ -571,6 +573,7 @@ class ModuleMail:
                             "extension": str, extension of the file
                         },..]
             "is_signed": bool, true if signed,
+            "is_encrypted": bool, true if encrypted,
             "certificates": certificates,
             "valid": valid,
             "priority": int, priority of the mail
@@ -633,6 +636,7 @@ class ModuleMail:
         contents = []
         attachments = []
         is_signed = False
+        is_encrypted = email_msg.get_content_type() in ("application/pkcs7-mime", "application/x-pkcs7-mime", "multipart/encrypted")
         certificates: list[dict[str, Any]] = []
         mail_type = []
         mail_type_data: list[dict[str, Any]] = []
@@ -652,8 +656,12 @@ class ModuleMail:
                 is_signed = True
                 continue
 
-            # Check for encrypted content
+            # Check for encrypted content (decrypted beforehand by ModuleMailCrypto.open_message if possible)
             if content_type in ("application/pkcs7-mime", "application/x-pkcs7-mime") and "smime-type=enveloped-data" in str(part):
+                is_encrypted = True
+                continue
+            if content_type == "application/pgp-encrypted":
+                is_encrypted = True
                 continue
 
             # Check for attachments
@@ -731,6 +739,7 @@ class ModuleMail:
         if not has_walked:
             has_attachment = mail_dict["has_attachment"] if mail_dict.get("has_attachment", None) is not None else has_attachment
             is_signed = mail_dict["is_signed"] if mail_dict.get("is_signed", None) is not None else is_signed
+            is_encrypted = mail_dict["is_encrypted"] if mail_dict.get("is_encrypted", None) is not None else is_encrypted
             if mail_dict.get("has_event", False):
                 mail_type.append("event")
             if mail_dict.get("has_contact", False):
@@ -758,6 +767,7 @@ class ModuleMail:
             "has_attachment": has_attachment,
             "attachments": attachments,
             "is_signed": is_signed,
+            "is_encrypted": is_encrypted,
             "certificates": certificates,
             "priority": priority,
             "should_ask_receipt": should_ask_receipt,
@@ -1012,6 +1022,42 @@ class ModuleMail:
         client = self._open_client_for(account_id)
         client.delete_mail_permanently_from_folder_type(cs.MAIL_FOLDER_DRAFT, draft_uid)
 
+    def _open_crypto(self, mail_data: dict[str, Any]) -> dict[str, Any] | None:
+        """Decrypt / verify a fetched mail in place (``mail_data["mail"]`` becomes the message to display).
+
+        :param mail_data: dict returned by the client fetch, with the raw bytes in ``raw``
+        :type mail_data: dict[str, Any]
+        :return: the ``crypto`` block, None if the mail is neither signed nor encrypted
+        :rtype: dict[str, Any] | None
+        """
+        raw = mail_data.get("raw")
+        if not isinstance(raw, bytes):
+            return None
+        parsed = mail_data.get("mail")
+        if isinstance(parsed, Message) and not ModuleMailCrypto.has_crypto(parsed):
+            return None
+        message, crypto_info = self.crypto.open_message(raw, mail_data.get("internal_date"))
+        mail_data["mail"] = message
+        return crypto_info
+
+    @staticmethod
+    def _apply_crypto_info(mail_detail: dict[str, Any], crypto_info: dict[str, Any] | None) -> None:
+        """Add the ``crypto`` block to a parsed mail, and set ``is_signed`` / ``is_encrypted`` / ``certificates`` from it.
+
+        :param mail_detail: parsed mail (from _parse_mail)
+        :type mail_detail: dict[str, Any]
+        :param crypto_info: result of ModuleMailCrypto.open_message
+        :type crypto_info: dict[str, Any] | None
+        """
+        mail_detail["crypto"] = crypto_info
+        if crypto_info is None:
+            return
+        mail_detail["is_signed"] = bool(crypto_info.get("signed"))
+        mail_detail["is_encrypted"] = bool(crypto_info.get("encrypted"))
+        signature = crypto_info.get("signature") or {}
+        if signature.get("signer"):
+            mail_detail["certificates"] = [signature["signer"]]
+
     def get_mail_detail(self, account_id: str, folder_name: str, mail_uid: str, with_rights: bool = False) -> dict[str, Any]:
         """Fetch the details of a specific mail.
 
@@ -1031,11 +1077,34 @@ class ModuleMail:
         # Fetch mail data using IMAP
         mail_data = client.fetch_mail(folder_name, mail_uid)
 
+        crypto_info = self._open_crypto(mail_data)
         mail_detail = self._parse_mail(mail_data)
+        self._apply_crypto_info(mail_detail, crypto_info)
         if with_rights:
             raw_rights = client.get_my_rights_raw_for_folders([folder_name])[folder_name]
             mail_detail[cs.FOLDER_RIGHTS] = self._granted_rights(raw_rights)
         return mail_detail
+
+    def get_mail_signer(self, account_id: str, folder_name: str, mail_uid: str) -> dict[str, Any]:
+        """Describe the signer of a signed mail, from its certificate (S/MIME) or known key (PGP).
+
+        :param account_id: The account identifier.
+        :type account_id: str
+        :param folder_name: The name of the folder containing the mail.
+        :type folder_name: str
+        :param mail_uid: The UID of the mail.
+        :type mail_uid: str
+        :raises RequestException: mail not found, or no signer certificate (ERROR_CRYPTO_NO_SIGNER)
+        :return: protocol, signature status and certificate details (following MailSignerSchema)
+        :rtype: dict[str, Any]
+        """
+        client = self._open_client_for(account_id)
+        mail_data = client.fetch_mail(folder_name, mail_uid)
+        raw = mail_data.get("raw")
+        signer = self.crypto.describe_signer(raw, mail_data.get("internal_date")) if isinstance(raw, bytes) else None
+        if signer is None:
+            raise RequestException(err.ERROR_CRYPTO_NO_SIGNER.m, error=err.ERROR_CRYPTO_NO_SIGNER)
+        return signer
 
     def open_mail_for_edit(self, account_id: str, folder_name: str, mail_uid: str) -> dict[str, Any]:
         """Open an existing mail for editing by copying it into a new tmp_draft entry.
@@ -1083,7 +1152,11 @@ class ModuleMail:
                 mail_uid, folder_name,
             )
 
+        # The draft stays as is on the server (encrypted if the mail was), only the answer is decrypted
+        raw_draft = {**raw_draft, "raw": raw_eml.encode("utf-8", errors="surrogateescape")}
+        crypto_info = self._open_crypto(raw_draft)
         parsed = self._parse_mail(raw_draft)
+        self._apply_crypto_info(parsed, crypto_info)
         parsed["key"] = new_key
         return parsed
 
@@ -1867,7 +1940,42 @@ class ModuleMail:
         :raises RequestException: If the mail or attachment is not found, or the operation fails.
         """
         client = self._open_client_for(account_id)
-        return client.fetch_attachment(folder_name, mail_uid, filename)
+        try:
+            return client.fetch_attachment(folder_name, mail_uid, filename)
+        except RequestException as ex:
+            if ex.error is not err.ERROR_MAIL_ATTACHMENT_NOT_FOUND:
+                raise
+            # Maybe inside an encrypted mail: decrypt it (in memory only) and look again
+            mail_data = client.fetch_mail(folder_name, mail_uid)
+            crypto_info = self._open_crypto(mail_data)
+            if not crypto_info or not crypto_info.get("decrypted"):
+                raise
+            attachment = self._find_attachment(mail_data["mail"], filename)
+            if attachment is None:
+                raise
+            return attachment
+
+    @staticmethod
+    def _find_attachment(message: Message, filename: str) -> tuple[bytes, str] | None:
+        """Find an attachment by its decoded filename.
+
+        :return: (data, content type) or None
+        :rtype: tuple[bytes, str] | None
+        """
+        for part in message.walk():
+            if part.get_content_maintype() == "multipart":
+                continue
+            part_filename = part.get_filename()
+            if part_filename:
+                try:
+                    part_filename = str(make_header(decode_header(part_filename)))
+                except (UnicodeDecodeError, AttributeError):
+                    pass
+            if part_filename == filename:
+                payload = part.get_payload(decode=True)
+                if isinstance(payload, bytes):
+                    return payload, part.get_content_type()
+        return None
 
     def download_mail(self, account_id: str, folder_name: str, mail_uid: str, download_format: str) -> BytesIO:
         """Download a specific mail as .eml or .zip.

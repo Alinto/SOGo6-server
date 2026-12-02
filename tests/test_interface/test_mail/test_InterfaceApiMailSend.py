@@ -16,6 +16,7 @@ class InterfaceApiMailSendWithInjectedConf(InterfaceApiMailSend):
         """
         self.mail_module = mail_module  # noqa: SLF001
         self.mail_outgoing_module = mail_outgoing_module  # noqa: SLF001
+        self.mail_crypto_module = None
         self.mail_settings = mail_settings if mail_settings is not None else MailSettingsObj()
         self.user = _FakeUser()
 
@@ -101,7 +102,7 @@ class FakeModuleMailOutgoing:
         self.send_mail_args = None
         self.send_mail_result = object()  # Opaque message object
 
-    def send_mail(self, account_id, mail_data, extra_headers=None):
+    def send_mail(self, account_id, mail_data, extra_headers=None, crypto=None):
         self.send_mail_args = (account_id, mail_data, extra_headers)
         return self.send_mail_result
 
@@ -538,3 +539,20 @@ def test_download_draft_attachment_module_error():
 
     assert result["error_code"] == "S001302"
     assert status_code == 500
+
+
+def test_send_mail_missing_recipient_keys_returns_422_with_addresses():
+    """An encrypted send with recipients without key returns 422 and the list of those addresses."""
+    from app.module.mail.crypto.ModuleMailCrypto import MissingRecipientKeysException
+
+    fake_outgoing = FakeModuleMailOutgoing()
+    fake_outgoing.send_mail = lambda *a, **kw: (_ for _ in ()).throw(MissingRecipientKeysException(["x@ext.net", "y@ext.net"]))
+    fake_mail = FakeModuleMail()
+    interface = make_interface(fake_mail_module=fake_mail, fake_outgoing_module=fake_outgoing)
+
+    result, status_code = interface.send_mail(account_id="0", mail_data={"subject": "Hi"})
+
+    assert status_code == 422
+    assert result["error_code"] == "S001607"
+    assert result["data"] == {"missing_keys": ["x@ext.net", "y@ext.net"]}
+    assert fake_mail.save_mail_to_folder_args is None  # nothing saved in Sent

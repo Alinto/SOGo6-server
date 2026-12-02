@@ -152,6 +152,7 @@ class ProcessSetting(FlaskConfig):
     SOGO_P_TABLE_CONTACT_LIST_MEMBERS: str = "sogo6_contacts_list_members"
     SOGO_P_TABLE_FILE_STORAGE: str         = "sogo6_file_storage"
     SOGO_P_TABLE_ACL: str                  = "sogo6_acl"
+    SOGO_P_TABLE_MAIL_KEYS: str            = "sogo6_mail_keys"
 
     # --- Admin Authentication ---
     SOGO_P_ADMIN: str = "admin" # Admin username

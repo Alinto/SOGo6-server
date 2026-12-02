@@ -208,7 +208,7 @@ domain_526 = {
                                                      #Value in ]0;1], percentage to the true quota
     "SOGoMailUseOutlookStyleReplies": None, #Not used by SOGo 5
     "SOGoMailListViewColumnsOrder": None, #Not used by SOGo 5
-    "SOGoMailCertificateEnabled": None, #Allow or not to add s/mime certificat for itself. #TODO Why on earth we will forbid user to do that?
+    "SOGoMailCertificateEnabled": "SOGO_D_MAIL_SMIME_ENABLED", #Allow or not to add s/mime certificat for itself
 
 
     # Password

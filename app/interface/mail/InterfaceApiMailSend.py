@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from app.config.settings.DomainSettings import UserModuleSettings, UserModuleSettingsObj, MailSettings, MailSettingsObj
 from app.module.mail.ModuleMail import ModuleMail
+from app.module.mail.crypto.ModuleMailCrypto import ModuleMailCrypto, MissingRecipientKeysException
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
 from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.utils.exceptions import RequestException
@@ -37,6 +38,7 @@ class InterfaceApiMailSend:
         self.mail_settings = MailSettingsObj(user_domain[MailSettings.subparent])
         self.mail_module = ModuleMail(user, self.mail_settings, process_setting)
         self.mail_outgoing_module = ModuleMailOutgoing(user, self.mail_settings)
+        self.mail_crypto_module: ModuleMailCrypto | None = self.mail_module.crypto
 
 
     def _validate_recipient_count(self, mail_data: dict) -> None:
@@ -128,7 +130,11 @@ class InterfaceApiMailSend:
         else:
             extra_headers = {}
         try:
-            message = self.mail_outgoing_module.send_mail(account_id, mail_data, extra_headers=extra_headers or None)
+            message = self.mail_outgoing_module.send_mail(account_id, mail_data, extra_headers=extra_headers or None,
+                                                          crypto=self.mail_crypto_module)
+        except MissingRecipientKeysException as ex:
+            logger_api.info("Encrypted send refused for user %s, account %s: recipients without key %s", self.user.uid, account_id, ex.emails)
+            return create_api_base_response({"missing_keys": ex.emails}, ex.error, error_msg=str(ex))
         except RequestException as ex:
             logger_api.error("Request exception in send_mail for user %s, account %s: %s", self.user.uid, account_id, str(ex))
             return create_api_base_response(None, ex.error, error_msg=str(ex))

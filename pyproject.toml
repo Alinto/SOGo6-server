@@ -37,6 +37,8 @@ dependencies = [
     "requests",
     "sievelib",
     "yarl",
+    "pysequoia (==0.1.36)",
+    "asn1crypto (>=1.5.1)",
 ]
 
 

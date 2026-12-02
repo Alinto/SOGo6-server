@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import Any, Callable, TypeVar, ParamSpec, Iterator, cast
 
 import base64
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email import message_from_bytes
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -10,6 +10,7 @@ from email import policy
 import imaplib
 from logging import WARNING
 import re
+import time
 from socket import timeout as sock_timeout, gaierror
 from ssl import SSLError
 
@@ -1688,11 +1689,20 @@ class ClientImap(ClientMailServer):
             'all': flags_list
         }
 
+        # INTERNALDATE: reception date set by the server (only if requested in the FETCH)
+        internal_date: datetime | None = None
+        if "INTERNALDATE" in meta:
+            date_tuple = imaplib.Internaldate2tuple(meta_bytes)
+            if date_tuple is not None:
+                internal_date = datetime.fromtimestamp(time.mktime(date_tuple), timezone.utc)
+
         return {
             "uid": uid,
             "mail": message_from_bytes(mail_bytes, policy=policy.default), # type: ignore [arg-type]
             "flags": flags_dict,
-            "size": size
+            "size": size,
+            "raw": mail_bytes,
+            "internal_date": internal_date,
         }
 
     def _search_deleted_filtered_uids(self, folder_path: str, deleted: bool,
@@ -1834,6 +1844,7 @@ class ClientImap(ClientMailServer):
         {
             "has_attachment": has_att,
             "is_signed": is_signed,
+            "is_encrypted": is_encrypted,
             "has_event": has_event,
             "has_contact": has_contact
         }
@@ -1847,10 +1858,12 @@ class ClientImap(ClientMailServer):
 
         has_att = bool(re.search(rb'"attachment"', bodystructure, re.IGNORECASE))
         is_signed = bool(re.search(rb'\(.*?"application".*?"(pkcs7|x-pkcs7|pgp)-signature".*?\)', bodystructure, re.IGNORECASE))
+        is_encrypted = bool(re.search(rb'"application"\s+"(x-)?pkcs7-mime"|"encrypted"\s+\(\s*"protocol"', bodystructure, re.IGNORECASE))
         has_event = bool(re.search(rb'\(.*?(?:"text".*?"calendar"|"application".*?"ics").*?\)', bodystructure, re.IGNORECASE))
         has_contact = bool(re.search(rb'\(.*?"(vcard|x-vcard)".*?\)', bodystructure, re.IGNORECASE))
         return {"has_attachment": has_att,
                 "is_signed": is_signed,
+                "is_encrypted": is_encrypted,
                 "has_event": has_event,
                 "has_contact": has_contact}
 
@@ -2229,7 +2242,7 @@ class ClientImap(ClientMailServer):
             folder_path = quote(folder_path)
             self.select_mailbox(folder_path)
             # Fetch full message and FLAGS (size is included in RFC822 response)
-            success, datas = self._exec_imap4_method(self.connection.uid, 'FETCH', mail_uid, '(BODY.PEEK[] FLAGS UID)')
+            success, datas = self._exec_imap4_method(self.connection.uid, 'FETCH', mail_uid, '(BODY.PEEK[] FLAGS UID INTERNALDATE)')
             if not success:
                 raise RequestException(f"Failed to fetch mail {mail_uid} in folder {folder_path}", err.ERROR_IMAP_FAILED)
             if not datas or not isinstance(datas[0], tuple):

@@ -111,6 +111,16 @@ class SendMailQuerySchema(Schema):
     key = fields.String(required=False, load_default=None, allow_none=True, metadata={"description": "tmp_draft key; if provided the tmp_draft entry is checked and deleted after a successful send"})
 
 
+class MailCryptoOptionsSchema(Schema):
+    """
+    Signature / encryption of a mail. When absent, the "always sign" / "always encrypt" options of the
+    account apply. Encryption is for every To/Cc recipient and for the sender; Bcc is refused.
+    """
+    protocol = fields.String(required=False, load_default="smime", validate=validate.OneOf(["smime", "pgp"]))
+    sign = fields.Boolean(required=False, load_default=False)
+    encrypt = fields.Boolean(required=False, load_default=False)
+
+
 class SendMailSchema(Schema):
     """
     Schema for POST /mailboxes/<account_id>/send - Send an email
@@ -125,6 +135,8 @@ class SendMailSchema(Schema):
     priority = fields.Integer(required=False, allow_none=True, load_default=None, validate=validate.OneOf([1, 2, 3, 4, 5]), metadata={"description": "Email priority (1=highest, 5=lowest)"})
     is_html = fields.Boolean(required=False, load_default=False, metadata={"description": "If true, create multipart/alternative with both text/plain and text/html; if false, only text/plain"})
     reply_to = fields.String(required=False, allow_none=True, load_default=None, metadata={"description": "Reply-To email address or 'Name <email>' format"})
+    crypto = fields.Nested(MailCryptoOptionsSchema, required=False, allow_none=True, load_default=None,
+                           metadata={"description": "Sign and/or encrypt the mail (S/MIME or OpenPGP). If absent, the account defaults apply."})
 
     @classmethod
     def example(cls) -> dict:
@@ -141,7 +153,8 @@ class SendMailSchema(Schema):
             "return_receipt": None,
             "priority": 3,
             "is_html": True,
-            "reply_to": None
+            "reply_to": None,
+            "crypto": {"protocol": "smime", "sign": True, "encrypt": False}
         }
 
 

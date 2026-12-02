@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 
 from os import getpid
 
-from app.config.db.tables import ALL_TABLES, TABLE_SETTINGS
+from app.config.db.tables import ALL_TABLES, TABLE_SETTINGS, TABLES_CREATED_IF_MISSING
 from app.manager.cache.ClientRedis import ClientRedis
 from app.module.common_module import get_sogo6_database
 from app.utils.logger.logger import logger
@@ -12,6 +12,7 @@ from app.utils.logger.logger import logger
 if TYPE_CHECKING:
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.db.ClientSQL import ClientSQL
+    from app.utils.db.Table import Table
 
 
 
@@ -74,6 +75,7 @@ class ModuleInitSogo:
         # Check tables
         table_ok = []
         temp_error = []
+        tables_to_create: list[Table] = []
         for table in ALL_TABLES:
             db_table_info = sogo_db_manager.get_table_info(table.name)
             if db_table_info:
@@ -85,6 +87,9 @@ class ModuleInitSogo:
                     if db_table_info[column.name] not in column.data_type_check:
                         self.errors.append(f"Table {table.name}'s column {column.name} was found but from data_type different (expected among {column.data_type_check} and found {db_table_info[column.name]})")
                 table_ok.append(table.name)
+            elif table in TABLES_CREATED_IF_MISSING:
+                #Table added after the first release, created later if the others exist (temporary, see OP#3097)
+                tables_to_create.append(table)
             else:
                 #Table missing, it may be normal if this is the first init
                 temp_error.append(f"Table {table.name} missing")
@@ -97,8 +102,11 @@ class ModuleInitSogo:
             # Some tables are ok, the others not. SOGo is in an unknwon state
             #TODO add the update from version here
             self.errors.extend(temp_error)
-        elif len(table_ok) == len(ALL_TABLES):
+        elif len(table_ok) + len(tables_to_create) == len(ALL_TABLES):
             #All tables are ok
+            if tables_to_create:
+                logger.warning("SOGo tables %s are missing, creating them", [t.name for t in tables_to_create])
+                sogo_db_manager.create_several_table(tables_to_create)
             self.first_init = False
         sogo_db_manager.close()
 

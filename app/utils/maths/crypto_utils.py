@@ -5,8 +5,12 @@ import os
 import base64
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import padding
-from app.utils.errors import ERROR_INVALID_ENCRYPTED_DATA
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, padding
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from app.config.settings.ProcessSetting import process_config
+from app.utils.errors import ERROR_CONFIG_ERROR, ERROR_INVALID_ENCRYPTED_DATA
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger
 
@@ -106,3 +110,82 @@ def decrypt_password(encrypted_password: str, account_id: str | None = None) -> 
     except Exception as e:
         # In case of decryption error, we can log but not return the password
         raise ValueError(f"Failed to decrypt password: {e}") from e
+
+
+#############################################
+# AES-256-GCM for binary secrets (mail keys) #
+#############################################
+# encrypt_password above is AES-CBC without integrity: a tampered value is not detected.
+# Private mail keys use AES-GCM with a key derived by HKDF from SOGO_AES_ENC_KEY (never the raw
+# key itself, so the same bytes are not used both in CBC and GCM) and with associated data binding
+# the ciphertext to its row (owner, hash, protocol): copying a private key into another user's row
+# makes the decryption fail.
+
+BYTES_ENC_VERSION = "v1"
+BYTES_ENC_KID = "0" #Id of the master key, to allow a future rotation without breaking old values
+_HKDF_INFO_MAIL_KEYS = b"sogo6-mail-keys"
+
+
+def _get_bytes_encryption_key(kid: str = BYTES_ENC_KID) -> bytes:
+    """
+    Derive the AES-256-GCM key from SOGO_AES_ENC_KEY with HKDF-SHA256.
+
+    HKDF is applied to the raw value of the setting (whatever its format), so there is no
+    padding or truncation like in get_encryption_key. The value comes from the environment, else
+    from the process settings (process.conf).
+
+    :param kid: id of the master key, only "0" exists for now
+    :type kid: str
+    :raises ValueError: the kid is unknown
+    :raises RequestException: SOGO_AES_ENC_KEY is not set or too short (configuration error)
+    :return: 32 bytes key
+    :rtype: bytes
+    """
+    if kid != BYTES_ENC_KID:
+        raise ValueError(f"Unknown encryption key id '{kid}'")
+    master_key = SOGO_AES_ENC_KEY or getattr(process_config, "SOGO_AES_ENC_KEY", None)
+    if not master_key or len(master_key) < 16:
+        logger.error("SOGO_AES_ENC_KEY is not set or too short (16 characters min)")
+        raise RequestException("SOGO_AES_ENC_KEY is not set or too short", error=ERROR_CONFIG_ERROR)
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_HKDF_INFO_MAIL_KEYS).derive(master_key.encode("utf-8"))
+
+
+def encrypt_bytes(data: bytes, aad: bytes) -> str:
+    """
+    Encrypt bytes with AES-256-GCM.
+
+    Format: ``v1:<kid>:<base64(nonce 12 bytes || ciphertext || tag)>``
+
+    :param data: plain data
+    :type data: bytes
+    :param aad: associated data, must be given again to decrypt
+    :type aad: bytes
+    :return: the encrypted string
+    :rtype: str
+    """
+    nonce = os.urandom(12)
+    encrypted = AESGCM(_get_bytes_encryption_key()).encrypt(nonce, data, aad)
+    return f"{BYTES_ENC_VERSION}:{BYTES_ENC_KID}:{base64.b64encode(nonce + encrypted).decode('ascii')}"
+
+
+def decrypt_bytes(token: str, aad: bytes) -> bytes:
+    """
+    Decrypt a value made by encrypt_bytes.
+
+    :param token: value returned by encrypt_bytes
+    :type token: str
+    :param aad: same associated data as the ones given to encrypt_bytes
+    :type aad: bytes
+    :raises RequestException: format unknown, data altered or wrong associated data
+    :return: plain data
+    :rtype: bytes
+    """
+    try:
+        version, kid, b64_data = token.split(":", 2)
+        if version != BYTES_ENC_VERSION:
+            raise ValueError(f"Unknown format version '{version}'")
+        raw = base64.b64decode(b64_data, validate=True)
+        return AESGCM(_get_bytes_encryption_key(kid)).decrypt(raw[:12], raw[12:], aad)
+    except (ValueError, InvalidTag) as e:
+        logger.error("Failed to decrypt bytes: %s", type(e).__name__)
+        raise RequestException(error=ERROR_INVALID_ENCRYPTED_DATA) from e

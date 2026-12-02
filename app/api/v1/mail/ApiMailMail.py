@@ -16,6 +16,7 @@ from .schemas.mail import (
     MailListResponseSchema,
     MailDeleteResponseSchema,
     MailRawResponseSchema,
+    MailSignerResponseSchema,
     MailActionSchema,
     MailBatchActionSchema,
     MailBatchActionResponseSchema,
@@ -415,6 +416,31 @@ class ApiMailDetailRaw(MethodView):
         logger_api.debug("Calling ApiMailDetailRaw.get for account_id: %s, folder_name: %s, mail_uid: %s", account_id, folder_name, mail_uid)
         interface: InterfaceApiMailMail = g.inter
         return interface.get_mail_raw(account_id, folder_name, mail_uid)
+
+
+@blp.route("/<string:mail_uid>/signer")
+class ApiMailDetailSigner(MethodView):
+    """API to describe the signer of a signed mail (S/MIME certificate or OpenPGP key)."""
+
+    @blp.response(200, MailSignerResponseSchema, example=MailSignerResponseSchema.example())
+    def get(self, account_id: str, folder_name: str, mail_uid: str) -> ResponseReturnValue:
+        """Retrieve the signer of a signed mail: subject, issuer, validity and fingerprint of its certificate.
+
+        An encrypted mail is decrypted in memory to reach the signature. 404 (S001616) if the mail has no
+        signer certificate (not signed, unknown PGP key, certificate not included).
+
+        :param account_id: The ID of the account
+        :type account_id: str
+        :param folder_name: The ID of the folder
+        :type folder_name: str
+        :param mail_uid: The unique identifier of the mail
+        :type mail_uid: str
+        :return: A tuple of (API response dict, status code)
+        :rtype: ResponseReturnValue
+        """
+        logger_api.debug("Calling ApiMailDetailSigner.get for account_id: %s, folder_name: %s, mail_uid: %s", account_id, folder_name, mail_uid)
+        interface: InterfaceApiMailMail = g.inter
+        return interface.get_mail_signer(account_id, folder_name, mail_uid)
 
 
 @blp.route("/<string:mail_uid>/attachments/<path:filename>")

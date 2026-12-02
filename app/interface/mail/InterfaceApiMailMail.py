@@ -167,6 +167,24 @@ class InterfaceApiMailMail:
             logger_api.error("Request exception in get_mail_raw: %s", str(ex))
             return create_api_base_response(None, ex.error)
 
+    def get_mail_signer(self, account_id: str, folder_name: str, mail_uid: str) -> tuple[dict[str, Any], int]:
+        """Retrieve the signer certificate details of a signed mail.
+
+        :param account_id: The ID of the account
+        :type account_id: str
+        :param folder_name: The ID of the folder
+        :type folder_name: str
+        :param mail_uid: The unique identifier of the mail
+        :type mail_uid: str
+        :return: A tuple of (API response dict, status code)
+        :rtype: tuple[dict[str, Any], int]
+        """
+        try:
+            return create_api_base_response(self.mail_module.get_mail_signer(account_id, folder_name, mail_uid))
+        except RequestException as ex:
+            logger_api.error("Request exception in get_mail_signer: %s", str(ex))
+            return create_api_base_response(None, ex.error)
+
     def mail_action(self, account_id: str, folder_name: str, mail_uid: str, action_data: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """Perform an action on a specific mail.
 
