@@ -49,7 +49,7 @@ class FreeBusyEngine:
     ) -> list[CalFreeBusyPeriod]:
         """Return merged, sorted free/busy periods for the given event list.
 
-        Events with show_as=free or status=cancelled are excluded.
+        Events with show_as=free or status=cancelled are excluded, busy ones with status=tentative are tentative.
         If prefs.busy_off_hours is True, periods outside working hours and on
         non-working days are added as UNAVAILABLE.
         """
@@ -63,6 +63,9 @@ class FreeBusyEngine:
             fb_type = _SHOW_AS_TO_FB_TYPE.get(event.show_as)
             if fb_type is None:
                 continue
+            # A busy event not confirmed yet is tentatively busy (RFC 4791 section 7.10)
+            if fb_type == FreeBusyType.BUSY and event.status == EventStatus.TENTATIVE:
+                fb_type = FreeBusyType.TENTATIVE
             # Clip the event to the queried range; discard zero-duration results
             clipped_start = max(event.require_date_start, start)
             clipped_end = min(event.require_date_end, end)

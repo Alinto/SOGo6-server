@@ -51,6 +51,12 @@ def test_tentative_event_maps_to_tentative():
     assert result[0].fb_type == FreeBusyType.TENTATIVE
 
 
+def test_busy_event_not_confirmed_maps_to_tentative():
+    event = _make_event(_dt(2026, 4, 22, 9), _dt(2026, 4, 22, 10), status=EventStatus.TENTATIVE)
+    result = _ENGINE.compute([event], _dt(2026, 4, 22), _dt(2026, 4, 22, 23), _PREFS_NO_OOH)
+    assert result[0].fb_type == FreeBusyType.TENTATIVE
+
+
 def test_out_of_office_maps_to_unavailable():
     event = _make_event(_dt(2026, 4, 22, 9), _dt(2026, 4, 22, 10), show_as=ShowAs.OUT_OF_OFFICE)
     result = _ENGINE.compute([event], _dt(2026, 4, 22), _dt(2026, 4, 22, 23), _PREFS_NO_OOH)
