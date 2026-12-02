@@ -28,7 +28,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
                     "mail": "sogo-tests1@example.org",
                     "name": "John Paul",
                     "replyTo": "sogo-tests1@example.org",
-                    "signatures": {}
+                    "signatures": []
                 }
                 ],
                 "receipts": {}

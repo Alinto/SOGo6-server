@@ -627,13 +627,39 @@ def test_create_external_account_signature_too_large(monkeypatch):
         'name': 'New External Account',
         'mail_server': {},
         'mail_outgoing': {},
-        'identities': [{'mail': 'external@example.com', 'name': 'External', 'signatures': {'sig1': large_signature}}],
+        'identities': [{'mail': 'external@example.com', 'name': 'External', 'signatures': [{'name': 'sig1', 'content': large_signature, 'isDefault': False}]}],
         'receipts': {},
         'certificates': {}
     }
 
     with pytest.raises(RequestException):
         module.create_external_account('testuser', account_data)
+
+
+def test_update_external_account_signature_too_large(monkeypatch):
+    """Updating an external account checks the signature size like the creation does."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'hash123': {'name': 'Ext', 'mail_server': {}, 'mail_outgoing': {}, 'identities': []}
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    domain_settings = get_default_domain_settings()
+    domain_settings["USER_MODULE_SETTINGS"]["SOGO_D_SIGNATURE_SIZE_LIMIT"] = 1  # 1 KB limit
+    module = ModuleUserProfile(FakeProcessSettings(), domain_settings)
+
+    update_data = {
+        'identities': [{
+            'mail': 'external@example.com',
+            'name': 'External',
+            'signatures': [{'name': 'sig1', 'content': 'x' * 2000, 'isDefault': False}]
+        }]
+    }
+
+    with pytest.raises(RequestException) as e:
+        module.update_external_account(FakeUser(), 'hash123', update_data)
+
+    assert e.value.error == err.ERROR_SIGNATURE_SIZE_EXCEEDED
+    assert not fake_client.update_calls
 
 
 # ========== Tests for update_external_account ==========
@@ -1001,7 +1027,7 @@ def test_validate_signatures_size_no_limit(monkeypatch):
     module = ModuleUserProfile(process_settings, domain_settings)
 
     identities = [
-        {'mail': 'test@example.com', 'signatures': {'sig1': 'x' * 10000}}
+        {'mail': 'test@example.com', 'signatures': [{'name': 'sig1', 'content': 'x' * 10000, 'isDefault': False}]}
     ]
 
     # Should not raise exception
@@ -1019,7 +1045,7 @@ def test_validate_signatures_size_within_limit(monkeypatch):
     module = ModuleUserProfile(process_settings, domain_settings)
 
     identities = [
-        {'mail': 'test@example.com', 'signatures': {'sig1': 'x' * 100}}
+        {'mail': 'test@example.com', 'signatures': [{'name': 'sig1', 'content': 'x' * 100, 'isDefault': False}]}
     ]
 
     # Should not raise exception
@@ -1037,11 +1063,140 @@ def test_validate_signatures_size_exceeds_limit(monkeypatch):
     module = ModuleUserProfile(process_settings, domain_settings)
 
     identities = [
-        {'mail': 'test@example.com', 'signatures': {'sig1': 'x' * 2000}}
+        {'mail': 'test@example.com', 'signatures': [{'name': 'sig1', 'content': 'x' * 2000, 'isDefault': False}]}
     ]
 
     with pytest.raises(RequestException):
         module._validate_signatures_size(identities)
+
+
+# ========== Tests for signatures list format ==========
+
+LEGACY_SIGNATURES = {'Pro': '<p>Regards</p>', 'Perso': '<p>Bye</p>'}
+LIST_SIGNATURES = [
+    {'name': 'Pro', 'content': '<p>Regards</p>', 'isDefault': False},
+    {'name': 'Perso', 'content': '<p>Bye</p>', 'isDefault': False},
+]
+
+
+def test_normalize_account_signatures_converts_legacy_dict():
+    """Signatures stored as {name: content} are returned as a list, none being the default."""
+    account = {'identities': [{'mail': 'test@example.com', 'signatures': dict(LEGACY_SIGNATURES)}]}
+
+    ModuleUserProfile._normalize_account_signatures(account)
+
+    assert account['identities'][0]['signatures'] == LIST_SIGNATURES
+
+
+def test_normalize_account_signatures_keeps_list():
+    """Signatures already in the list format are kept as they are."""
+    signatures = [{'name': 'Pro', 'content': 'a', 'isDefault': True}]
+    account = {'identities': [{'mail': 'test@example.com', 'signatures': signatures}]}
+
+    ModuleUserProfile._normalize_account_signatures(account)
+
+    assert account['identities'][0]['signatures'] == [{'name': 'Pro', 'content': 'a', 'isDefault': True}]
+
+
+def test_normalize_account_signatures_missing_or_no_identities():
+    """An identity without signatures gets an empty list, an account without identities is left as is."""
+    account = {'identities': [{'mail': 'test@example.com'}]}
+    ModuleUserProfile._normalize_account_signatures(account)
+    assert account['identities'][0]['signatures'] == []
+
+    account_without_identities: dict = {'name': 'External'}
+    ModuleUserProfile._normalize_account_signatures(account_without_identities)
+    assert account_without_identities == {'name': 'External'}
+
+
+def test_list_accounts_converts_legacy_signatures(monkeypatch):
+    """GET /mailboxes and /profile return legacy signatures in the list format, main and external accounts."""
+    fake_client = FakeClientSQL()
+    main_account = {
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'signatures': dict(LEGACY_SIGNATURES)}],
+    }
+    external_accounts = {
+        'hash123': {
+            'name': 'External',
+            'mail_server': {},
+            'mail_outgoing': {},
+            'identities': [{'mail': 'ext@example.com', 'name': 'Ext', 'signatures': dict(LEGACY_SIGNATURES)}],
+        }
+    }
+    results = iter([[(main_account,)], [(external_accounts,)]])
+    fake_client.select_from_table = lambda *args, **kwargs: next(results)
+    patch_import_manager(monkeypatch, fake_client)
+
+    domain_settings = get_default_domain_settings()
+    domain_settings["USER_MODULE_SETTINGS"]["SOGO_D_ALLOW_EXT_MAIL_ACCOUNT"] = True
+    module = ModuleUserProfile(FakeProcessSettings(), domain_settings)
+
+    result = module.list_accounts(FakeUser())
+
+    assert result[0]['identities'][0]['signatures'] == LIST_SIGNATURES
+    assert result[1]['identities'][0]['signatures'] == LIST_SIGNATURES
+
+
+def test_get_account_detail_converts_legacy_signatures(monkeypatch):
+    """GET /mailboxes/<id> returns legacy signatures of an external account in the list format."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'hash123': {
+            'name': 'External',
+            'identities': [{'mail': 'ext@example.com', 'name': 'Ext', 'signatures': dict(LEGACY_SIGNATURES)}],
+        }
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    module = ModuleUserProfile(FakeProcessSettings(), get_default_domain_settings())
+
+    result = module.get_account_detail(FakeUser(), 'hash123')
+
+    assert result['identities'][0]['signatures'] == LIST_SIGNATURES
+
+
+def test_update_main_account_saves_signatures_list(monkeypatch):
+    """The identities sent replace the stored ones, the default signature is saved."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'signatures': dict(LEGACY_SIGNATURES)}],
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    module = ModuleUserProfile(FakeProcessSettings(), get_default_domain_settings())
+    user = FakeUser()
+    signatures = [
+        {'name': 'Pro', 'content': '<p>Regards</p>', 'isDefault': True},
+        {'name': 'Perso', 'content': '<p>Bye</p>', 'isDefault': False},
+    ]
+
+    result = module.update_main_account(user, {
+        'identities': [{'mail': user.mail, 'name': user.cn, 'reply-to': user.mail, 'signatures': signatures}]
+    })
+
+    assert result['identities'][0]['signatures'] == signatures
+    saved_main_account = fake_client.update_calls[0]['values'][0]
+    assert saved_main_account['identities'][0]['signatures'] == signatures
+
+
+def test_update_external_account_rewrites_legacy_signatures(monkeypatch):
+    """Updating an external account without its identities saves the legacy signatures in the list format."""
+    fake_client = FakeClientSQL()
+    external_accounts = {
+        'hash123': {
+            'name': 'Old Name',
+            'mail_server': {},
+            'mail_outgoing': {},
+            'identities': [{'mail': 'ext@example.com', 'name': 'Ext', 'signatures': dict(LEGACY_SIGNATURES)}],
+        }
+    }
+    fake_client.select_result = [(external_accounts,)]
+    patch_import_manager(monkeypatch, fake_client)
+    module = ModuleUserProfile(FakeProcessSettings(), get_default_domain_settings())
+
+    result = module.update_external_account(FakeUser(), 'hash123', {'name': 'New Name'})
+
+    assert result['identities'][0]['signatures'] == LIST_SIGNATURES
+    saved_accounts = fake_client.update_calls[0]['values'][0]
+    assert saved_accounts['hash123']['identities'][0]['signatures'] == LIST_SIGNATURES
 
 
 # ========== Tests for _clean_main_account ==========
