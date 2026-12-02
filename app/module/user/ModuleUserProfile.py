@@ -474,7 +474,7 @@ class ModuleUserProfile:
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_NAME_ENABLED or not self.user_module_settings.SOGO_D_IDENTITIES_ENABLED:
                 identity["name"] = user.cn
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED or not self.user_module_settings.SOGO_D_IDENTITIES_ENABLED:
-                identity["reply-to"] = user.mail
+                identity["replyTo"] = user.mail
 
     @staticmethod
     def _normalize_account_signatures(account: dict) -> None:
@@ -797,8 +797,9 @@ class ModuleUserProfile:
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_NAME_ENABLED and \
                     identity["name"] != user.cn:
                 raise RequestException(err.ERROR_IDENTITIES_CUSTOM_NAME_FORBIDDEN.m, err.ERROR_IDENTITIES_CUSTOM_NAME_FORBIDDEN)
+            # replyTo is optional: an identity without one has no custom reply-to
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED and \
-                    identity["reply-to"] != user.mail:
+                    identity.get("replyTo", None) not in (None, "", user.mail):
                 raise RequestException(err.ERROR_IDENTITIES_CUSTOM_REPLY_TO_FORBIDDEN.m, err.ERROR_IDENTITIES_CUSTOM_REPLY_TO_FORBIDDEN)
             if size_limit > 0:
                 self._validate_signatures_size_for_one_identity(identity, size_limit)
