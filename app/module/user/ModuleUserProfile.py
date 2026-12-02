@@ -95,7 +95,7 @@ class ModuleUserProfile:
                 "name": user.cn,
                 "replyTo": user.mail,
                 "isDefault": True,
-                "signatures": {}
+                "signatures": []
             }]
         }
 
@@ -476,6 +476,29 @@ class ModuleUserProfile:
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED or not self.user_module_settings.SOGO_D_IDENTITIES_ENABLED:
                 identity["reply-to"] = user.mail
 
+    @staticmethod
+    def _normalize_account_signatures(account: dict) -> None:
+        """
+        Convert the signatures of every identity of an account to the list format.
+        Signatures stored before the list format are a dict {name: content}: each one becomes
+        {"name": name, "content": content, "isDefault": False}. They are saved in the list
+        format the next time the identities are updated.
+        Directly modifies account dict
+
+        :param account: Main or external account, with its identities
+        :type account: dict
+        """
+        identity: dict
+        for identity in account.get("identities", None) or []:
+            signatures = identity.get("signatures", None)
+            if isinstance(signatures, dict):
+                identity["signatures"] = [
+                    {"name": name, "content": content, "isDefault": False}
+                    for name, content in signatures.items()
+                ]
+            elif signatures is None:
+                identity["signatures"] = []
+
     def list_accounts(self, user: User) -> list:
         """
         List all external accounts for a user, including the main account as first element (id="0")
@@ -494,6 +517,7 @@ class ModuleUserProfile:
 
         #Cleanup main account according to domain_settings restriction
         self._clean_main_account(user, main_account)
+        self._normalize_account_signatures(main_account)
 
         result = [{"id": "0", **main_account}]
 
@@ -505,6 +529,7 @@ class ModuleUserProfile:
                     account_data["mail_server"].pop("password")
                 if "password" in account_data["mail_outgoing"]:
                     account_data["mail_outgoing"].pop("password")
+                self._normalize_account_signatures(account_data)
                 result.append({"id": account_hash, **account_data})
 
         return result
@@ -528,6 +553,7 @@ class ModuleUserProfile:
         if account_id == "0":
             main_account: dict = self._get_user_column(user.uid, tbl.COL_USER_MAIN_ACCOUNT)
             self._clean_main_account(user, main_account)
+            self._normalize_account_signatures(main_account)
             return main_account
 
         # Otherwise, retrieve external account
@@ -537,24 +563,26 @@ class ModuleUserProfile:
             logger_user_profile.error("External account not found: %s for uid: %s", account_id, user.uid)
             raise RequestException(err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND.m, err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND)
 
-        return external_accounts[account_id]
+        external_account: dict = external_accounts[account_id]
+        self._normalize_account_signatures(external_account)
+        return external_account
 
     def _validate_signatures_size_for_one_identity(self, identity: dict, size_limit: int) -> None:
         """
         Check all signatures size for one identity
 
-        :param identity: identity dict
+        :param identity: identity dict, its signatures being a list of {name, content, isDefault}
         :type identity: dict
         :raises RequestException: If the size limit is exceded
         """
-        signatures: dict
-        if signatures := identity.get("signatures", {}):
-            for _, signature_value in signatures.items():
-                if isinstance(signature_value, str) and len(signature_value.encode('utf-8')) > size_limit:
-                    raise RequestException(
-                        err.ERROR_SIGNATURE_SIZE_EXCEEDED.m,
-                        err.ERROR_SIGNATURE_SIZE_EXCEEDED
-                    ) 
+        signature: dict
+        for signature in identity.get("signatures", None) or []:
+            content = signature.get("content", None)
+            if isinstance(content, str) and len(content.encode('utf-8')) > size_limit:
+                raise RequestException(
+                    err.ERROR_SIGNATURE_SIZE_EXCEEDED.m,
+                    err.ERROR_SIGNATURE_SIZE_EXCEEDED
+                )
 
     def _validate_signatures_size(self, identities: list[dict[str, Any]]) -> None:
         """Validate that all signatures in identities do not exceed the size limit (bytes).
@@ -666,6 +694,10 @@ class ModuleUserProfile:
         """
         logger_user_profile.debug("Updating external account %s for uid: %s", account_id, user.uid)
 
+        # Same signature size limit as when the account is created
+        if identities_list := account_data.get("identities", None):
+            self._validate_signatures_size(identities_list)
+
         all_external_accounts = self._get_user_column(user.uid, tbl.COL_USER_EXTERNAL_ACCOUNTS)
 
         if account_id not in all_external_accounts:
@@ -692,6 +724,7 @@ class ModuleUserProfile:
 
         # Partial update: merge with existing data, all_external_accounts, being a mutable dict, will be changed automatically
         merge_patch(account_data, external_account)
+        self._normalize_account_signatures(external_account)
 
         self._update_user_column(user.uid, tbl.COL_USER_EXTERNAL_ACCOUNTS.name, all_external_accounts)
 
@@ -782,7 +815,7 @@ class ModuleUserProfile:
 
         # Partial update: merge with existing data
         merge_patch(account_data, main_account)
-
+        self._normalize_account_signatures(main_account)
 
         self._update_user_column(user.uid, tbl.COL_USER_MAIN_ACCOUNT.name, main_account)
 
