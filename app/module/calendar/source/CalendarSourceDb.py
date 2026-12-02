@@ -182,16 +182,11 @@ class CalendarSourceDb(CalendarSource):
         CalDAV clients use the CS:getctag extension to detect changes without fetching every event.
         Called automatically by all write operations (insert, update, delete).
         """
-        self._calendar.ctag = (self._calendar.ctag or 0) + 1
-        self._repo_calendar.update(self._calendar)
+        self._repo_calendar.increment_ctag(self._calendar.require_key)
 
     def _bump_ctag_of(self, calendar_key: str) -> None:
         """Increment the ctag of another calendar, whose events this source wrote."""
-        calendar: CalCalendar | None = self._repo_calendar.find_by_key_only(calendar_key)
-        if calendar is None:
-            return
-        calendar.ctag = (calendar.ctag or 0) + 1
-        self._repo_calendar.update(calendar)
+        self._repo_calendar.increment_ctag(calendar_key)
 
     def _prepare_for_persistence(self, event: CalEvent) -> None:
         """Normalize the event and resolve calendar-default reminder offsets before any write.

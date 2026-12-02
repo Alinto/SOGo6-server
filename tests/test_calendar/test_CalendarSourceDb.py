@@ -77,11 +77,6 @@ def test_propagate_partstat_bumps_the_ctag_of_the_calendars_updated():
     source._repo_event = MagicMock()
     source._repo_event.update.side_effect = [None, None, RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)]
     source._repo_calendar = MagicMock()
-    calendars = {
-        "org-k": CalCalendar(user_uid="boss", name="B", key="org-k", ctag=4),
-        "bob-k": CalCalendar(user_uid="bob", name="B", key="bob-k", ctag=7),
-    }
-    source._repo_calendar.find_by_key_only.side_effect = calendars.get
     attendees = [CalAttendee(email="bob@example.com", status=AttendeeStatus.NEEDS_ACTION)]
     master = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=attendees)
     occurrence = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=attendees)
@@ -90,8 +85,7 @@ def test_propagate_partstat_bumps_the_ctag_of_the_calendars_updated():
 
     source.propagate_partstat_to_copies(master, "bob@example.com", AttendeeStatus.ACCEPTED)
 
-    assert [call.args[0].key for call in source._repo_calendar.update.call_args_list] == ["org-k"]
-    assert (calendars["org-k"].ctag, calendars["bob-k"].ctag) == (5, 7)
+    assert [call.args[0] for call in source._repo_calendar.increment_ctag.call_args_list] == ["org-k"]
 
 
 def test_propagate_partstat_of_master_targets_masters():

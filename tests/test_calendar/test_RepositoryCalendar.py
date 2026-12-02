@@ -1,9 +1,10 @@
-"""Unit tests for RepositoryCalendar preferences mapping (JSON column <-> model fields)."""
+"""Unit tests for RepositoryCalendar: preferences mapping (JSON column <-> model fields), writes of the ctag."""
 from app.config.db import tables as tbl
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
+from app.utils.db.Condition import IsNullCondition
 
 _COLS = tuple(col.name for col in tbl.ALL_CAL_COL)
 
@@ -61,3 +62,50 @@ def test_pack_then_unpack_round_trip():
     assert restored.default_event_duration_min == 30
     assert restored.default_alarm_duration_min is None
     assert restored.default_type == EventVisibility.PUBLIC
+
+
+# ========== increment_ctag and update ==========
+
+
+class FakeDb:
+    def __init__(self, ctags, updated=0):
+        self.ctags = ctags
+        self.updated = updated
+        self.updates = []
+
+    def select_from_table(self, table, columns, condition, limit=0):
+        return iter([(self.ctags[condition.param_value],)] if condition.param_value in self.ctags else [])
+
+    def update_in_table(self, table_name, column_tuple, values_list, condition):
+        self.updates.append((column_tuple, values_list, condition))
+        return self.updated
+
+
+def test_increment_ctag_on_condition_of_the_value_read():
+    db = FakeDb({"k": 4})
+    RepositoryCalendar(db).increment_ctag("k")
+    [(columns, values, condition)] = db.updates
+    assert columns == ("ctag", "updated_at")
+    assert values[0] == 5
+    assert repr(condition) == "AndCondition(EqualCondition(key == 'k') AND EqualCondition(ctag == 4))"
+
+
+def test_increment_ctag_never_set():
+    db = FakeDb({"k": None})
+    RepositoryCalendar(db).increment_ctag("k")
+    [(_, values, condition)] = db.updates
+    assert values[0] == 1
+    assert isinstance(condition.conditions[1], IsNullCondition)
+
+
+def test_increment_ctag_of_an_unknown_calendar():
+    db = FakeDb({})
+    RepositoryCalendar(db).increment_ctag("k")
+    assert not db.updates
+
+
+def test_update_leaves_the_ctag():
+    db = FakeDb({}, updated=1)
+    RepositoryCalendar(db).update(_cal(id=1, ctag=0))
+    [(columns, _, _)] = db.updates
+    assert "ctag" not in columns

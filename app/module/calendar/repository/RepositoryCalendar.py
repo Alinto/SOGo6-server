@@ -8,12 +8,13 @@ from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.utils import errors as err
-from app.utils.db.Condition import AndCondition, EqualCondition, NotEqualCondition
+from app.utils.db.Condition import AndCondition, EqualCondition, IsNullCondition, NotEqualCondition
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
     from app.manager.db.ClientSQL import ClientSQL
+    from app.utils.db.Condition import Condition
     from app.utils.db.Table import Table, Column
 
 
@@ -205,7 +206,7 @@ class RepositoryCalendar:
         return [self._row_to_calendar(row) for row in rows]
 
     def update(self, cal: CalCalendar) -> None:
-        """Update all mutable columns of an existing calendar. cal.id must be set."""
+        """Update all mutable columns of an existing calendar, but its ctag (see increment_ctag). cal.id must be set."""
         if cal.id is None:
             raise BugException("RepositoryCalendar.update called with cal.id=None")
 
@@ -216,7 +217,6 @@ class RepositoryCalendar:
             tbl.COL_CAL_DESCRIPTION.name,
             tbl.COL_CAL_TIMEZONE.name,
             tbl.COL_CAL_IS_DEFAULT.name,
-            tbl.COL_CAL_CTAG.name,
             tbl.COL_CAL_SYNC_CONFIG.name,
             tbl.COL_CAL_SHARE_TOKEN.name,
             tbl.COL_CAL_INCLUDE_IN_FB.name,
@@ -229,7 +229,6 @@ class RepositoryCalendar:
             cal.description,
             cal.timezone,
             cal.is_default,
-            cal.ctag,
             cal.sync_config,
             cal.share_token,
             cal.include_in_freebusy,
@@ -247,6 +246,35 @@ class RepositoryCalendar:
         if updated == 0:
             logger_calendar.error("Calendar id=%s not found on update", cal.id)
             raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+
+    def increment_ctag(self, calendar_key: str) -> None:
+        """Increment the ctag of a calendar whose events were written, with its date of update only.
+
+        The ctag is read in the database, then written incremented on condition that it did not change: the SQL
+        builder cannot write ctag = ctag + 1. When the condition fails, another write incremented the ctag after the
+        events were written: clients see a new ctag either way, and two writes never give the same one. A calendar
+        updated from a copy read earlier never writes it back (see update).
+        """
+        rows: list[tuple] = list(
+            self._db.select_from_table(
+                table=tbl.TABLE_CALENDAR,
+                columns=[tbl.COL_CAL_CTAG],
+                condition=EqualCondition(tbl.COL_CAL_KEY.name, calendar_key),
+                limit=1,
+            )
+        )
+        if not rows:
+            return
+        ctag: int | None = rows[0][0]
+        unchanged: Condition = (
+            IsNullCondition(tbl.COL_CAL_CTAG.name) if ctag is None else EqualCondition(tbl.COL_CAL_CTAG.name, ctag)
+        )
+        self._db.update_in_table(
+            table_name=tbl.TABLE_CALENDAR.name,
+            column_tuple=(tbl.COL_CAL_CTAG.name, tbl.COL_CAL_UPDATED_AT.name),
+            values_list=[(ctag or 0) + 1, datetime.now(timezone.utc)],
+            condition=AndCondition(EqualCondition(tbl.COL_CAL_KEY.name, calendar_key), unchanged),
+        )
 
     def clear_default(self, user_uid: str, exclude_id: int) -> None:
         """Set is_default=False on every calendar of user_uid except exclude_id."""
