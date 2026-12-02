@@ -9,6 +9,7 @@ from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
 from app.module.calendar.serializer.FreeBusyDeserializerDict import FreeBusyDeserializerDict
 from app.module.calendar.serializer.CalFreeBusyRequestDeserializerIcal import CalFreeBusyRequestDeserializerIcal
 from app.module.calendar.serializer.CalFreeBusyResultSerializerDict import CalFreeBusyResultSerializerDict
+from app.module.calendar.serializer.CalFreeBusyPeriodsSerializerIcal import CalFreeBusyPeriodsSerializerIcal
 from app.module.calendar.serializer.CalFreeBusyResultSerializerIcal import CalFreeBusyResultSerializerIcal
 from app.utils.exceptions import RequestException
 
@@ -115,6 +116,32 @@ def test_ical_two_vfreebusy_for_two_attendees():
         _RANGE_END,
     ))
     assert ical.count("BEGIN:VFREEBUSY") == 2
+
+
+# ========== CalFreeBusyPeriodsSerializerIcal ==========
+
+
+def test_ical_periods_of_a_calendar():
+    busy = CalFreeBusyPeriod(_START, _END, FreeBusyType.BUSY)
+    tentative = CalFreeBusyPeriod(_END, _RANGE_END, FreeBusyType.TENTATIVE)
+    ical = CalFreeBusyPeriodsSerializerIcal().serialize(
+        CalFreeBusyResult({"user@x.com": [busy, tentative]}, _RANGE_START, _RANGE_END)
+    )
+    # Unfolded (RFC 5545 section 3.1)
+    ical = ical.replace("\r\n ", "")
+    assert ical.count("BEGIN:VFREEBUSY") == 1
+    assert "DTSTART:20260615T000000Z\r\n" in ical
+    assert "DTEND:20260616T000000Z\r\n" in ical
+    assert "FREEBUSY;FBTYPE=BUSY;VALUE=PERIOD:20260615T140000Z/20260615T150000Z\r\n" in ical
+    assert "FREEBUSY;FBTYPE=BUSY-TENTATIVE;VALUE=PERIOD:20260615T150000Z/20260616T000000Z\r\n" in ical
+    assert "METHOD" not in ical
+    assert "ATTENDEE" not in ical
+
+
+def test_ical_periods_of_a_calendar_without_busy_time():
+    ical = CalFreeBusyPeriodsSerializerIcal().serialize(CalFreeBusyResult({"user@x.com": []}, _RANGE_START, _RANGE_END))
+    assert ical.count("BEGIN:VFREEBUSY") == 1
+    assert "FREEBUSY" not in ical.replace("VFREEBUSY", "")
 
 
 # ========== CalFreeBusyRequestDeserializerIcal.parse_reply ==========

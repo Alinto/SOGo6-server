@@ -4,8 +4,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 from xml.etree.ElementTree import Element
 
-from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_MULTIGET, DAV_HREF
-from app.manager.dav.protocol.DavXmlParser import DavXmlParser
+from app.manager.dav.protocol.DavProtocolConst import DAV_HREF
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.serializer.DavTimeRangeDeserializerElement import DavTimeRangeDeserializerElement
 from app.manager.dav.protocol.serializer.PropfindRequestDeserializerElement import PropfindRequestDeserializerElement
@@ -18,37 +17,35 @@ if TYPE_CHECKING:
     from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 
 
-class CalendarMultigetRequestDeserializerXml(Deserializer[bytes, CalendarMultigetRequest]):
-    """Read the body of a REPORT calendar-multiget (RFC 4791 section 7.9), the only report served.
+class CalendarMultigetRequestDeserializerElement(Deserializer[Element, CalendarMultigetRequest]):
+    """Read the element of a report calendar-multiget (RFC 4791 section 9.10).
 
-    A body declaring a document type is refused. Unknown elements are ignored, as WebDAV requires for its
-    extensions (RFC 4918 section 17). In calendar-data, only expand is read: the elements restricting the
-    components or the properties are ignored, the whole object or its instances are answered.
+    Unknown elements are ignored, as WebDAV requires for its extensions (RFC 4918 section 17). In calendar-data, only
+    expand is read: the elements restricting the components or the properties are ignored, the whole object or its
+    instances are answered.
     """
 
     def __init__(self) -> None:
         self._propfind_deserializer: PropfindRequestDeserializerElement = PropfindRequestDeserializerElement()
         self._time_range_deserializer: DavTimeRangeDeserializerElement = DavTimeRangeDeserializerElement()
 
-    def deserialize(self, data: bytes) -> CalendarMultigetRequest:
+    def deserialize(self, data: Element) -> CalendarMultigetRequest:
         """
         Read the properties asked and the paths of the resources.
 
-        :param data: The request body
-        :type data: bytes
-        :raises RequestException: ERROR_DAV_REPORT_NOT_SUPPORTED for another report, ERROR_DAV_XML_INVALID for a
-            body that is not XML, a calendar-multiget without href or with an href that is not a URI, or an expand
-            without a valid time range
+        :param data: The calendar-multiget element
+        :type data: Element
+        :raises RequestException: ERROR_DAV_XML_INVALID for a calendar-multiget without href or with an href that is
+            not a URI, or an expand without a valid time range
         :return: The report asked
         :rtype: CalendarMultigetRequest
         """
-        root: Element = DavXmlParser.parse(data)
-        if root.tag != CALDAV_CALENDAR_MULTIGET:
-            raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)
-        propfind: PropfindRequest = self._propfind_deserializer.deserialize(root)
-        expand: DavTimeRange | None = self._time_range_deserializer.deserialize(root)
+        propfind: PropfindRequest = self._propfind_deserializer.deserialize(data)
+        expand: DavTimeRange | None = self._time_range_deserializer.deserialize(data)
         hrefs: list[str] = [
-            CalendarMultigetRequestDeserializerXml._path(child.text or "") for child in root if child.tag == DAV_HREF
+            CalendarMultigetRequestDeserializerElement._path(child.text or "")
+            for child in data
+            if child.tag == DAV_HREF
         ]
         if not hrefs:
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)

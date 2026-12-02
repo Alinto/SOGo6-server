@@ -4,6 +4,7 @@ from http import HTTPStatus
 from xml.etree.ElementTree import fromstring
 
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
+from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
@@ -159,4 +160,21 @@ def test_response_with_its_own_status():
         DECLARATION + b'<D:multistatus xmlns:D="DAV:"><D:response>'
         b"<D:href>/dav/alice@example.org/Calendar/personal/k.ics</D:href>"
         b"<D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+    )
+
+
+def test_expanded_hrefs():
+    home = DavPropResponse(href="/dav/alice@example.org/Calendar/", found={"{DAV:}displayname": "Calendar"})
+    unknown = DavPropResponse(href="/elsewhere/", status=HTTPStatus.NOT_FOUND)
+    body = _serialize(
+        DavPropResponse(href="/dav/", found={CALENDAR_HOME_SET: DavExpandedHrefs(responses=(home, unknown))})
+    )
+    assert body == (
+        DECLARATION + b'<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:response>'
+        b"<D:href>/dav/</D:href><D:propstat><D:prop><C:calendar-home-set>"
+        b"<D:response><D:href>/dav/alice@example.org/Calendar/</D:href><D:propstat><D:prop>"
+        b"<D:displayname>Calendar</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+        b"</D:response><D:response><D:href>/elsewhere/</D:href><D:status>HTTP/1.1 404 Not Found</D:status>"
+        b"</D:response></C:calendar-home-set></D:prop>"
+        b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
     )

@@ -1,25 +1,28 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE, DAV_CALENDAR_REPORTS
+from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE, DAV_OBJECT_REPORTS
 from app.dav.DavPath import DavPath
 from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavResource import DavResource
-from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG, DAV_SUPPORTED_REPORT_SET
-from app.manager.dav.protocol.model.DavReportSet import DavReportSet
+from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
+from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
     from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 
 
 class DavCalendarObjectResource(DavResource):
     """Object of a calendar (RFC 4791 section 4.1), read only: the events and tasks of one UID.
 
-    ``calendar_name`` is the segment of its calendar in the path, ``key`` the key of the object. ``properties`` are
-    the ones of the object, as InterfaceDavCalendar gives them, its entity tag included. It keeps the calendar
+    ``calendar_name`` is the segment of its calendar in the path, ``event_key`` the key of the object. ``properties``
+    are the ones of the object, as InterfaceDavCalendar gives them, its entity tag included. It keeps the calendar
     interface to read its content.
     """
 
@@ -27,21 +30,22 @@ class DavCalendarObjectResource(DavResource):
         self,
         account: DavAccount,
         calendar_name: str,
-        key: str,
+        event_key: str,
         properties: dict[str, DavPropValue],
         calendar_interface: InterfaceDavCalendar,
     ) -> None:
         super().__init__(
-            path=DavPath.calendar_object(account=account, calendar_name=calendar_name, key=key), account=account
+            path=DavPath.calendar_object(account=account, calendar_name=calendar_name, event_key=event_key),
+            account=account,
         )
         self._calendar_name: str = calendar_name
-        self._key: str = key
+        self._event_key: str = event_key
         self._properties: dict[str, DavPropValue] = properties
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def content(self) -> DavContent:
         """Return the object as a VCALENDAR, with the entity tag of its properties."""
-        ics: str = self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, key=self._key)
+        ics: str = self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, event_key=self._event_key)
         return DavContent(
             body=ics.encode("utf-8"), content_type=DAV_CALENDAR_CONTENT_TYPE, etag=str(self._properties[DAV_GETETAG])
         )
@@ -50,19 +54,35 @@ class DavCalendarObjectResource(DavResource):
         """Return the VCALENDAR of the object, or of its instances over the time range of an expand, None without
         instance in that range."""
         if expand is None:
-            return self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, key=self._key)
+            return self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, event_key=self._event_key)
         return self._calendar_interface.get_event_instances_ics(
-            calendar_name=self._calendar_name, key=self._key, start=expand.start, end=expand.end
+            calendar_name=self._calendar_name, event_key=self._event_key, start=expand.start, end=expand.end
         )
+
+    def resources_matching(self, query: DavQueryRequest) -> list[DavResource]:
+        """Return the object itself when the query selects it.
+
+        :raises RequestException: ERROR_DAV_REPORT_NOT_SUPPORTED for a query other than calendar-query, refused before
+            by reports()
+        """
+        if not isinstance(query, CalendarQueryRequest):
+            raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)
+        matching: dict[str, dict[str, DavPropValue]] = self._calendar_interface.get_all_events_matching(
+            calendar_name=self._calendar_name,
+            calendar_filter=query.calendar_filter,
+            timezone_ics=query.timezone,
+            event_keys=[self._event_key],
+        )
+        return [self] if self._event_key in matching else []
 
     def has_content(self) -> bool:
         return True
 
+    def reports(self) -> tuple[str, ...]:
+        return DAV_OBJECT_REPORTS
+
     def _own_properties(self) -> dict[str, DavPropValue]:
-        """Return the properties of the object, then the reports."""
-        properties: dict[str, DavPropValue] = dict(self._properties)
-        properties[DAV_SUPPORTED_REPORT_SET] = DavReportSet(reports=DAV_CALENDAR_REPORTS)
-        return properties
+        return dict(self._properties)
 
     def _resource_types(self) -> tuple[str, ...]:
         return ()

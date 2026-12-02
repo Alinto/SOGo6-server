@@ -184,12 +184,20 @@ class CalendarSources:
         user_uid: str,
         start: datetime | None = None,
         end: datetime | None = None,
+        calendar_key: str | None = None,
     ) -> list[CalEvent]:
-        """Return events from every calendar that participates in free/busy.
+        """Return events from every calendar that participates in free/busy, or from the calendar of calendar_key.
 
         Calendars flagged include_in_freebusy=False are skipped entirely, so their events
-        never contribute to the owner's busy slots.
+        never contribute to the owner's busy slots. A calendar given by its key is read whatever its flag: its own
+        busy time is asked.
+        Raises ERROR_CALENDAR_NOT_FOUND if calendar_key is given but does not exist.
         """
+        if calendar_key is not None:
+            source: CalendarSource | None = self.get_by_key(user_uid, calendar_key)
+            if source is None:
+                raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+            return source.get_all_events(start, end)
         events: list[CalEvent] = []
         for source in self.get_all(user_uid):
             if not source.calendar.include_in_freebusy:

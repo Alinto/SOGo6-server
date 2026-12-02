@@ -1,20 +1,26 @@
 """Unit tests for InterfaceDavCalendar - the module and the serializers of the properties are fakes."""
 
+import logging
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app.auth.User import User
 from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
 DISPLAYNAME = "{DAV:}displayname"
@@ -65,23 +71,40 @@ class FakeModuleCalendar:
         self.calendars = calendars
         self.users = []
         self.reads = []
+        self.starts = []
+        self.rows = None
+        self.ended = set()
+        self.free_busy = []
 
     def get_all_owned_calendars(self, user):
         self.users.append(user)
         return self.calendars
 
-    def get_all_events(self, calendar_user, start, end, search, key=None, expand=True, event_keys=None, uids=None):
-        return self._list(ComponentType.EVENT, calendar_user, start, end, key, expand, event_keys, uids)
+    def get_freebusy(self, target_uid, start, end, prefs, calendar_key=None):
+        self.free_busy.append((target_uid, start, end, prefs.busy_off_hours, calendar_key))
+        return [CalFreeBusyPeriod(date_start=_at(1, 9), date_end=_at(1, 10), fb_type=FreeBusyType.BUSY)]
 
-    def get_all_tasks(self, calendar_user, start, end, search, key=None, expand=True, event_keys=None, uids=None):
-        return self._list(ComponentType.TASK, calendar_user, start, end, key, expand, event_keys, uids)
+    def get_all_events(
+        self, calendar_user, start, end, search, calendar_key=None, expand=True, event_keys=None, uids=None
+    ):
+        return self._list(ComponentType.EVENT, calendar_user, start, end, calendar_key, expand, event_keys, uids)
 
-    def _list(self, component_type, calendar_user, start, end, key, expand, event_keys, uids):
-        self.reads.append((component_type, calendar_user, key, expand, event_keys, uids))
+    def get_all_tasks(
+        self, calendar_user, start, end, search, calendar_key=None, expand=True, event_keys=None, uids=None
+    ):
+        return self._list(ComponentType.TASK, calendar_user, start, end, calendar_key, expand, event_keys, uids)
+
+    def _list(self, component_type, calendar_user, start, end, calendar_key, expand, event_keys, uids):
+        self.reads.append((component_type, calendar_user, calendar_key, expand, event_keys, uids))
+        self.starts.append(start)
+        if uids is None and start is not None and end is not None and end - start > timedelta(days=45):
+            raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         rows = [
             row
-            for row in ROWS
-            if key == "k-default"
+            for row in self.rows or ROWS
+            if calendar_key == "k-default"
+            and not (start is not None and not expand and row.key in self.ended)
+            and not (start is not None and not expand and not row.recurrence_rule and row.date_end < start)
             and row.component_type == component_type
             and (event_keys is None or row.key in event_keys)
             and (uids is None or row.uid in uids)
@@ -175,7 +198,7 @@ def test_get_all_events_unknown_calendar(interface):
 
 @pytest.mark.parametrize("calendar_name", ["personal", "k-default"])
 def test_get_event_by_key_then_uid(interface, calendar_name):
-    assert interface.get_event(calendar_name=calendar_name, key="k-master") == {GETETAG: "k-master+k-moved"}
+    assert interface.get_event(calendar_name=calendar_name, event_key="k-master") == {GETETAG: "k-master+k-moved"}
     assert _reads(interface) == [
         (ComponentType.EVENT, False, ["k-master"], None),
         (ComponentType.TASK, False, ["k-master"], None),
@@ -186,7 +209,7 @@ def test_get_event_by_key_then_uid(interface, calendar_name):
 
 def test_get_all_events_of_keys_by_batches(interface, monkeypatch):
     monkeypatch.setattr(InterfaceDavCalendar, "_VALUES_PER_READ", 3)
-    events = interface.get_all_events(calendar_name="personal", keys=["k-task", "k-moved", "unknown", "k-master"])
+    events = interface.get_all_events(calendar_name="personal", event_keys=["k-task", "k-moved", "unknown", "k-master"])
     assert events == {"k-task": {GETETAG: "k-task"}, "k-master": {GETETAG: "k-master+k-moved"}}
     assert [(read[2], read[3]) for read in _reads(interface)[::2]] == [
         (["k-task", "k-moved", "unknown"], None),
@@ -200,13 +223,13 @@ def test_get_all_events_of_keys_by_batches(interface, monkeypatch):
     "calendar_name, key", [("personal", "k-moved"), ("personal", "unknown"), ("k-ics", "k-master")]
 )
 def test_get_event_unknown(interface, calendar_name, key):
-    assert interface.get_event(calendar_name=calendar_name, key=key) is None
+    assert interface.get_event(calendar_name=calendar_name, event_key=key) is None
 
 
 def test_get_event_ics_from_the_rows_read(interface):
-    interface.get_event(calendar_name="personal", key="k-master")
+    interface.get_event(calendar_name="personal", event_key="k-master")
     reads = len(interface.module.reads)
-    ics = interface.get_event_ics(calendar_name="personal", key="k-master")
+    ics = interface.get_event_ics(calendar_name="personal", event_key="k-master")
     assert ics.startswith("BEGIN:VCALENDAR\r\n")
     assert ics.count("BEGIN:VEVENT") == 2
     assert len(interface.module.reads) == reads
@@ -215,30 +238,43 @@ def test_get_event_ics_from_the_rows_read(interface):
 def test_listed_events_read_at_once(interface):
     interface.get_all_events("personal")
     for key in ("k-master", "k-single", "k-invited", "k-task"):
-        interface.get_event_ics(calendar_name="personal", key=key)
+        interface.get_event_ics(calendar_name="personal", event_key=key)
     assert len(interface.module.reads) == 2
     assert interface.module.users == [USER]
 
 
 def test_get_event_instances_ics_read_at_once(interface):
-    interface.get_all_events(calendar_name="personal", keys=["k-master", "k-single"])
+    interface.get_all_events(calendar_name="personal", event_keys=["k-master", "k-single"])
     reads = len(interface.module.reads)
     start, end = datetime(2026, 11, 1, tzinfo=_UTC), datetime(2026, 12, 1, tzinfo=_UTC)
-    ics = interface.get_event_instances_ics(calendar_name="personal", key="k-master", start=start, end=end)
+    ics = interface.get_event_instances_ics(calendar_name="personal", event_key="k-master", start=start, end=end)
     assert ics.count("BEGIN:VEVENT") == 2
     assert ics.count("RECURRENCE-ID") == 2
     assert "RRULE" not in ics
-    assert interface.get_event_instances_ics(calendar_name="personal", key="k-single", start=start, end=end)
+    assert interface.get_event_instances_ics(calendar_name="personal", event_key="k-single", start=start, end=end)
+    # One listing of the events and the tasks found
     assert _reads(interface)[reads:] == [
         (ComponentType.EVENT, True, None, ["single@example.org", "weekly@example.org"]),
         (ComponentType.TASK, True, None, ["single@example.org", "weekly@example.org"]),
     ]
 
 
+def test_get_event_instances_ics_over_the_range_of_a_listing(interface):
+    interface.get_event(calendar_name="personal", event_key="k-master")
+    start = datetime(2026, 11, 1, tzinfo=_UTC)
+    with pytest.raises(RequestException) as ex:
+        interface.get_event_instances_ics(
+            calendar_name="personal", event_key="k-master", start=start, end=start + timedelta(days=46)
+        )
+    assert ex.value.error is err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE
+
+
 def test_get_event_instances_ics_without_instance(interface):
-    interface.get_event(calendar_name="personal", key="k-master")
+    interface.get_event(calendar_name="personal", event_key="k-master")
     start, end = datetime(2027, 1, 1, tzinfo=_UTC), datetime(2027, 2, 1, tzinfo=_UTC)
-    assert interface.get_event_instances_ics(calendar_name="personal", key="k-master", start=start, end=end) is None
+    assert (
+        interface.get_event_instances_ics(calendar_name="personal", event_key="k-master", start=start, end=end) is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -249,10 +285,10 @@ def test_get_event_instances_ics_recurrence_id_of_the_type_of_the_series(interfa
     moved, master = ROWS[:2]
     rows = [replace(moved, all_day=not series_all_day), replace(master, all_day=series_all_day)]
     monkeypatch.setitem(globals(), "ROWS", rows)
-    interface.get_event(calendar_name="personal", key="k-master")
+    interface.get_event(calendar_name="personal", event_key="k-master")
     # The moved occurrence alone is in the range
     start, end = datetime(2026, 11, 9, tzinfo=_UTC), datetime(2026, 11, 12, tzinfo=_UTC)
-    ics = interface.get_event_instances_ics(calendar_name="personal", key="k-master", start=start, end=end)
+    ics = interface.get_event_instances_ics(calendar_name="personal", event_key="k-master", start=start, end=end)
     assert [row for row in ics.splitlines() if row.startswith("RECURRENCE-ID")] == [line]
 
 
@@ -261,9 +297,9 @@ def test_get_event_instances_ics_recurrence_id_without_series(interface, monkeyp
     first = replace(ROWS[3], all_day=True)
     second = _row("k-second", "invited@example.org", 6, recurrence_id=datetime(2026, 11, 6, 9, tzinfo=_UTC))
     monkeypatch.setitem(globals(), "ROWS", [first, second])
-    interface.get_event(calendar_name="personal", key="k-invited")
+    interface.get_event(calendar_name="personal", event_key="k-invited")
     start, end = datetime(2026, 11, 1, tzinfo=_UTC), datetime(2026, 12, 1, tzinfo=_UTC)
-    ics = interface.get_event_instances_ics(calendar_name="personal", key="k-invited", start=start, end=end)
+    ics = interface.get_event_instances_ics(calendar_name="personal", event_key="k-invited", start=start, end=end)
     assert [row for row in ics.splitlines() if row.startswith("RECURRENCE-ID")] == [
         "RECURRENCE-ID;VALUE=DATE:20261105",
         "RECURRENCE-ID:20261106T090000Z",
@@ -271,9 +307,11 @@ def test_get_event_instances_ics_recurrence_id_without_series(interface, monkeyp
 
 
 def test_get_event_instances_ics_end_of_the_range_excluded(interface):
-    interface.get_event(calendar_name="personal", key="k-single")
+    interface.get_event(calendar_name="personal", event_key="k-single")
     start, end = datetime(2026, 11, 1, tzinfo=_UTC), datetime(2026, 11, 3, 9, tzinfo=_UTC)
-    assert interface.get_event_instances_ics(calendar_name="personal", key="k-single", start=start, end=end) is None
+    assert (
+        interface.get_event_instances_ics(calendar_name="personal", event_key="k-single", start=start, end=end) is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -299,3 +337,223 @@ def test_overlaps_as_rfc_4791(date_start, date_end, component_type, overlaps):
     )
     start, end = datetime(2026, 11, 10, tzinfo=_UTC), datetime(2026, 11, 11, tzinfo=_UTC)
     assert InterfaceDavCalendar._overlaps(instance=instance, start=start, end=end) is overlaps
+
+
+# ========== Tests for get_all_events_matching ==========
+
+
+def _matching(interface, component=None, start=None, end=None, timezone_ics=None, event_keys=None, calendar="personal"):
+    calendar_filter = CalendarFilter(component=component, start=start, end=end)
+    return list(
+        interface.get_all_events_matching(
+            calendar_name=calendar, calendar_filter=calendar_filter, timezone_ics=timezone_ics, event_keys=event_keys
+        )
+    )
+
+
+def _at(day, hour=0):
+    return datetime(2026, 11, day, hour, tzinfo=_UTC)
+
+
+@pytest.mark.parametrize(
+    "component, keys",
+    [
+        (None, ["k-master", "k-single", "k-invited", "k-task"]),
+        ("VEVENT", ["k-master", "k-single", "k-invited"]),
+        ("VTODO", ["k-task"]),
+    ],
+)
+def test_matching_component(interface, component, keys):
+    assert sorted(_matching(interface, component)) == sorted(keys)
+
+
+def test_matching_unknown_calendar(interface):
+    assert not _matching(interface, calendar="unknown")
+
+
+def test_matching_of_keys(interface):
+    assert _matching(interface, "VEVENT", event_keys=["k-task", "k-single"]) == ["k-single"]
+    # The UIDs of the keys, then their rows, of the type asked only
+    assert _reads(interface) == [
+        (ComponentType.EVENT, False, ["k-task", "k-single"], None),
+        (ComponentType.EVENT, False, None, ["single@example.org"]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "start, end, keys",
+    [
+        (_at(3), _at(4), ["k-single"]),
+        (_at(3, 10), _at(4), []),
+        (_at(1), _at(3, 9), ["k-master"]),
+        (_at(1), _at(2, 9), []),
+        (_at(5, 9), None, ["k-invited", "k-master"]),
+        (None, _at(4), ["k-master", "k-single"]),
+    ],
+)
+def test_matching_time_range(interface, start, end, keys):
+    assert sorted(_matching(interface, "VEVENT", start, end)) == keys
+
+
+def test_matching_series_by_its_occurrences(interface):
+    # Its only occurrence before its moved one is on November 2nd
+    assert _matching(interface, "VEVENT", _at(20), _at(30)) == []
+    # Read by slices of the range of a listing
+    assert _matching(interface, "VEVENT", datetime(2026, 9, 1, tzinfo=_UTC), _at(2, 12)) == ["k-master"]
+    # From the start of the series, later than the one of the range, then the rows of the series
+    assert interface.module.starts[-2:] == [_at(2, 9), None]
+    assert _matching(interface, "VEVENT", _at(20), datetime(2027, 1, 20, tzinfo=_UTC)) == []
+    # Past ten slices, the rest of the range is read at once
+    assert _matching(interface, "VEVENT", _at(20), datetime(2029, 1, 20, tzinfo=_UTC)) == []
+    assert interface.module.starts[-1] == datetime(2028, 2, 13, tzinfo=_UTC)
+
+
+def test_matching_series_past_the_slices(interface):
+    march = datetime(2028, 3, 6, 9, tzinfo=_UTC)
+    interface.module.rows = [replace(ROWS[1], date_start=march, date_end=march + timedelta(hours=1))]
+    assert _matching(interface, "VEVENT", _at(20), datetime(2029, 1, 20, tzinfo=_UTC)) == ["k-master"]
+    # Over an open end, as far as the calendar module expands a series
+    assert _matching(interface, "VEVENT", _at(20)) == ["k-master"]
+    # Over an open start, from the first row of the series
+    assert _matching(interface, "VEVENT", None, march + timedelta(hours=1)) == ["k-master"]
+    assert _matching(interface, "VEVENT", None, march) == []
+
+
+def test_matching_series_far_apart(interface):
+    # Twelve years apart, more than the calendar module expands a series
+    later = datetime(2038, 11, 2, 9, tzinfo=_UTC)
+    interface.module.rows = [
+        ROWS[1],
+        replace(ROWS[1], key="k-later", uid="later@example.org", date_start=later, date_end=later + timedelta(hours=1)),
+    ]
+    assert sorted(_matching(interface, "VEVENT", _at(1))) == ["k-later", "k-master"]
+    # Without time range, every series without reading its occurrences
+    interface.module.reads.clear()
+    assert sorted(_matching(interface, "VEVENT")) == ["k-later", "k-master"]
+    assert not [read for read in _reads(interface) if read[1]]
+
+
+def test_matching_series_read_from_their_start(interface):
+    # A range starting years before the series, ending before its moved occurrence: its slices start with the series
+    _matching(interface, "VEVENT", datetime(2020, 1, 1, tzinfo=_UTC), _at(5))
+    assert [start for read, start in zip(interface.module.reads, interface.module.starts) if read[3]][0] == _at(2, 9)
+
+
+def test_matching_series_read_until_found(interface):
+    december = _row("k-december", "december@example.org", 2, recurring=True)
+    december = replace(
+        december, date_start=datetime(2026, 12, 20, 9, tzinfo=_UTC), date_end=datetime(2026, 12, 20, 10, tzinfo=_UTC)
+    )
+    interface.module.rows = [ROWS[1], december]
+    assert sorted(
+        _matching(interface, "VEVENT", datetime(2026, 9, 1, tzinfo=_UTC), datetime(2026, 12, 31, tzinfo=_UTC))
+    ) == [
+        "k-december",
+        "k-master",
+    ]
+    # The weekly meeting is found in the second slice, the third one is read for the other series only
+    assert [read[3] for read in _reads(interface) if read[1]][-2:] == [
+        ["december@example.org", "weekly@example.org"],
+        ["december@example.org"],
+    ]
+
+
+def test_matching_series_starting_after_the_range(interface):
+    # Over a range longer than ten slices, ending before the series starts
+    assert _matching(interface, "VEVENT", datetime(2024, 9, 1, tzinfo=_UTC), datetime(2026, 10, 30, tzinfo=_UTC)) == []
+
+
+def test_matching_series_over(interface):
+    interface.module.ended = {"k-master"}
+    assert _matching(interface, "VEVENT", _at(11)) == []
+    assert interface.module.starts == [_at(11)]
+    # A series that is over is kept for its moved occurrence, with all its rows
+    assert _matching(interface, "VEVENT", _at(10), _at(11)) == ["k-master"]
+    assert interface.get_event_ics(calendar_name="personal", event_key="k-master").count("BEGIN:VEVENT") == 2
+
+
+ALL_DAY = replace(ROWS[2], all_day=True, date_start=_at(3), date_end=_at(4))
+
+
+@pytest.mark.parametrize(
+    "start, end, found",
+    [
+        (_at(3, 10), _at(3, 11), True),
+        # Stored from midnight UTC to midnight UTC, whatever the time zone of the report
+        (_at(2, 23), _at(3), False),
+        (_at(4), _at(4, 1), False),
+    ],
+)
+def test_matching_all_day_in_utc(interface, start, end, found):
+    interface.module.rows = [ALL_DAY]
+    new_york = _timezone(replace(DEFAULT, timezone="America/New_York"))
+    for timezone_ics in (None, new_york):
+        assert _matching(interface, "VEVENT", start, end, timezone_ics) == (["k-single"] if found else [])
+
+
+def test_matching_all_day_stored_by_the_web_front(interface):
+    # The midnights of November 3rd and 4th in Paris, converted to UTC by the web front
+    interface.module.rows = [replace(ALL_DAY, date_start=_at(2, 23), date_end=_at(3, 23))]
+    assert _matching(interface, "VEVENT", _at(2, 23), _at(3)) == ["k-single"]
+    assert _matching(interface, "VEVENT", _at(3, 23), _at(4)) == []
+
+
+def test_instances_all_day_over_the_range_of_a_listing(interface):
+    interface.module.rows = [ALL_DAY]
+    interface.get_event(calendar_name="personal", event_key="k-single")
+    end = _at(1) + timedelta(days=45)
+    assert interface.get_event_instances_ics(calendar_name="personal", event_key="k-single", start=_at(1), end=end)
+
+
+def test_matching_all_day_series_at_the_end_of_the_calendar(interface):
+    december = datetime(9999, 12, 10, tzinfo=_UTC)
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    series = replace(ALL_DAY, date_start=december, date_end=december + timedelta(days=1), recurrence_rule=weekly)
+    interface.module.rows = [series]
+    start, end = datetime(9999, 12, 1, tzinfo=_UTC), datetime(9999, 12, 31, tzinfo=_UTC)
+    assert _matching(interface, "VEVENT", start, end) == ["k-single"]
+
+
+def test_matching_all_day_open_range(interface):
+    interface.module.rows = [ALL_DAY]
+    assert _matching(interface, "VEVENT", _at(3)) == ["k-single"]
+    assert _matching(interface, "VEVENT", None, _at(3)) == []
+
+
+def test_matching_invalid_time_zone(interface, caplog):
+    with caplog.at_level(logging.WARNING), pytest.raises(RequestException) as ex:
+        _matching(interface, timezone_ics="BEGIN:VCALENDAR")
+    assert ex.value.error is err.ERROR_DAV_TIMEZONE_INVALID
+    assert "Time zone of a report refused (S000601): 'BEGIN:VCALENDAR'" in caplog.text
+
+
+def test_instances_of_the_matching_events_only(interface):
+    assert _matching(interface, "VEVENT", _at(1), _at(4)) == ["k-master", "k-single"]
+    interface.module.reads.clear()
+    interface.get_event_instances_ics(calendar_name="personal", event_key="k-single", start=_at(1), end=_at(30))
+    assert interface.module.reads[0][5] == ["single@example.org", "weekly@example.org"]
+
+
+# ========== Tests for get_freebusy_ics ==========
+
+
+def test_get_freebusy_ics(interface):
+    ics = interface.get_freebusy_ics(calendar_name="personal", start=_at(1), end=_at(2), objects=True)
+    assert "FREEBUSY;FBTYPE=BUSY;VALUE=PERIOD:20261101T090000Z/20261101T100000Z" in ics
+    # The busy time of this calendar only, without the working hours
+    assert interface.module.free_busy == [("alice@example.org", _at(1), _at(2), False, "k-default")]
+
+
+def test_get_freebusy_ics_of_the_calendar_alone(interface):
+    ics = interface.get_freebusy_ics(calendar_name="personal", start=_at(1), end=_at(2), objects=False)
+    assert ics.count("BEGIN:VFREEBUSY") == 1
+    assert "FBTYPE" not in ics
+    assert not interface.module.free_busy
+
+
+@pytest.mark.parametrize("start, end", [(_at(1), None), (None, _at(2))])
+def test_get_freebusy_ics_of_an_open_range(interface, start, end):
+    with pytest.raises(RequestException) as ex:
+        interface.get_freebusy_ics(calendar_name="personal", start=start, end=end, objects=True)
+    assert ex.value.error is err.ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE
+    assert not interface.module.free_busy

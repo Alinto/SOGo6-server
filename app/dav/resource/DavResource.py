@@ -3,16 +3,18 @@ from typing import TYPE_CHECKING, final
 
 from abc import ABC, abstractmethod
 
-from app.dav.DavConst import DAV_COLLECTION_METHODS, DAV_OBJECT_METHODS
+from app.dav.DavConst import DAV_COLLECTION_METHODS, DAV_OBJECT_METHODS, DAV_RESOURCE_REPORTS
 from app.dav.DavPath import DavPath
 from app.manager.dav.protocol.DavProtocolConst import (
     DAV_ALLPROP_PROPERTIES,
     DAV_CURRENT_USER_PRINCIPAL,
     DAV_GETCONTENTLENGTH,
     DAV_RESOURCETYPE,
+    DAV_SUPPORTED_REPORT_SET,
 )
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.dav.model.DavContent import DavContent
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
     from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 
 
@@ -100,6 +103,10 @@ class DavResource(ABC):
         with a content, the methods of a collection otherwise."""
         return DAV_OBJECT_METHODS if self.has_content() else DAV_COLLECTION_METHODS
 
+    def reports(self) -> tuple[str, ...]:
+        """Return the reports served on the resource, in Clark notation, listed in its supported-report-set."""
+        return DAV_RESOURCE_REPORTS
+
     def has_content(self) -> bool:
         """Return whether the resource has a content, answered by GET: a collection has none."""
         return False
@@ -112,6 +119,10 @@ class DavResource(ABC):
         """Return, by path, the resources a report names by href among the resource and its members: the resource
         itself when its path is named."""
         return {self.path: self} if self.path in paths else {}
+
+    def resources_matching(self, query: DavQueryRequest) -> list[DavResource]:
+        """Return the resources a query report, as calendar-query, selects among the resource and its members."""
+        return []
 
     def content(self) -> DavContent | None:
         """Return the content of the resource, answered by GET, or None for a collection, which has none."""
@@ -127,6 +138,7 @@ class DavResource(ABC):
         properties: dict[str, DavPropValue] = {
             DAV_RESOURCETYPE: DavResourceType(types=self._resource_types()),
             DAV_CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavPath.principal(self._account),)),
+            DAV_SUPPORTED_REPORT_SET: DavReportSet(reports=self.reports()),
         }
         properties.update(self._own_properties())
         return properties

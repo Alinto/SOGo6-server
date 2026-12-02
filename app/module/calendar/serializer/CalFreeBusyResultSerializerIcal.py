@@ -1,26 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
 
 from icalendar import FreeBusy
 
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
-from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
 from app.module.calendar.serializer.CalFreeBusyResultSerializer import CalFreeBusyResultSerializer
 from app.module.calendar.serializer.EnvelopeIcal import EnvelopeIcal
+from app.module.calendar.serializer.FreeBusyIcal import FreeBusyIcal
 from app.utils.datetime.DateTimeUtils import to_utc
 from app.utils.maths.sogo_hash import generate_uuid
-
-if TYPE_CHECKING:
-    from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
-
-# RFC 5545 §3.2.9 - FBTYPE parameter values
-_FB_TYPE_MAP: dict[FreeBusyType, str] = {
-    FreeBusyType.BUSY: "BUSY",
-    FreeBusyType.TENTATIVE: "BUSY-TENTATIVE",
-    FreeBusyType.UNAVAILABLE: "BUSY-UNAVAILABLE",
-}
 
 
 class CalFreeBusyResultSerializerIcal(CalFreeBusyResultSerializer[str]):
@@ -49,17 +38,7 @@ class CalFreeBusyResultSerializerIcal(CalFreeBusyResultSerializer[str]):
             fb.add("attendee", f"mailto:{uid}")
             if self._organizer_uid:
                 fb.add("organizer", f"mailto:{self._organizer_uid}")
-
-            by_type: dict[FreeBusyType, list[CalFreeBusyPeriod]] = {}
-            for period in periods:
-                by_type.setdefault(period.fb_type, []).append(period)
-
-            for fb_type, type_periods in by_type.items():
-                fb.add(
-                    "freebusy",
-                    [(to_utc(p.date_start), to_utc(p.date_end)) for p in type_periods],
-                    parameters={"FBTYPE": _FB_TYPE_MAP[fb_type]},
-                )
+            FreeBusyIcal.add_periods(fb, periods)
 
             cal.add_component(fb)
 

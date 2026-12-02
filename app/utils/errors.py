@@ -319,6 +319,7 @@ ERROR_DAV_DEPTH_INVALID           = E("S001206", "Depth Header Must Be 0, 1 Or I
 ERROR_DAV_REPORT_NOT_SUPPORTED    = E("S001207", "Report Not Supported", HTTPStatus.FORBIDDEN)
 ERROR_DAV_FILTER_NOT_SUPPORTED    = E("S001208", "Filter Of A Report Not Supported", HTTPStatus.FORBIDDEN)
 ERROR_DAV_FILTER_INVALID          = E("S001209", "Filter Of A Report Invalid", HTTPStatus.FORBIDDEN)
+ERROR_DAV_TIMEZONE_INVALID        = E("S001210", "Time Zone Of A Report Invalid", HTTPStatus.FORBIDDEN)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

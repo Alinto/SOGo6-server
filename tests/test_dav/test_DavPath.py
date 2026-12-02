@@ -14,7 +14,7 @@ CALENDAR = "/dav/alice@example.org/Calendar/personal/"
 
 
 def test_calendar_object_key():
-    path = DavPath.calendar_object(account=ACCOUNT, calendar_name="personal", key="k-1")
+    path = DavPath.calendar_object(account=ACCOUNT, calendar_name="personal", event_key="k-1")
     assert DavPath.calendar_object_key(account=ACCOUNT, calendar_name="personal", path=path) == "k-1"
 
 

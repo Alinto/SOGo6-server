@@ -69,8 +69,8 @@ def test_options_answered_by_dav_handler():
     ):
         response = client.open("/dav/", method="OPTIONS")
     assert response.status_code == HTTPStatus.OK
-    assert response.headers["DAV"] == "1"
-    assert response.headers["Allow"] == "OPTIONS, PROPFIND"
+    assert response.headers["DAV"] == "1, calendar-access"
+    assert response.headers["Allow"] == "ACL, OPTIONS, PROPFIND, REPORT"
 
 
 def test_propfind_answered_with_multistatus():

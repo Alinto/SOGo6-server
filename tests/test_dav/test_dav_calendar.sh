@@ -45,7 +45,7 @@ TEST COVERAGE:
    3  Methods of each resource (OPTIONS, refused and unknown methods)
    4  PROPFIND (Depth, properties found and missing, refused bodies)
    5  Calendar home and properties of a calendar
-   6  Reports (announced by each resource, calendar-multiget, refused reports and ranges)
+   6  Reports (announced by each resource, calendar-multiget, calendar-query, refused reports and ranges)
    7  Simple events: timed, in other time zones, all-day, one occurrence of everything REST accepts
    8  Content of a calendar object: properties, escaping, folding, reminders, tags, GET and HEAD
    9  Tasks
@@ -187,6 +187,18 @@ multiget() {
     for href in "$@"; do hrefs="$hrefs<D:href>$href</D:href>"; done
     dav REPORT "$path" -H "Depth: 1" -H "Content-Type: application/xml" \
         -d "<C:calendar-multiget $XMLNS><D:prop><D:getetag/><C:calendar-data>$expand</C:calendar-data></D:prop>$hrefs</C:calendar-multiget>"
+}
+
+# Same as dav, with a calendar-query of the entity tags. Arguments: path, elements of the filter on VCALENDAR, other
+# elements of the report.
+query() {
+    dav REPORT "$1" -H "Depth: 1" -H "Content-Type: application/xml" \
+        -d "<C:calendar-query $XMLNS><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\">$2</C:comp-filter></C:filter>${3:-}</C:calendar-query>"
+}
+# Same as dav, with a free-busy-query. Arguments: path, start and end of the range, Depth (1 when omitted).
+free_busy() {
+    dav REPORT "$1" -H "Depth: ${4:-1}" -H "Content-Type: application/xml" \
+        -d "<C:free-busy-query $XMLNS><C:time-range start=\"$2\" end=\"$3\"/></C:free-busy-query>"
 }
 XMLNS='xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CS="http://calendarserver.org/ns/" xmlns:IC="http://apple.com/ns/ical/"'
 
@@ -500,20 +512,20 @@ check_equal "paths of another root" "$(hrefs | grep -vc '^/SOGo/dav/' || true)" 
 # -- 3. METHODS ----------------------------------------------------------------
 
 step "6. Methods - OPTIONS"
-info "Allow lists the methods of the resource. calendar-access is not announced yet."
+info "Allow lists the methods of the resource. The Apple clients need calendar-access to add an account."
 
 for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
     CODE=$(dav OPTIONS "$path")
     check_code "OPTIONS $path" "$CODE" "200"
-    check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "OPTIONS PROPFIND "
+    check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND REPORT "
 done
 CODE=$(dav OPTIONS "$CAL_PATH")
 check_code "OPTIONS of a calendar" "$CODE" "200"
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "OPTIONS PROPFIND REPORT "
-check_not_contains "DAV" "$(header DAV)" "calendar-access"
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND REPORT "
+check_equal "DAV" "$(header DAV)" "1, calendar-access"
 
 step "7. Methods - refused and unknown"
-info "The calendars are read only: the writing methods are answered 405 with Allow, an unknown one 501."
+info "The calendars are read only: the writing methods are answered 405 with Allow, ACL 403, an unknown one 501."
 
 for method in PUT DELETE MKCALENDAR PROPPATCH MOVE COPY POST; do
     CODE=$(dav "$method" "${CAL_PATH}new.ics" -d "")
@@ -524,10 +536,14 @@ for method in PUT DELETE MKCALENDAR PROPPATCH MOVE COPY POST; do
 done
 CODE=$(dav GET "$CAL_PATH")
 check_code "GET of a calendar" "$CODE" "405"
+CODE=$(dav ACL "$CAL_PATH" -d '<D:acl xmlns:D="DAV:"/>')
+check_code "ACL of a calendar, rights never written over DAV" "$CODE" "403"
+check_contains "privilege lacking" "$(body)" "<D:privilege><D:write-acl /></D:privilege>"
 CODE=$(dav BREW "$CAL_PATH")
 check_code "BREW of a calendar" "$CODE" "501"
-CODE=$(dav REPORT "$HOME_PATH" -d "<C:calendar-multiget $XMLNS><D:prop/></C:calendar-multiget>")
-check_code "REPORT of the home" "$CODE" "405"
+CODE=$(dav REPORT "$HOME_PATH" -d "<C:calendar-multiget $XMLNS><D:prop/><D:href>${CAL_PATH}x.ics</D:href></C:calendar-multiget>")
+check_code "REPORT calendar-multiget of the home" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-report"
 
 # -- 4. PROPFIND ---------------------------------------------------------------
 
@@ -616,20 +632,43 @@ tb_check "Thunderbird - empty calendar" "" events "$DAV$CAL_PATH" "$FROM" "$TO"
 # -- 6. REPORTS ----------------------------------------------------------------
 
 step "14. Reports - announced and refused"
-info "Only calendar-multiget is served. An href that names no object of the calendar gets its own 404."
+info "calendar-multiget, calendar-query and free-busy-query are served on a calendar, expand-property on every resource. An href that names no object of the calendar gets its own 404."
 
 CODE=$(propfind "$CAL_PATH" 0 D:supported-report-set)
 check_code "PROPFIND of the reports of the calendar" "$CODE" "207"
-check_equal "supported-report-set" "$(prop_names "$CAL_PATH" supported-report-set)" "D:supported-report D:report C:calendar-multiget"
+check_equal "supported-report-set" "$(prop_names "$CAL_PATH" supported-report-set)" "D:supported-report D:report C:free-busy-query D:supported-report D:report C:calendar-multiget D:supported-report D:report C:calendar-query D:supported-report D:report D:expand-property"
 CODE=$(propfind "$HOME_PATH" 0 D:supported-report-set)
-check_contains "status of supported-report-set on the home" "$(prop_status "$HOME_PATH" supported-report-set)" " 404 "
-for report in calendar-query free-busy-query; do
-    CODE=$(dav REPORT "$CAL_PATH" -H "Depth: 1" -d "<C:$report $XMLNS/>")
-    check_code "REPORT $report" "$CODE" "403"
-    check_contains "condition" "$(body)" "supported-report"
-done
+check_equal "supported-report-set of the home" "$(prop_names "$HOME_PATH" supported-report-set)" "D:supported-report D:report D:expand-property"
+CODE=$(dav REPORT "$PRINCIPAL" -H "Content-Type: application/xml" \
+    -d "<D:expand-property $XMLNS><D:property name=\"calendar-home-set\" namespace=\"urn:ietf:params:xml:ns:caldav\"><D:property name=\"displayname\"/></D:property></D:expand-property>")
+check_code "REPORT expand-property of the principal" "$CODE" "207"
+check_equal "home expanded" "$(xpath "string(//*[local-name()='calendar-home-set']/*[local-name()='response']/*[local-name()='href'])")" "$HOME_PATH"
+check_equal "its name" "$(xpath "string(//*[local-name()='calendar-home-set']//*[local-name()='displayname'])")" "Calendar"
+CODE=$(dav REPORT "$PRINCIPAL" -H "Depth: 1" -d "<D:expand-property $XMLNS/>")
+check_code "REPORT expand-property with Depth 1" "$CODE" "400"
 CODE=$(dav REPORT "$CAL_PATH" -H "Depth: 1" -d "<D:sync-collection $XMLNS/>")
-check_code "REPORT sync-collection" "$CODE" "403"
+check_code "REPORT D:sync-collection" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-report"
+CODE=$(free_busy "$CAL_PATH" 20370601T000000Z 20370602T000000Z)
+check_code "REPORT free-busy-query of an empty calendar" "$CODE" "200"
+check_equal "Content-Type" "$(header Content-Type)" "text/calendar; charset=utf-8"
+check_equal "busy time" "$(grep -c '^FREEBUSY' "$TMPFILE" || true)" "0"
+CODE=$(dav REPORT "$CAL_PATH" -H "Depth: 1" -d "<C:free-busy-query $XMLNS/>")
+check_code "REPORT free-busy-query without time range" "$CODE" "400"
+CODE=$(free_busy "$CAL_PATH" 20370601T000000Z 20370715T000000Z)
+check_code "REPORT free-busy-query longer than the free busy time of the REST API" "$CODE" "400"
+CODE=$(query "$CAL_PATH" "")
+check_code "REPORT calendar-query of an empty calendar" "$CODE" "207"
+check_equal "answers" "$(hrefs | grep -c . || true)" "0"
+CODE=$(query "$CAL_PATH" '<C:comp-filter name="VEVENT"><C:prop-filter name="SUMMARY"/></C:comp-filter>')
+check_code "REPORT calendar-query on a property" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-filter"
+CODE=$(query "$CAL_PATH" '<C:time-range start="20370601T000000Z"/>')
+check_code "REPORT calendar-query with a time range misplaced" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-filter"
+CODE=$(query "$CAL_PATH" "" "<C:timezone>not a calendar</C:timezone>")
+check_code "REPORT calendar-query with an invalid time zone" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-calendar-data"
 CODE=$(multiget "$CAL_PATH" "" "${CAL_PATH}unknown.ics" "/dav/nobody@example.org/Calendar/personal/x.ics" "$CAL_PATH")
 check_code "REPORT of unknown objects" "$CODE" "207"
 check_equal "answers" "$(hrefs | grep -c .)" "3"
@@ -687,7 +726,48 @@ R${E_ACUTE}union d'${E_ACUTE}t${E_ACUTE} "$'\xe2\x98\x95 \xe6\x97\xa5\xe6\x9c\xa
 $LONG_TITLE$(printf "$E_ACUTE%.0s" 1 2 3 4 5 6 7 8 9 10)|20370708T090000Z|20370708T100000Z"
 check_events "simple events" <<< "$SIMPLE_EVENTS"
 
-step "17. Simple events - refused"
+step "17. Simple events - calendar-query"
+info "The server selects the objects by type and by time range, in UTC as stored, whatever the time zone of the report. The end of the range is excluded. free-busy-query answers the busy time."
+
+CODE=$(query "$CAL_PATH" '<C:comp-filter name="VEVENT"/>')
+check_code "REPORT calendar-query of the events" "$CODE" "207"
+check_equal "events" "$(hrefs | sort | tr '\n' ' ')" "$(propfind "$CAL_PATH" 1 D:getetag > /dev/null; hrefs | grep '\.ics$' | sort | tr '\n' ' ')"
+CODE=$(query "$CAL_PATH" '<C:comp-filter name="VTODO"/>')
+check_code "REPORT calendar-query of the tasks" "$CODE" "207"
+check_equal "tasks" "$(hrefs | grep -c . || true)" "0"
+CODE=$(dav REPORT "$CAL_PATH" -H "Content-Type: application/xml" \
+    -d "<C:calendar-query $XMLNS><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"/></C:filter></C:calendar-query>")
+check_code "REPORT calendar-query without Depth" "$CODE" "207"
+check_equal "answers of the calendar alone" "$(hrefs | grep -c . || true)" "0"
+CODE=$(free_busy "$CAL_PATH" 20370610T000000Z 20370611T000000Z)
+check_code "REPORT free-busy-query of the day of the timed event" "$CODE" "200"
+check_equal "busy time" "$(grep '^FREEBUSY' "$TMPFILE" | tr -d '\r')" "FREEBUSY;FBTYPE=BUSY;VALUE=PERIOD:20370610T090000Z/20370610T100000Z"
+CODE=$(free_busy "$CAL_PATH" 20370610T000000Z 20370611T000000Z 0)
+check_code "REPORT free-busy-query with Depth 0" "$CODE" "200"
+check_equal "busy time of the calendar alone" "$(grep -c '^FREEBUSY' "$TMPFILE" || true)" "0"
+CODE=$(free_busy "$CAL_PATH$TIMED_KEY.ics" 20370610T000000Z 20370611T000000Z)
+check_code "REPORT free-busy-query of an object" "$CODE" "403"
+
+# Arguments: label, start and end of the range or empty, key of the event, expected number of answers for it, and
+# optionally the timezone element of the report.
+in_range() {
+    local bounds=""
+    [ -n "$2" ] && bounds="start=\"$2\""
+    [ -n "$3" ] && bounds="$bounds end=\"$3\""
+    CODE=$(query "$CAL_PATH" "<C:comp-filter name=\"VEVENT\"><C:time-range $bounds/></C:comp-filter>" "${6:-}")
+    check_code "REPORT calendar-query $1" "$CODE" "207"
+    check_equal "answers of the event" "$(hrefs | grep -c "/$4.ics" || true)" "$5"
+}
+in_range "over the event"            20370610T093000Z 20370610T094500Z "$TIMED_KEY" 1
+in_range "ending when it starts"     20370610T080000Z 20370610T090000Z "$TIMED_KEY" 0
+in_range "starting when it ends"     20370610T100000Z 20370610T110000Z "$TIMED_KEY" 0
+in_range "without end"               20370610T093000Z ""               "$TIMED_KEY" 1
+in_range "without start"             ""               20370610T093000Z "$TIMED_KEY" 1
+in_range "over the all-day event"    20370620T100000Z 20370620T110000Z "$DAY_KEY"   1
+in_range "before it in UTC, in Paris" 20370619T230000Z 20370619T233000Z "$DAY_KEY"   0 \
+    "<C:timezone>$(printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Paris\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n')</C:timezone>"
+
+step "18. Simple events - refused"
 info "The ranges the DAV server refuses, and what the REST API refuses, which never reaches the clients."
 
 CODE=$(multiget "$CAL_PATH" '<C:expand start="20370601T000000Z" end="20381231T000000Z"/>' "$CAL_PATH$TIMED_KEY.ics")
@@ -705,7 +785,7 @@ check_lines "refused events - DAV" "$(dav_events | grep '^Too long' || true)" ""
 
 # -- 8. CALENDAR OBJECTS -------------------------------------------------------
 
-step "18. Calendar object - every property"
+step "19. Calendar object - every property"
 info "The properties of an event, as iCalendar writes them and as Thunderbird reads them."
 
 create "full" '{
@@ -741,7 +821,7 @@ done
 check_equal "components" "$(printf '%s\n' "$FULL" | grep -c '^BEGIN:VEVENT')" "1"
 check_not_contains "object" "$FULL" "METHOD:"
 
-step "19. Calendar object - format"
+step "20. Calendar object - format"
 info "Lines of 75 bytes at most, ended by CRLF (RFC 5545 section 3.1)."
 
 CODE=$(dav GET "$CAL_PATH$LONG_KEY.ics")
@@ -749,12 +829,12 @@ check_code "GET of the object with a long title" "$CODE" "200"
 check_equal "lines of more than 75 bytes" "$(LC_ALL=C grep -cE $'^[^\r]{76}' "$TMPFILE" || true)" "0"
 check_equal "lines without CRLF" "$(LC_ALL=C grep -vc $'\r$' "$TMPFILE" || true)" "0"
 
-step "20. Calendar object - tags"
+step "21. Calendar object - tags"
 info "The entity tag is the same everywhere, and the content does not change between two readings."
 
 CODE=$(propfind "$FULL_PATH" 0 D:getetag D:getcontenttype D:getcontentlength D:supported-report-set)
 check_code "PROPFIND of the object" "$CODE" "207"
-check_equal "supported-report-set" "$(prop_names "$FULL_PATH" supported-report-set)" "D:supported-report D:report C:calendar-multiget"
+check_equal "supported-report-set" "$(prop_names "$FULL_PATH" supported-report-set)" "D:supported-report D:report C:calendar-multiget D:supported-report D:report C:calendar-query D:supported-report D:report D:expand-property"
 check_equal "getetag" "$(prop "$FULL_PATH" getetag)" "$FULL_ETAG"
 check_equal "getcontentlength" "$(prop "$FULL_PATH" getcontentlength)" "$(wc -c < "$WORKDIR/object" | tr -d ' ')"
 check_equal "getcontenttype" "$(prop "$FULL_PATH" getcontenttype)" "text/calendar; charset=utf-8"
@@ -770,9 +850,9 @@ CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I -u "$USER:$PASS" 
 check_code "HEAD of the object" "$CODE" "200"
 check_equal "ETag" "$(header ETag)" "$FULL_ETAG"
 CODE=$(dav OPTIONS "$FULL_PATH")
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "GET HEAD OPTIONS PROPFIND REPORT "
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL GET HEAD OPTIONS PROPFIND REPORT "
 
-step "21. Calendar object - Thunderbird"
+step "22. Calendar object - Thunderbird"
 info "What a user sees in the event."
 
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
@@ -788,7 +868,7 @@ alarms=DISPLAY -PT15M" details "$DAV$CAL_PATH" "Full, with everything"
 
 # -- 9. TASKS ------------------------------------------------------------------
 
-step "22. Tasks"
+step "23. Tasks"
 info "The tasks of the calendar, as VTODO in the objects and as Thunderbird lists them."
 
 create "with a due date" '{"title": "Due", "date_start": "2037-06-10T08:00:00Z", "date_due": "2037-06-12T16:00:00Z", "status": "in_process", "percent_complete": 40}' tasks
@@ -817,7 +897,7 @@ check_events "events next to the tasks" <<< "$SIMPLE_EVENTS"
 
 # -- 10. CHANGES ---------------------------------------------------------------
 
-step "23. Changes - nothing changed"
+step "24. Changes - nothing changed"
 info "A sync without change only reads the change tag of the calendar."
 
 CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
@@ -830,7 +910,7 @@ if $USE_THUNDERBIRD; then tb requests || true; fi
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
 tb_check "requests of the sync - Thunderbird" "PROPFIND 207" requests
 
-step "24. Changes - an event moved, another deleted, a third one created"
+step "25. Changes - an event moved, another deleted, a third one created"
 info "The change tag changes, and only the entity tag of the object changed does."
 
 CODE=$(req -X PATCH "$BASE/events/$TIMED_KEY" -H "$H_JSON" -H "$H_AUTH" \
@@ -856,7 +936,7 @@ Late|20370619T090000Z|20370619T100000Z"
 
 # -- END -----------------------------------------------------------------------
 
-step "25. Delete - test calendar"
+step "26. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

@@ -352,12 +352,14 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error deleting event %s", event_key)
             raise RequestException(error=err.ERROR_UNKOWN) from exc
 
-    def _sanitize_listing(self, calendar_user: CalendarUser, items: list[CalEvent], key: str | None) -> list[CalEvent]:
-        """Resolve the user's calendars, or the one of the key, and delegate per-calendar ACL masking to the engine."""
+    def _sanitize_listing(
+        self, calendar_user: CalendarUser, items: list[CalEvent], calendar_key: str | None
+    ) -> list[CalEvent]:
+        """Resolve the user's calendars, or the one of calendar_key, and delegate the ACL masking to the engine."""
         if not items:
             return items
-        if key is not None:
-            listed: CalendarSource | None = self._sources.get_by_key(calendar_user.owner.uid, key)
+        if calendar_key is not None:
+            listed: CalendarSource | None = self._sources.get_by_key(calendar_user.owner.uid, calendar_key)
             sources: list[CalendarSource] = [listed] if listed is not None else []
         else:
             sources = self._sources.get_all(calendar_user.owner.uid)
@@ -372,7 +374,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         start: datetime | None,
         end: datetime | None,
         search: str | None,
-        key: str | None = None,
+        calendar_key: str | None = None,
         subscribed_keys: set[str] | None = None,
         expand: bool = True,
         event_keys: list[str] | None = None,
@@ -380,25 +382,33 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     ) -> list[CalEvent]:
         """Return events within [start, end], optionally restricted to a single calendar.
 
-        When key is None, events from all user calendars are merged.
-        The date-range limit is bypassed when a search query is present.
+        When calendar_key is None, events from all user calendars are merged.
+        The date-range limit is bypassed when a search query is present, or uids given: they bound what is read.
         When subscribed_keys is not None, only events whose calendar is in that set are returned.
         expand, event_keys and uids are given to the sources (see CalendarSource.get_all_events).
         """
-        if search is None and start is not None and end is not None:
+        if search is None and uids is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_EVENT_FETCH_DAYS):
                 raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         try:
             owner_uid: str = calendar_user.owner.uid
             events: list[CalEvent] = self._sources.get_all_events(
-                owner_uid, start, end, search, key, subscribed_keys, expand=expand, event_keys=event_keys, uids=uids
+                owner_uid,
+                start,
+                end,
+                search,
+                calendar_key,
+                subscribed_keys,
+                expand=expand,
+                event_keys=event_keys,
+                uids=uids,
             )
-            logger_calendar.debug("returned %d events (calendar=%s)", len(events), key or "all")
-            return self._sanitize_listing(calendar_user, events, key)
+            logger_calendar.debug("returned %d events (calendar=%s)", len(events), calendar_key or "all")
+            return self._sanitize_listing(calendar_user, events, calendar_key)
         except RequestException:
             raise
         except Exception as exc:
-            logger_calendar.exception("Unexpected error fetching events (calendar=%s)", key)
+            logger_calendar.exception("Unexpected error fetching events (calendar=%s)", calendar_key)
             raise RequestException(error=err.ERROR_UNKOWN) from exc
 
     #
@@ -558,30 +568,37 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         start: datetime | None,
         end: datetime | None,
         search: str | None,
-        key: str | None = None,
+        calendar_key: str | None = None,
         expand: bool = True,
         event_keys: list[str] | None = None,
         uids: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return VTODO tasks within [start, end], optionally restricted to a single calendar.
 
-        When key is None, tasks from all user calendars are merged.
-        The date-range limit is bypassed when a search query is present.
+        When calendar_key is None, tasks from all user calendars are merged.
+        The date-range limit is bypassed when a search query is present, or uids given: they bound what is read.
         expand, event_keys and uids are given to the sources (see CalendarSource.get_all_events).
         """
-        if search is None and start is not None and end is not None:
+        if search is None and uids is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_TASK_FETCH_DAYS):
                 raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         try:
             tasks: list[CalEvent] = self._sources.get_all_tasks(
-                calendar_user.owner.uid, start, end, search, key, expand=expand, event_keys=event_keys, uids=uids
+                calendar_user.owner.uid,
+                start,
+                end,
+                search,
+                calendar_key,
+                expand=expand,
+                event_keys=event_keys,
+                uids=uids,
             )
-            logger_calendar.debug("returned %d tasks (calendar=%s)", len(tasks), key or "all")
-            return self._sanitize_listing(calendar_user, tasks, key)
+            logger_calendar.debug("returned %d tasks (calendar=%s)", len(tasks), calendar_key or "all")
+            return self._sanitize_listing(calendar_user, tasks, calendar_key)
         except RequestException:
             raise
         except Exception as exc:
-            logger_calendar.exception("Unexpected error fetching tasks (calendar=%s)", key)
+            logger_calendar.exception("Unexpected error fetching tasks (calendar=%s)", calendar_key)
             raise RequestException(error=err.ERROR_UNKOWN) from exc
 
     #
@@ -972,8 +989,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         start: datetime,
         end: datetime,
         prefs: FreeBusyPrefs,
+        calendar_key: str | None = None,
     ) -> list[CalFreeBusyPeriod]:
-        """Return merged free/busy periods for target_uid in [start, end].
+        """Return merged free/busy periods for target_uid in [start, end], of the calendar_key calendar only if given.
 
         prefs must be provided by the caller (loaded from user settings).
 
@@ -986,7 +1004,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         if (end - start) > timedelta(days=MAX_FREEBUSY_DAYS):
             raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE)
         try:
-            events: list[CalEvent] = self._sources.get_freebusy_events(target_uid, start, end)
+            events: list[CalEvent] = self._sources.get_freebusy_events(target_uid, start, end, calendar_key)
             return FreeBusyEngine().compute(events, start, end, prefs)
         except RequestException:
             raise

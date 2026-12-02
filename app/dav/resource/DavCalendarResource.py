@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_CALENDAR_METHODS, DAV_CALENDAR_REPORTS
+from app.dav.DavConst import DAV_CALENDAR_REPORTS
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavResource import DavResource
@@ -12,17 +12,21 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_CURRENT_USER_PRIVILEGE_SET,
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
-    DAV_SUPPORTED_REPORT_SET,
 )
+from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
-from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
 
 
 class DavCalendarResource(DavResource):
@@ -64,43 +68,66 @@ class DavCalendarResource(DavResource):
     def children(self) -> list[DavResource]:
         """Return the objects of the calendar, each one under its key."""
         return [
-            self._calendar_object(key=key, properties=properties)
+            self._calendar_object(event_key=key, properties=properties)
             for key, properties in self._calendar_interface.get_all_events(self._name).items()
         ]
 
     def resources_named(self, paths: tuple[str, ...]) -> dict[str, DavResource]:
         """Return, by path, the objects of the calendar named by the paths, read for their keys only."""
-        keys: list[str] = []
+        event_keys: list[str] = []
         for path in paths:
             key: str | None = DavPath.calendar_object_key(account=self._account, calendar_name=self._name, path=path)
             if key is not None:
-                keys.append(key)
+                event_keys.append(key)
         objects: list[DavCalendarObjectResource] = [
-            self._calendar_object(key=key, properties=properties)
-            for key, properties in self._calendar_interface.get_all_events(calendar_name=self._name, keys=keys).items()
+            self._calendar_object(event_key=key, properties=properties)
+            for key, properties in self._calendar_interface.get_all_events(
+                calendar_name=self._name, event_keys=event_keys
+            ).items()
         ]
         return {calendar_object.path: calendar_object for calendar_object in objects}
 
-    def _calendar_object(self, key: str, properties: dict[str, DavPropValue]) -> DavCalendarObjectResource:
+    def resources_matching(self, query: DavQueryRequest) -> list[DavResource]:
+        """Return the objects of the calendar the query selects.
+
+        :raises RequestException: ERROR_DAV_REPORT_NOT_SUPPORTED for a query other than calendar-query, refused before
+            by reports()
+        """
+        if not isinstance(query, CalendarQueryRequest):
+            raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)
+        return [
+            self._calendar_object(event_key=key, properties=properties)
+            for key, properties in self._calendar_interface.get_all_events_matching(
+                calendar_name=self._name, calendar_filter=query.calendar_filter, timezone_ics=query.timezone
+            ).items()
+        ]
+
+    def free_busy_ics(self, start: datetime | None, end: datetime | None, objects: bool) -> str:
+        """Return the VCALENDAR of the busy time of the calendar over a time range, a bound None being open, without
+        busy time when its objects are not asked (Depth 0)."""
+        return self._calendar_interface.get_freebusy_ics(
+            calendar_name=self._name, start=start, end=end, objects=objects
+        )
+
+    def _calendar_object(self, event_key: str, properties: dict[str, DavPropValue]) -> DavCalendarObjectResource:
         """Return an object of the calendar, from its key and its properties."""
         return DavCalendarObjectResource(
             account=self._account,
             calendar_name=self._name,
-            key=key,
+            event_key=event_key,
             properties=properties,
             calendar_interface=self._calendar_interface,
         )
 
-    def methods(self) -> frozenset[str]:
-        return DAV_CALENDAR_METHODS
+    def reports(self) -> tuple[str, ...]:
+        return DAV_CALENDAR_REPORTS
 
     def _own_properties(self) -> dict[str, DavPropValue]:
         """Return the properties of the calendar, then the privileges, reading only so that clients show the calendar
-        read only, and the reports."""
+        read only."""
         properties: dict[str, DavPropValue] = dict(self._properties)
         properties[DAV_SUPPORTED_PRIVILEGE_SET] = DavCalendarResource._SUPPORTED_PRIVILEGES
         properties[DAV_CURRENT_USER_PRIVILEGE_SET] = DavCalendarResource._USER_PRIVILEGES
-        properties[DAV_SUPPORTED_REPORT_SET] = DavReportSet(reports=DAV_CALENDAR_REPORTS)
         return properties
 
     def _resource_types(self) -> tuple[str, ...]:

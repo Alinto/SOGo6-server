@@ -88,16 +88,16 @@ class DavResourceResolver:
                     account=account, name=segments[0], properties=properties, calendar_interface=calendar_interface
                 )
         elif len(segments) == 2:
-            key: str | None = DavPath.calendar_object_key(account=account, calendar_name=segments[0], path=path)
-            if key is not None:
+            event_key: str | None = DavPath.calendar_object_key(account=account, calendar_name=segments[0], path=path)
+            if event_key is not None:
                 object_properties: dict[str, DavPropValue] | None = calendar_interface.get_event(
-                    calendar_name=segments[0], key=key
+                    calendar_name=segments[0], event_key=event_key
                 )
                 if object_properties is not None:
                     return DavCalendarObjectResource(
                         account=account,
                         calendar_name=segments[0],
-                        key=key,
+                        event_key=event_key,
                         properties=object_properties,
                         calendar_interface=calendar_interface,
                     )

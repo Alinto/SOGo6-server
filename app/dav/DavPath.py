@@ -82,7 +82,7 @@ class DavPath:
         return name.removesuffix(DAV_CALENDAR_OBJECT_EXTENSION) or None
 
     @staticmethod
-    def calendar_object(account: DavAccount, calendar_name: str, key: str) -> str:
+    def calendar_object(account: DavAccount, calendar_name: str, event_key: str) -> str:
         """Return the path of an object of a calendar of an account, from the name of the calendar in the path and the
         key of the object."""
-        return f"{DavPath.calendar(account=account, name=calendar_name)}{key}{DAV_CALENDAR_OBJECT_EXTENSION}"
+        return f"{DavPath.calendar(account=account, name=calendar_name)}{event_key}{DAV_CALENDAR_OBJECT_EXTENSION}"

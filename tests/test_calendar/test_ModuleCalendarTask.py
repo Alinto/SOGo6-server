@@ -342,6 +342,15 @@ def test_get_tasks_date_range_too_large_raises():
     assert exc_info.value.error == err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE
 
 
+def test_get_tasks_uids_bypass_date_range_limit():
+    source = _make_source("cal-key")
+    module = _build_module({"cal-key": source})
+    start = datetime(2026, 1, 1, tzinfo=_UTC)
+    end = datetime(2028, 1, 1, tzinfo=_UTC)
+    assert (end - start).days > MAX_TASK_FETCH_DAYS
+    assert module.get_all_tasks(_fake_user(), start, end, None, "cal-key", uids=["e@example.com"]) is not None
+
+
 def test_get_tasks_search_bypasses_date_range_limit():
     source = _make_source("cal-key")
     module = _build_module({"cal-key": source})

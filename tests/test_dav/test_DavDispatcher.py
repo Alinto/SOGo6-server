@@ -94,6 +94,12 @@ def test_filter_invalid_named_in_body():
     assert b"<C:valid-filter />" in response.body
 
 
+def test_timezone_invalid_named_in_body():
+    response = _dispatch(FakePropfindHandler(error=err.ERROR_DAV_TIMEZONE_INVALID), DavRequest("PROPFIND", ""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert b"<C:valid-calendar-data />" in response.body
+
+
 def test_filter_not_supported_named_in_body():
     refused = DavRefusedFilter(element="{urn:ietf:params:xml:ns:caldav}prop-filter", name="UID")
     response = _dispatch(FakePropfindHandler(exception=DavFilterException(refused)), DavRequest("PROPFIND", ""))

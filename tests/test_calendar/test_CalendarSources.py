@@ -240,3 +240,25 @@ def test_get_freebusy_events_merges_and_sorts_participating_calendars():
     events = sources.get_freebusy_events("u")
 
     assert [e.uid for e in events] == ["e8", "e14"]
+
+
+def test_get_freebusy_events_of_one_calendar():
+    sources = _build_sources()
+    src = MagicMock(calendar=_cal(include_in_freebusy=False))
+    src.get_all_events.return_value = [_event(9)]
+    sources.get_by_key = MagicMock(return_value=src)
+
+    events = sources.get_freebusy_events("u", calendar_key="cal-k")
+
+    assert [e.uid for e in events] == ["e9"]
+    sources.get_by_key.assert_called_once_with("u", "cal-k")
+
+
+def test_get_freebusy_events_of_an_unknown_calendar():
+    sources = _build_sources()
+    sources.get_by_key = MagicMock(return_value=None)
+
+    with pytest.raises(RequestException) as ex:
+        sources.get_freebusy_events("u", calendar_key="cal-k")
+
+    assert ex.value.error is err.ERROR_CALENDAR_NOT_FOUND

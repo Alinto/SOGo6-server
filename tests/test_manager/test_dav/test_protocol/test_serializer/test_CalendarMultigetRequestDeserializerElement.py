@@ -1,6 +1,7 @@
-"""Unit tests for CalendarMultigetRequestDeserializerXml."""
+"""Unit tests for CalendarMultigetRequestDeserializerElement."""
 
 from datetime import datetime, timezone
+from xml.etree.ElementTree import fromstring
 
 import pytest
 
@@ -8,8 +9,8 @@ from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMulti
 from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
-from app.manager.dav.protocol.serializer.CalendarMultigetRequestDeserializerXml import (
-    CalendarMultigetRequestDeserializerXml,
+from app.manager.dav.protocol.serializer.CalendarMultigetRequestDeserializerElement import (
+    CalendarMultigetRequestDeserializerElement,
 )
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -18,7 +19,7 @@ CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 
 
 def _deserialize(body):
-    return CalendarMultigetRequestDeserializerXml().deserialize(body)
+    return CalendarMultigetRequestDeserializerElement().deserialize(fromstring(body))
 
 
 # ========== Tests for deserialize ==========
@@ -53,20 +54,10 @@ def test_propname():
     assert _deserialize(body).propfind == PropfindRequest(kind=PropfindKind.PROPNAME)
 
 
-def test_other_report_not_supported():
-    body = b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/></D:sync-collection>'
-    with pytest.raises(RequestException) as ex:
-        _deserialize(body)
-    assert ex.value.error is err.ERROR_DAV_REPORT_NOT_SUPPORTED
-
-
 @pytest.mark.parametrize(
     "body",
     [
-        b"",
-        b"<not xml",
         b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop/></C:calendar-multiget>',
-        b'<!DOCTYPE x [<!ENTITY a "a">]><C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav"/>',
         b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:href>http://[x/</D:href>'
         b"</C:calendar-multiget>",
     ],

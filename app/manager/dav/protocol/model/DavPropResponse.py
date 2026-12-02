@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
+from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
@@ -12,7 +13,14 @@ from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupported
 
 # Value of a property: the text of a text property, or a value written as child elements
 DavPropValue = (
-    str | DavHrefs | DavResourceType | DavComponentSet | DavPrivilegeSet | DavSupportedPrivilegeSet | DavReportSet
+    str
+    | DavHrefs
+    | DavExpandedHrefs
+    | DavResourceType
+    | DavComponentSet
+    | DavPrivilegeSet
+    | DavSupportedPrivilegeSet
+    | DavReportSet
 )
 
 

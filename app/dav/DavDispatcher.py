@@ -9,6 +9,7 @@ from app.dav.model.DavResponse import DavResponse
 from app.manager.dav.protocol.DavFilterException import DavFilterException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_SUPPORTED_FILTER,
+    CALDAV_VALID_CALENDAR_DATA,
     CALDAV_VALID_FILTER,
     DAV_PROPFIND_FINITE_DEPTH,
     DAV_SUPPORTED_REPORT,
@@ -43,6 +44,7 @@ class DavDispatcher:
         err.ERROR_DAV_REPORT_NOT_SUPPORTED: DAV_SUPPORTED_REPORT,
         err.ERROR_DAV_FILTER_NOT_SUPPORTED: CALDAV_SUPPORTED_FILTER,
         err.ERROR_DAV_FILTER_INVALID: CALDAV_VALID_FILTER,
+        err.ERROR_DAV_TIMEZONE_INVALID: CALDAV_VALID_CALENDAR_DATA,
     }
 
     def __init__(self, handlers: list[DavHandler], not_allowed_handler: DavHandler, sogo_state: int) -> None:

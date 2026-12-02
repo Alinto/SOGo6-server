@@ -3,9 +3,9 @@ from typing import TYPE_CHECKING
 
 import re
 from http import HTTPStatus
-from urllib.parse import quote
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+from app.manager.dav.protocol.DavHref import DavHref
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_COMP,
     DAV_ABSTRACT,
@@ -24,6 +24,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     XML_LANG,
 )
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
+from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
@@ -48,14 +49,15 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
         """Write the multistatus in UTF-8, with its XML declaration."""
         multistatus: Element = Element(DAV_MULTISTATUS)
         for response in data.responses:
-            DavMultistatusSerializerXml._append_response(multistatus=multistatus, response=response)
+            DavMultistatusSerializerXml._append_response(parent=multistatus, response=response)
         return tostring(multistatus, encoding="utf-8", xml_declaration=True)
 
     @staticmethod
-    def _append_response(multistatus: Element, response: DavPropResponse) -> None:
-        """Append the response of one resource, with a propstat per status, or its own status."""
-        node: Element = SubElement(multistatus, DAV_RESPONSE)
-        SubElement(node, DAV_HREF).text = DavMultistatusSerializerXml._encode_href(response.href)
+    def _append_response(parent: Element, response: DavPropResponse) -> None:
+        """Append the response of one resource, with a propstat per status, or its own status: to the multistatus,
+        or to a property whose hrefs an expand-property report expands."""
+        node: Element = SubElement(parent, DAV_RESPONSE)
+        SubElement(node, DAV_HREF).text = DavHref.encode(response.href)
         if response.status is not None:
             SubElement(node, DAV_STATUS).text = DavMultistatusSerializerXml._status_line(response.status)
             return
@@ -71,12 +73,15 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
             DavMultistatusSerializerXml._append_propstat(node=node, props=missing, status=HTTPStatus.NOT_FOUND)
 
     @staticmethod
-    def _write_prop(name: str, value: DavPropValue) -> Element:
+    def _write_prop(name: str, value: DavPropValue) -> Element:  # pylint: disable=too-many-branches
         """Write a property element holding its value."""
         prop: Element = Element(name)
         if isinstance(value, DavHrefs):
             for href in value.hrefs:
-                SubElement(prop, DAV_HREF).text = DavMultistatusSerializerXml._encode_href(href)
+                SubElement(prop, DAV_HREF).text = DavHref.encode(href)
+        elif isinstance(value, DavExpandedHrefs):
+            for response in value.responses:
+                DavMultistatusSerializerXml._append_response(parent=prop, response=response)
         elif isinstance(value, DavResourceType):
             for resource_type in value.types:
                 SubElement(prop, resource_type)
@@ -124,9 +129,3 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
     def _status_line(status: HTTPStatus) -> str:
         """Return the status line of a status element (RFC 4918 section 14.28)."""
         return f"HTTP/1.1 {status.value} {status.phrase}"
-
-    @staticmethod
-    def _encode_href(path: str) -> str:
-        """Percent-encode a path into a URI path (RFC 3986 section 3.3), keeping as is the characters a path
-        segment allows: the "@" of the logins stays readable."""
-        return quote(path, safe="/@:!$&'()*+,;=")

@@ -87,6 +87,7 @@ DAV_PRIVILEGE: str = "{DAV:}privilege"
 DAV_ABSTRACT: str = "{DAV:}abstract"
 DAV_DESCRIPTION: str = "{DAV:}description"
 DAV_READ: str = "{DAV:}read"
+DAV_WRITE_ACL: str = "{DAV:}write-acl"
 CALDAV_READ_FREE_BUSY: str = "{urn:ietf:params:xml:ns:caldav}read-free-busy"
 
 # Language attribute of the descriptions (XML 1.0 section 2.12).
@@ -106,8 +107,12 @@ CALDAV_CALENDAR: str = "{urn:ietf:params:xml:ns:caldav}calendar"
 DAV_ERROR: str = "{DAV:}error"
 DAV_PROPFIND_FINITE_DEPTH: str = "{DAV:}propfind-finite-depth"
 DAV_SUPPORTED_REPORT: str = "{DAV:}supported-report"
+# Privileges lacking, each one with its resource (RFC 3744 section 7.1.1).
+DAV_NEED_PRIVILEGES: str = "{DAV:}need-privileges"
+DAV_RESOURCE: str = "{DAV:}resource"
 CALDAV_SUPPORTED_FILTER: str = "{urn:ietf:params:xml:ns:caldav}supported-filter"
 CALDAV_VALID_FILTER: str = "{urn:ietf:params:xml:ns:caldav}valid-filter"
+CALDAV_VALID_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never
 # answered by a PROPFIND (RFC 4791 sections 7.9 and 9.6).
@@ -115,6 +120,18 @@ CALDAV_CALENDAR_MULTIGET: str = "{urn:ietf:params:xml:ns:caldav}calendar-multige
 CALDAV_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 # Child of calendar-data asking the instances of the recurrences over a time range (RFC 4791 section 9.6.5)
 CALDAV_EXPAND: str = "{urn:ietf:params:xml:ns:caldav}expand"
+
+# Report of CalDAV on the objects a filter selects (RFC 4791 section 7.8).
+CALDAV_CALENDAR_QUERY: str = "{urn:ietf:params:xml:ns:caldav}calendar-query"
+
+# Report of CalDAV on the busy time of a calendar over a time range (RFC 4791 section 7.10).
+CALDAV_FREE_BUSY_QUERY: str = "{urn:ietf:params:xml:ns:caldav}free-busy-query"
+
+# Report on the properties of a resource and of the resources their hrefs name, and the property it asks, whose
+# namespace is DAV: without attribute (RFC 3253 section 3.8).
+DAV_EXPAND_PROPERTY: str = "{DAV:}expand-property"
+DAV_PROPERTY: str = "{DAV:}property"
+DAV_NAMESPACE: str = "DAV:"
 
 # Filter of a report calendar-query, on the components of the calendar objects, nested in their VCALENDAR, and on
 # their properties (RFC 4791 sections 9.7 and 9.9).

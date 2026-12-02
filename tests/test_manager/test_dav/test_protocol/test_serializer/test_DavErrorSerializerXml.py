@@ -21,3 +21,11 @@ def test_refused_filter_in_condition():
         b'<D:error xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><C:supported-filter>'
         b'<C:prop-filter name="X-&quot;A&amp;B&quot;" /></C:supported-filter></D:error>'
     )
+
+
+def test_privilege_lacking_in_condition():
+    error = DavError(condition="{DAV:}need-privileges", href="/dav/alice@example.org/a b/", privilege="{DAV:}write-acl")
+    assert DavErrorSerializerXml().serialize(error) == DECLARATION + (
+        b'<D:error xmlns:D="DAV:"><D:need-privileges><D:resource><D:href>/dav/alice@example.org/a%20b/</D:href>'
+        b"<D:privilege><D:write-acl /></D:privilege></D:resource></D:need-privileges></D:error>"
+    )
