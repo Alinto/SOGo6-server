@@ -39,6 +39,8 @@ dependencies = [
     "sievelib",
     "yarl",
     "pyotp (>=2.12.0,<3.0.0)",
+    "pysequoia (==0.1.36)",
+    "asn1crypto (>=1.5.1)",
 ]
 
 
