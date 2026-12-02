@@ -80,7 +80,7 @@ system_526 = {
     "SOGoMessageSubmissionBlockInterval": "SOGO_D_MAIL_MAX_SUBMISSION_BLOCK_INTERVAL", #Number of seoncds when a user is forbid to send mail after SOGO_D_MAIL_MAX_SUBMISSION
 
     #Mailing - only sogo for this one
-    "SOGoEnableMailCleaning": "SOGO_D_MAIL_ALLOW_PURGE", #Allow or not users to purge their folders (clean all before a date) BEware default value change
+    "SOGoEnableMailCleaning": "SOGO_D_MAIL_PURGE_ALLOW", #Allow or not users to purge their folders (clean all before a date) BEware default value change
 
     #Alarms
     "SOGoEnableEMailAlarms": "SOGO_D_REMINDER_ALLOW_MAIL", #Allow the users of this domain to set mail reminder
@@ -170,7 +170,7 @@ domain_526 = {
     "SOGoFreeBusyDefaultInterval": None, #TODO was telling the span of freebusy evaluated for events (default to (-7,+7 days)).
                                          #Depends on how the front can manage the calendar view but we can make one week + boutton to go to the next or previous week.
                                          #So a fixed lenghts of 7 days.
-    "SOGoDAVCalendarStartTimeLimit": "SOGO_D_DAV_START_TIME", #Limit the numbers of days that caldav sync in the past. Default to 0, no limit.
+    "SOGoDAVCalendarStartTimeLimit": "SOGO_D_CALDAV_START_TIME", #Limit the numbers of days that caldav sync in the past. Default to 0, no limit.
                                                                  #Example: 180 means caldav only returns events that are less than 180 days old.
 
     # Contact setting
@@ -218,7 +218,7 @@ domain_526 = {
                                                            #btw this doesn't work if smtp forces auth because sogo won't
 
     #User source
-    "SOGoUserSources": "SOGO_D_USERSOURCE",
+    "SOGoUserSources": None, #this is direclty the block USER_SOURCE
 
     #Outoing Server
     "SOGoMailingMechanism": "SOGO_D_MAIL_OUTGOING_TYPE",          #type ot the mechanism to send mail: sendmail or smtp
@@ -257,7 +257,7 @@ domain_526 = {
 
     #Webmail config
     "SOGoExternalAvatarsEnabled": "SOGO_D_ALLOW_EXT_AVATAR", #Allow user to load external avatar like gravatar
-    "SOGoRefreshViewIntervals": "SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED", #Set what refresh interval (for mail) is available to users
+    "SOGoRefreshViewIntervals": None, #Auto refresh in sogo 6
  
     #Sieve
     "SOGoSieveScriptsEnabled": "SOGO_D_MAIL_FILTERING_ENABLED", #Allow user to set sieve filters
@@ -292,19 +292,19 @@ user_source_256 = {
     #Common
     "MailFieldNames": "US_MAIL", #Array of sqldap field that tell the user's mail. Default to ('mail'). Could be ('mail", 'alias')
     "SearchFieldNames": "US_SEARCH_FIELD", #Array of sqldap field that will be query when doing an autocompletion/search of user.
-    "IMAPHostFieldName ": "US_IMAP_HOST_FIELDNAME", #sqldap field with the IMAP server's hostname for the user
+    "IMAPHostFieldName": "US_IMAP_HOST_FIELDNAME", #sqldap field with the IMAP server's hostname for the user
                                 #Too much config available. A User Source is in a domain where an IMAP server ca be config +
                                 #SOGo6 is agnostic about the mail server (Imap, Jmap?) + do an imap proxy for that.
                                 ###ALAS, somes uses it...........
                                 #OK WE KEEP THAT IN SOGO 6 !!!!!!!!
-    "IMAPLoginFieldName ": "US_MAIL_SERVER_LOGIN", #sqldap field where to fetch the imap login for a user (default to UIDFieldName for ldap or c_uid for sql)
-    "SieveHostFieldName ": "US_MAIL_FILTERING_LOGIN", #See IMAPHostFieldName.
+    "IMAPLoginFieldName": "US_MAIL_SERVER_LOGIN", #sqldap field where to fetch the imap login for a user (default to UIDFieldName for ldap or c_uid for sql)
+    "SieveHostFieldName": "US_MAIL_FILTERING_LOGIN", #See IMAPHostFieldName.
 
     "userPasswordAlgorithm": "US_PWD_ALGO", #Encryption algorithm for users' password (#TODO keep all crypt supported by sogo? )
                                             #https://bugs.sogo.nu/view.php?id=5837
                                             #https://bugs.sogo.nu/view.php?id=4869
-    "keyPath":               "US_PWD_ALGO_SIM_KEY", #SYmetric key when the algo needs one.
-                                                    #On sogo 5 this is the path of a file, in sogo 6 we can set i differently, see US_PWD_ALGO_SIM_KEY 
+    "keyPath":               "US_SIM_KEY_TYPE", #TODO US_SIM_KEY_TYPE = "path" + US_SIM_KEY_VALUE = <path>. SYmetric key when the algo needs one.
+                                                    #On sogo 5 this is the path of a file, in sogo 6 we can set it differently, see US_PWD_ALGO_SIM_KEY 
     "canAuthenticate":       "US_CAN_AUTH", #This user source is used for authentication (ohterwise used for Address Book and autocompletion)
     "isAddressBook":         "US_IS_ADDRESSBOOK", #True if this user source is an address book and will be shown in shared address book.
     "displayName":           "US_DISPLAY_NAME", #human name of this US
@@ -338,7 +338,7 @@ user_source_256 = {
     "hostname":   "US_LDAP_HOSTNAME", #ldap hostname, drop the ldap url support defined in https://datatracker.ietf.org/doc/html/rfc4516
     "port":       None, #already deprecated in SOGo 5, use in hostname instead
     "encryption": None,  #already deprecated in SOGo 5, use in hostname with ldaps instead of ldap
-    "passwordPolicy": "US_US_LDAP_PWD_POLICY", #doesn't define the password policy but tell SOGO that the ldap server has the extension password policy
+    "passwordPolicy": "US_LDAP_PWD_POLICY", #doesn't define the password policy but tell SOGO that the ldap server has the extension password policy
                                          #https://www.ietf.org/archive/id/draft-behera-ldap-password-policy-11.html
                                          #https://www.rfc-editor.org/rfc/rfc3062.html
     "updateSambaNTLMPasswords": "US_LDAP_PWD_UPDATE_SAMBA", #For samba extension (https://www.samba.org/) update the correct field for the password
@@ -353,7 +353,7 @@ user_source_256 = {
     "scope":        "US_LDAP_SCOPE", #Scope for the ldap query
 
     "bindDN":             "US_LDAP_BIND_DN", #The bind DN used to authnetify against the ldap server
-    "bindPassword":       "US_LDAP_BIND_PWD", #The password for the bindDN
+    "bindPassword":       "US_LDAP_BIND_DN_PWD", #The password for the bindDN
     "bindAsCurrentUser":  "US_LDAP_BIND_AS_USER", #After the fist auth, use the user's DN for the bind DN
     "bindFields":         "US_LDAP_BIND_FIELD", #Additionnal field to use when doing a bind
     "lookupFields":       "US_LDAP_ATTR_FIELD", #Fields return for ldap query, default to '*'. IS used to return operationl field like 'memberOf'
@@ -373,16 +373,16 @@ user_source_256 = {
     "SOGoLDAPQueryLimit": None, #Now limited by pagination
 
     #SQL
-    "viewURL": "SQL_USER_URL", #database url for the user sources
+    "viewURL": None, #TODO split into US_DB_TYPE, _USER, _PASS, _HOST, _PORT, _NAME, _TABLE. database url for the user sources
     "userPasswordPolicy": "US_DB_PWD_POLICY", #PAssword polic yused by sogo when changing password or checkin the weakness at login.
-    "prependPasswordScheme": "SQL_PREPEND_PWD_SCHEME", #the password stored in teh database will have the scheme before the encrypte value like {scheme}encryptedPass
+    "prependPasswordScheme": "US_DB_PREPEND_PWD_SCHEME", #the password stored in teh database will have the scheme before the encrypte value like {scheme}encryptedPass
 
-    "authenticationFilter": "SQL_USER_FILTER", #additionnal where clause when querying the users
+    "authenticationFilter": "US_FILTER", #TODO new syntax. Additionnal where clause when querying the users
 
-    "LoginFieldName": None, #TODO default to c_uid, we could defined here mutliple column to check the user login
+    "LoginFieldNames": None, #TODO default to c_uid, we could defined here mutliple column to check the user login
                            #Like 'WHERE (field1 = login OR field2 = login...). But uneccessary as in sql we force the table strucuture as opposite of ldap who already have its own structure
 
-    "DomainFieldName": "SQL_DOMAIN_FIELD", #sql column where to fing the domain of the user
+    "DomainFieldName": "US_UNIT_FIELD", #sqldap field where to find the user unit.
 
 }
 
@@ -416,14 +416,14 @@ users_default_526 = {
     "SOGoTemplatesFolderName": "SOGO_U_TEMPLATE_FOLDER_NAME", #Name of the template folder
 
     #Accounts and mail
-    "SOGoMailShowSubscribedFoldersOnly": "SOGO_U_ALLOW_MAIL_FOLDER_SUBSCRIBE", #Allow the user to select which mail box to show or not (use the ima psubscribe/unsubscribe button)
+    "SOGoMailShowSubscribedFoldersOnly": "SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE", #Allow the user to select which mail box to show or not (use the ima psubscribe/unsubscribe button)
     "SOGoMailSynchronizeOnlyDefaultFolders": None, #Skip junk folder for EAS (#TODO useful?)
     "SOGoMailFetchAllUnseenCountFolders": "SOGO_U_SHOW_ALL_UNSEEN_COUNT", #Show all unseen counts, not only the selected folders
     "SOGoMailAuxiliaryUserAccountsEnabled": "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT", #Allow user to add external account to their webmail
     "SOGoMailMessageForwarding": "SOGO_U_MAIL_FORWARDING_FORMAT", #Tell if the forwaded mail is in the body or in a attachment
     "SOGoMailDisplayFullEmail": None, #Instead of just showing the name of the sender, also display the full mail address
                                       #TODO Remove from SOGo 6 because it's on a tooltip instead.
-    "SOGoMailDisplayRemoteInlineImages": "SOGO_U_DISPLAY_REMOTE_INLINE", #DIsplay remote inline image (do not need to click on "show external image")
+    "SOGoMailDisplayRemoteInlineImages": None, #too dangerous. Display remote inline image (do not need to click on "show external image")
     "SOGoMailHideInlineAttachments": "SOGO_U_HIDE_INLINE_ATTACHMENT", #Do not show inline image as attachment in the webmail (useful with small pics for social networks)
     "SOGoMailCustomFullName": None, #Was not used in SOGo5 anymore, only in previous version.
     "SOGoMailCustomEmail": None, #Idem
@@ -439,7 +439,7 @@ users_default_526 = {
     "SOGoMailSortByThreads": "SOGO_U_SORT_BY_THREAD", #Sort or no by threads
     "SOGoMailDisplayAttachmentAbove": "SOGO_U_ATTACHMENT_POSITION", #TODO from bool to string above/below
     "SOGoMailAutoMarkAsReadDelay": "SOGO_U_MARK_READ_DELAY", #Time in second before a mail is marked as read (0 means immediately)
-    "SOGoMailAutoSave": "SOGO_U_DRAFT_AUTOSAVE", #Interval in minutes (???) when a draft is save automaticcaly
+    "SOGoMailAutoSave": None, #sogo 6 auto save directly no need to set it
     "SOGoMailReceiptAllow": None, #Allow mail to ask for receipt #TODO move to identities
     "SOGoMailReceiptNonRecipientAction": None,
     "SOGoMailReceiptOutsideDomainAction": None,

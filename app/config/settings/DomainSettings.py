@@ -590,7 +590,6 @@ class UserModuleSettingsObj(SettingsObj):
     SOGO_D_ALLOW_EXT_MAIL_ACCOUNT: bool = False
     SOGO_D_SIGNATURE_SIZE_LIMIT: int = 200
     SOGO_D_ALLOW_EXT_AVATAR: bool = True
-    SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED: list[int] = [0, 1, 2, 5, 10, 20, 30, 60]
     SOGO_D_MAIL_JUNK_SETTINGS: str = ""
     SOGO_D_MAIL_JUNK_MAIL_SPAM: str = ""
     SOGO_D_MAIL_JUNK_MAIL_HAM: str = ""
