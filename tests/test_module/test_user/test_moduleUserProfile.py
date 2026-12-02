@@ -405,7 +405,7 @@ def test_list_accounts_main_only(monkeypatch):
     """Test listing accounts with only main account."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -439,7 +439,7 @@ def test_list_accounts_with_external(monkeypatch):
     """Test listing accounts with external accounts."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -484,8 +484,8 @@ def test_list_accounts_identities_disabled(monkeypatch):
     fake_client = FakeClientSQL()
     main_account = {
         'identities': [
-            {'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'},
-            {'mail': 'alias@example.com', 'name': 'Alias', 'reply-to': 'alias@example.com'}
+            {'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'},
+            {'mail': 'alias@example.com', 'name': 'Alias', 'replyTo': 'alias@example.com'}
         ],
         'receipts': {},
         'certificates': {}
@@ -522,7 +522,7 @@ def test_get_account_detail_main_account(monkeypatch):
     """Test getting main account detail."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -762,7 +762,7 @@ def test_update_main_account_success(monkeypatch):
     """Test updating main account."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -776,7 +776,7 @@ def test_update_main_account_success(monkeypatch):
 
     user = FakeUser()
     update_data = {
-        'identities': [{'mail': 'test@example.com', 'name': 'New Name', 'reply-to': 'test@example.com'}]
+        'identities': [{'mail': 'test@example.com', 'name': 'New Name', 'replyTo': 'test@example.com'}]
     }
 
     result = module.update_main_account(user, update_data)
@@ -789,7 +789,7 @@ def test_update_main_account_no_identities(monkeypatch):
     """Test updating main account with no identities."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -811,7 +811,7 @@ def test_update_main_account_identities_forbidden(monkeypatch):
     """Test updating main account when multiple identities are forbidden."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -826,8 +826,8 @@ def test_update_main_account_identities_forbidden(monkeypatch):
     user = FakeUser()
     update_data = {
         'identities': [
-            {'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'},
-            {'mail': 'alias@example.com', 'name': 'Alias', 'reply-to': 'alias@example.com'}
+            {'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'},
+            {'mail': 'alias@example.com', 'name': 'Alias', 'replyTo': 'alias@example.com'}
         ]
     }
 
@@ -839,7 +839,7 @@ def test_update_main_account_custom_from_forbidden(monkeypatch):
     """Test updating main account when custom from is forbidden."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -853,11 +853,52 @@ def test_update_main_account_custom_from_forbidden(monkeypatch):
 
     user = FakeUser(mail='test@example.com')
     update_data = {
-        'identities': [{'mail': 'different@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}]
+        'identities': [{'mail': 'different@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}]
     }
 
     with pytest.raises(RequestException):
         module.update_main_account(user, update_data)
+
+
+def _main_account_module_without_custom_reply_to(monkeypatch) -> tuple[ModuleUserProfile, FakeClientSQL]:
+    """Module whose domain forbids a custom reply-to, with one identity in the main account."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
+        'receipts': {},
+        'certificates': {}
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    domain_settings = get_default_domain_settings()
+    domain_settings["USER_MODULE_SETTINGS"]["SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED"] = False
+    return ModuleUserProfile(FakeProcessSettings(), domain_settings), fake_client
+
+
+@pytest.mark.parametrize("reply_to", ["test@example.com", "", None])
+def test_update_main_account_accepts_no_custom_reply_to(monkeypatch, reply_to):
+    """Without custom reply-to, the user's own address, an empty one or none is accepted (replyTo key of the API)."""
+    module, fake_client = _main_account_module_without_custom_reply_to(monkeypatch)
+    identity = {'mail': 'test@example.com', 'name': 'Test User', 'signatures': []}
+    if reply_to is not None:
+        identity['replyTo'] = reply_to
+
+    module.update_main_account(FakeUser(mail='test@example.com'), {'identities': [identity]})
+
+    assert len(fake_client.update_calls) == 1
+
+
+def test_update_main_account_custom_reply_to_forbidden(monkeypatch):
+    """Without custom reply-to, another address in replyTo is refused."""
+    module, fake_client = _main_account_module_without_custom_reply_to(monkeypatch)
+    update_data = {
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'other@example.com'}]
+    }
+
+    with pytest.raises(RequestException) as e:
+        module.update_main_account(FakeUser(mail='test@example.com'), update_data)
+
+    assert e.value.error == err.ERROR_IDENTITIES_CUSTOM_REPLY_TO_FORBIDDEN
+    assert not fake_client.update_calls
 
 
 # ========== Tests for get_user_preferences ==========
@@ -1169,7 +1210,7 @@ def test_update_main_account_saves_signatures_list(monkeypatch):
     ]
 
     result = module.update_main_account(user, {
-        'identities': [{'mail': user.mail, 'name': user.cn, 'reply-to': user.mail, 'signatures': signatures}]
+        'identities': [{'mail': user.mail, 'name': user.cn, 'replyTo': user.mail, 'signatures': signatures}]
     })
 
     assert result['identities'][0]['signatures'] == signatures
@@ -1214,8 +1255,8 @@ def test_clean_main_account_identities_disabled(monkeypatch):
     user = FakeUser(mail='test@example.com', cn='Test User')
     main_account = {
         'identities': [
-            {'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'},
-            {'mail': 'alias@example.com', 'name': 'Alias', 'reply-to': 'alias@example.com'}
+            {'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'},
+            {'mail': 'alias@example.com', 'name': 'Alias', 'replyTo': 'alias@example.com'}
         ]
     }
 
@@ -1240,7 +1281,7 @@ def test_clean_main_account_custom_fields_disabled(monkeypatch):
     user = FakeUser(mail='test@example.com', cn='Test User')
     main_account = {
         'identities': [
-            {'mail': 'custom@example.com', 'name': 'Custom Name', 'reply-to': 'custom@example.com'}
+            {'mail': 'custom@example.com', 'name': 'Custom Name', 'replyTo': 'custom@example.com'}
         ]
     }
 
@@ -1249,4 +1290,4 @@ def test_clean_main_account_custom_fields_disabled(monkeypatch):
     # Should override with user's actual values
     assert main_account['identities'][0]['mail'] == 'test@example.com'
     assert main_account['identities'][0]['name'] == 'Test User'
-    assert main_account['identities'][0]['reply-to'] == 'test@example.com'
+    assert main_account['identities'][0]['replyTo'] == 'test@example.com'
