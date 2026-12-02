@@ -591,6 +591,72 @@ IDX_ACL_TYPE_KEY = Index(name="idx_acl_type_key", columns=(COL_ACL_TYPE.name, CO
 TABLE_ACL = Table(name=process_config.SOGO_P_TABLE_ACL, columns=ALL_ACL_COL, primary_keys=(COL_ID.name, COL_ACL_TYPE.name, COL_ACL_KEY.name, COL_ACL_TO_USER.name),
                   indexes=[IDX_ACL_KEY, IDX_ACL_OWNER, IDX_ACL_TO_USER, IDX_ACL_TYPE_KEY])
 
+#########################
+# Table sogo6_mail_keys #
+#########################
+"""
+S/MIME certificates and OpenPGP keys used to sign and encrypt mails. One row per key.
+
+Key queries:
+  SELECT ... FROM sogo6_mail_keys WHERE owner = ? AND scope = ? AND protocol = ?  (own keys, contact keys)
+  SELECT ... FROM sogo6_mail_keys WHERE email IN (...) AND protocol = ?           (recipient keys)
+"""
+# hash: opaque random id exposed by the API (not derived from the fingerprint)
+# owner: uid of the user owning this row (FK to sogo_user_profiles.uid)
+# domain: sogo domain of the owner, used to limit the lookup of other users' keys
+# scope: "own" (key of the user, with a private part) or "contact" (public key of a correspondent)
+# source: "import" / "generated" for own keys, "manual" / "collected" for contact keys
+# protocol: "smime" or "pgp"
+# account_id: "0" (main account) or hash of the external account, null for contact keys
+# email: main address of the key, lowercase
+# fingerprint: SHA-256 of the DER certificate (S/MIME) or OpenPGP fingerprint
+# public_data: PEM chain (certificate + intermediates) or ASCII-armored public key
+# private_data: own keys only, encrypted with encrypt_bytes (never returned by the API)
+# metadata: emails (all SAN / UID), subject, issuer, serial, algo, not_before, protection...
+# expires_at: Unix timestamp, null if the key does not expire
+COL_MK_OWNER        = Column(name="owner",        data_type="str",  extra_args={"max_len": 512})
+COL_MK_DOMAIN       = Column(name="domain",       data_type="str",  extra_args={"max_len": 256})
+COL_MK_SCOPE        = Column(name="scope",        data_type="str",  extra_args={"max_len": 16})
+COL_MK_SOURCE       = Column(name="source",       data_type="str",  extra_args={"max_len": 16})
+COL_MK_PROTOCOL     = Column(name="protocol",     data_type="str",  extra_args={"max_len": 16})
+COL_MK_ACCOUNT_ID   = Column(name="account_id",   data_type="str",  is_nullable=True, extra_args={"max_len": 64})
+COL_MK_EMAIL        = Column(name="email",        data_type="str",  extra_args={"max_len": 512})
+COL_MK_FINGERPRINT  = Column(name="fingerprint",  data_type="str",  extra_args={"max_len": 128})
+COL_MK_PUBLIC_DATA  = Column(name="public_data",  data_type="text")
+COL_MK_PRIVATE_DATA = Column(name="private_data", data_type="text", is_nullable=True)
+COL_MK_METADATA     = Column(name="metadata",     data_type="dict")
+COL_MK_EXPIRES_AT   = Column(name="expires_at",   data_type="int",  is_nullable=True)
+COL_MK_CREATED_AT   = Column(name="created_at",   data_type="int")
+COL_MK_UPDATED_AT   = Column(name="updated_at",   data_type="int")
+
+ALL_MAIL_KEYS_COL = [COL_ID,
+                     COL_HASH,
+                     COL_MK_OWNER,
+                     COL_MK_DOMAIN,
+                     COL_MK_SCOPE,
+                     COL_MK_SOURCE,
+                     COL_MK_PROTOCOL,
+                     COL_MK_ACCOUNT_ID,
+                     COL_MK_EMAIL,
+                     COL_MK_FINGERPRINT,
+                     COL_MK_PUBLIC_DATA,
+                     COL_MK_PRIVATE_DATA,
+                     COL_MK_METADATA,
+                     COL_MK_EXPIRES_AT,
+                     COL_MK_CREATED_AT,
+                     COL_MK_UPDATED_AT]
+
+IDX_MK_OWNER = Index(name="idx_mail_keys_owner", columns=(COL_MK_OWNER.name, COL_MK_SCOPE.name, COL_MK_PROTOCOL.name))
+IDX_MK_EMAIL = Index(name="idx_mail_keys_email", columns=(COL_MK_EMAIL.name, COL_MK_PROTOCOL.name, COL_MK_SCOPE.name))
+IDX_MK_FPR   = Index(name="idx_mail_keys_fpr", columns=(COL_MK_OWNER.name, COL_MK_SCOPE.name, COL_MK_FINGERPRINT.name), unique=True)
+
+TABLE_MAIL_KEYS = Table(name=process_config.SOGO_P_TABLE_MAIL_KEYS, columns=ALL_MAIL_KEYS_COL, primary_keys=(COL_ID.name, COL_HASH.name),
+                        indexes=[IDX_MK_OWNER, IDX_MK_EMAIL, IDX_MK_FPR])
+
+# Tables created at startup by the server if missing on an existing database. An update script (app/update)
+# would not do: it only runs when the minor version changes, and the databases without them are already in 6.0.
+TABLES_CREATED_IF_MISSING = [TABLE_MAIL_KEYS]
+
 ALL_TABLES = [TABLE_SETTINGS,
               TABLE_DOMAIN,
               TABLE_RULES,
@@ -604,4 +670,5 @@ ALL_TABLES = [TABLE_SETTINGS,
               TABLE_CONTACT_LIST_MEMBER,
               TABLE_FILE_STORAGE,
               TABLE_DRAFT_STATE,
-              TABLE_ACL]
+              TABLE_ACL,
+              TABLE_MAIL_KEYS]

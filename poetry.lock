@@ -123,6 +123,18 @@ cffi = [
 ]
 
 [[package]]
+name = "asn1crypto"
+version = "1.5.1"
+description = "Fast ASN.1 parser and serializer with definitions for private keys, public keys, certificates, CRL, OCSP, CMS, PKCS#3, PKCS#7, PKCS#8, PKCS#12, PKCS#5, X.509 and TSP"
+optional = false
+python-versions = "*"
+groups = ["main"]
+files = [
+    {file = "asn1crypto-1.5.1-py2.py3-none-any.whl", hash = "sha256:db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67"},
+    {file = "asn1crypto-1.5.1.tar.gz", hash = "sha256:13ae38502be632115abf8a24cbe5f4da52e3b5231990aff31123c805306ccb9c"},
+]
+
+[[package]]
 name = "astroid"
 version = "4.3.4"
 description = "An abstract syntax tree for Python with inference support."
@@ -2784,6 +2796,144 @@ files = [
 test = ["coverage", "mypy", "ruff", "wheel"]
 
 [[package]]
+name = "pysequoia"
+version = "0.1.36"
+description = "Provides OpenPGP facilities using Sequoia-PGP library"
+optional = false
+python-versions = ">=3.7"
+groups = ["main"]
+files = [
+    {file = "pysequoia-0.1.36-cp310-cp310-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:6d8aa1c20f7465e169cee8e05bbcda9318e95c203d1255b4b762d1c065972464"},
+    {file = "pysequoia-0.1.36-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:62f3949a87c695e99f37146779b5a96fd6139d88dc208d4f05b5313d466f8adf"},
+    {file = "pysequoia-0.1.36-cp310-cp310-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:7f62cbd4a6feb2929bd75ce7690c45c54875dee36a6d98c70810fc0989404b67"},
+    {file = "pysequoia-0.1.36-cp310-cp310-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:568c3accd4a2f9d716cc13a5aaf9e56d0f166d5d1f6af7b0b71b8cf0088bc5c0"},
+    {file = "pysequoia-0.1.36-cp310-cp310-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:020ab1ea63b3bb879aac600cd52d4554b07efe1cce23602f9528981b8b249c73"},
+    {file = "pysequoia-0.1.36-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5164bda1a342f517011bde67770ffac7b0e5c2c5034bff72e965e1c3ab64df7a"},
+    {file = "pysequoia-0.1.36-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:dd4c5fa17efeadaa94efbcef5088f78a305e2a2049af9bb240bf65aa2c4c94e5"},
+    {file = "pysequoia-0.1.36-cp310-cp310-musllinux_1_2_armv7l.whl", hash = "sha256:ab6df3b1fb0d1957ab9ce944dd4824f7ec5f46a6d946fdcb4dcb1418503ca27b"},
+    {file = "pysequoia-0.1.36-cp310-cp310-musllinux_1_2_i686.whl", hash = "sha256:361c243e30f5d1da6186bf6ac12fbbb8e60b2a58e4075a122b2d7f9b11c4200f"},
+    {file = "pysequoia-0.1.36-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:17e5f2a54cbd596270605cdb7fbbb55b9dcac86572627741f8d68438f155bcec"},
+    {file = "pysequoia-0.1.36-cp311-cp311-macosx_10_12_x86_64.whl", hash = "sha256:542f7fe93be66483668bf38927275824fd481461858af7c57ef424e0827e3bab"},
+    {file = "pysequoia-0.1.36-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:d084da09ce9f7ae9422bbdfbc565dad2841ba2eea4b96eed50bcfb98b219fb8f"},
+    {file = "pysequoia-0.1.36-cp311-cp311-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:99eaee5a06b1359303c7994456beb2ce1c8df3fca57d5be84851bd134e3ded2c"},
+    {file = "pysequoia-0.1.36-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0d0d69c3f3f63843d65c78f9c6f07f7001c717ebe2e9ae5fc43980dfe6d961ee"},
+    {file = "pysequoia-0.1.36-cp311-cp311-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:fbdcf5a9433b0705195e69bb2f5794f002d96bd9a7c1ba5410a0868e234746c9"},
+    {file = "pysequoia-0.1.36-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:a63ebacc869e1da870045e80aaa8033614884355b0fb2b289f5f135056ce7327"},
+    {file = "pysequoia-0.1.36-cp311-cp311-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:fb3d3c99c416d2f89251791da282dade09ec19caf52c68b032277c8d8e34d772"},
+    {file = "pysequoia-0.1.36-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8fc5edf26ac383470a2a4b69408eba899398d62032819450f18e0d9fa025ecf3"},
+    {file = "pysequoia-0.1.36-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:09ec7e9026d99b7c9ea639da504f270f27337b12a772c99a5d3a82492af0c16a"},
+    {file = "pysequoia-0.1.36-cp311-cp311-musllinux_1_2_armv7l.whl", hash = "sha256:bd31f5db37acff50db828253dd2ec13751c1846985d94f2e9992a51bebed50b8"},
+    {file = "pysequoia-0.1.36-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:39bf3ae5d8b4cfc92c7654e10035307a3baafbdb923ecc3d40631689a8db48bf"},
+    {file = "pysequoia-0.1.36-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:8cc2ba78d59896e8b085064036e4b714de484ebdff250c556edba5020d471205"},
+    {file = "pysequoia-0.1.36-cp311-cp311-win_amd64.whl", hash = "sha256:b4900391cb353626c4bdb9f51893dc4d025b82136f32970b029b072cea8cf0a6"},
+    {file = "pysequoia-0.1.36-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:8ba9f59d12e1b70a3cc04bb5ba09c109ced974efdc77193a1166f44567b12f2c"},
+    {file = "pysequoia-0.1.36-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:5dc1b895a1ca70a00ca6f23999ee2afb928572414b146dac9164c0ccb198f3d2"},
+    {file = "pysequoia-0.1.36-cp312-cp312-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:f6b8c666272f66b5ec3a59a0c2bfb647458b67a95556c09885f21521930379b1"},
+    {file = "pysequoia-0.1.36-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:3ce8bfea865057b973146da1e78454dc9738a7866643b032f743d65ca7d16028"},
+    {file = "pysequoia-0.1.36-cp312-cp312-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:97e6782f9344a272c007bbcc309b5116660377aa1ee0dc63a434d38f01ecf92c"},
+    {file = "pysequoia-0.1.36-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:b6d54ff547351dc4c2b84f328f009646acd43e38bdb72816cd7abebb25d8e980"},
+    {file = "pysequoia-0.1.36-cp312-cp312-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:13880cf1375a603311f9c11d4b405b5019a767aa826bf7c2bff2fd58f78eda9c"},
+    {file = "pysequoia-0.1.36-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3eb3c20056120be5da880244996905c1c0d40f504664f152ee88a18c5ee7eba2"},
+    {file = "pysequoia-0.1.36-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:49f1d72e462f0917d046d45fa1fd25d66c084a78edf0ef2630536ee81a6e2baf"},
+    {file = "pysequoia-0.1.36-cp312-cp312-musllinux_1_2_armv7l.whl", hash = "sha256:3256ab1234353f2b0115120d8d8ab0d6c5aa213520702d60862be305b7d1618a"},
+    {file = "pysequoia-0.1.36-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:3dfb4359cb6e9dc719aef3a77851a7ee11f6c3fd388d6d53d153650d953d353d"},
+    {file = "pysequoia-0.1.36-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:d88a5cbdd9d4950de7d11f9d68f25d53052cfd7c3f0c145636251af881659bb9"},
+    {file = "pysequoia-0.1.36-cp312-cp312-win_amd64.whl", hash = "sha256:6f5053212166ccfb77bc85de18bd13e454364d21d5b6b1a5336b93ef46097c0c"},
+    {file = "pysequoia-0.1.36-cp312-cp312-win_arm64.whl", hash = "sha256:723a59bd7f3b37c2b5d03ceee856f1e7f2dd8b2426822602b741885b2429b2d6"},
+    {file = "pysequoia-0.1.36-cp313-cp313-macosx_10_12_x86_64.whl", hash = "sha256:b8fa0cf1af8c4553b7e0e53665fb23bf818cfc6900ab3e504ac7bedc4838e253"},
+    {file = "pysequoia-0.1.36-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:3fa3c179f27d6c7fe784f72e4a974962c5fb8353d6f763c34e5f36e70eed54ad"},
+    {file = "pysequoia-0.1.36-cp313-cp313-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:1d558f21fa7b8a38915f8eb4808c5c772eb31cf503360024ac0b1538fb3ee1f6"},
+    {file = "pysequoia-0.1.36-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:dec76788b56243843af05b22e6f8b542d577da153765607be9bce29b041f1863"},
+    {file = "pysequoia-0.1.36-cp313-cp313-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:2095686092ff1d4c122fd6c8af5dc0038682f06ab83172bd4f8d336268a652d0"},
+    {file = "pysequoia-0.1.36-cp313-cp313-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:f0c355ee9636e3f6c9d56fed269a8a1ff2ada828ef88f7498f711ecec4a00cd8"},
+    {file = "pysequoia-0.1.36-cp313-cp313-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:61941587546191a50bef545a0ce365ee684e6c158765367af95905d2232f848b"},
+    {file = "pysequoia-0.1.36-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:188c0425ac0aeaa69dc2295300cbdf71840bbf78b8fc5198d6a8629bcdcf0779"},
+    {file = "pysequoia-0.1.36-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:6302dda6acf0f4d99dedfbdd156cb9fc69555e1d876bc6d931359bf07d6a5118"},
+    {file = "pysequoia-0.1.36-cp313-cp313-musllinux_1_2_armv7l.whl", hash = "sha256:c1af2a5898c7e7481d6ee0d5a65e63774cede76eb37a03d74c1b2f61d94fa494"},
+    {file = "pysequoia-0.1.36-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:ffaf656607e9d2db2d4a32d3b97c1b0d239d1a7f69cc68bd06d6a37abd8a57c6"},
+    {file = "pysequoia-0.1.36-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:7d26f1195baccdad08934c7a8b0effdf9840aba8bd3ed7e39c32a914fe414950"},
+    {file = "pysequoia-0.1.36-cp313-cp313-win32.whl", hash = "sha256:cfb2be6fd0fa990273f5777bddb3d08b72c1f04136a3b7737c6822f66b703393"},
+    {file = "pysequoia-0.1.36-cp313-cp313-win_amd64.whl", hash = "sha256:b36a94019b0ea7cdc7b719ce793a18f81ec20bffbdcbf30ff49da182da7f539d"},
+    {file = "pysequoia-0.1.36-cp313-cp313-win_arm64.whl", hash = "sha256:25cd1bfbec83d5583e4c33eddd37e08bb87ea5fbef93411c2a1dc5edc13d4af2"},
+    {file = "pysequoia-0.1.36-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:89b7baf516f0e96097654533e43f9acab7b18e317595b20f7bec6e844fbb9d9e"},
+    {file = "pysequoia-0.1.36-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:a12803fe99b7279fb792df12d0a8a0fbcab29620870e2214d7e59be5b5d2c817"},
+    {file = "pysequoia-0.1.36-cp314-cp314-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:f1b9ad8e945fdf442099faf5c867469a8f9d7ee4fcb88d0e5a5a965a4d4eb563"},
+    {file = "pysequoia-0.1.36-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0c7dbb5bc74297603273dc5ad1d92afef5f9c14e41ad9673b8cb47f0be83c71d"},
+    {file = "pysequoia-0.1.36-cp314-cp314-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:d6ffde1e1a19b36ffd72e0138900247f095ab41b96e435f8e947197b900f6f61"},
+    {file = "pysequoia-0.1.36-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:040ba27b52355805cc8fe10e0de80768e9ffbf5e9d72cd56bf665362acd44527"},
+    {file = "pysequoia-0.1.36-cp314-cp314-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:c0ceec121e93a5ca9278aff988b3af443bbc592b251a97bede48db1b6624321f"},
+    {file = "pysequoia-0.1.36-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:252ed99d18dd01e63b0651a4049490468e67f4c50b096f34c9d7da9f3ca29f70"},
+    {file = "pysequoia-0.1.36-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:37e404a476b7ae518105fb97918a2ddd945b507fcdbacd147cc22502c365e364"},
+    {file = "pysequoia-0.1.36-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:9bba7180875b62172585a1872bb2eed03da443238a962449dee9e383f6e88c8c"},
+    {file = "pysequoia-0.1.36-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:63b70b50b6de1553a99da18674a4e4b625714c39ccc7fc167e48d052a309cb80"},
+    {file = "pysequoia-0.1.36-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:eec841564e0790bee909a555e40035460499b035faed4e0cc39d30d239c71074"},
+    {file = "pysequoia-0.1.36-cp314-cp314-win_amd64.whl", hash = "sha256:fbc97b4d73c9d20414f9f672d585bc8414423c859e18c345a9ef905e396cad76"},
+    {file = "pysequoia-0.1.36-cp314-cp314-win_arm64.whl", hash = "sha256:aaa567a52777848cee9530f646744aa173ac9aea1e70b702cf58dcc9872df1d0"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:fc1ccb291710663d018b0d11ecb7271f10cd90128c80e210a0723ec0a32429c5"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:e6e0d42fdb24a76fc7f7c17a7d13d3f158cc639ceebfa999dd18d8ee72d99919"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:959c904b7be6452c3c13ce61f76b1576c6dd0b6b62bb7ed444eb7e111fee5dbb"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:8dde7c628dd381c4bf227f0dc905e0814bc17ccec87f6db86ed0cbdb0d7e30a8"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:a45c4afe29a3cad99cc49fb8a01a655245dd5e5d27ba826dbf8f90ed9ddea710"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8105cdd4de2b7f5c7a3fcaf73fdd8e8400b0bc17b52dfc87f5f63e497ee595d7"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:d3c914e182a1fc4763f5b3a8299c8bf2db3c94c3a1f5eba17e0afc8c5285a276"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:289b07f63fa4cf0da319223b3c0e2ebca3a7c42a0f378ca0b672002745e19603"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:8d6e4f4c71b4b554561ef2ca5869ed490bc5551251d73c909152026026625ac7"},
+    {file = "pysequoia-0.1.36-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:34a921c013b594717cece7d74fcf6855a0401addf79210427d04acb6d05f7af0"},
+    {file = "pysequoia-0.1.36-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:a3c4a4f2df5f674ab0dbfad22652d13bcfc98f5d9f8366e997bbee9f3e47eb9d"},
+    {file = "pysequoia-0.1.36-cp315-cp315-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:2d408d20d022703dea0d19d8ec40564d48437bf807fe05068b3d60852b7d52b2"},
+    {file = "pysequoia-0.1.36-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0fb8c66b7faaebfee2dd48bddec533899143a8b9f91d7d398eadc87fc41bc608"},
+    {file = "pysequoia-0.1.36-cp315-cp315-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:c8a34d3c25e8676bc3b132edd02193e7dbc93c04f46f2ce41840d83c08b57069"},
+    {file = "pysequoia-0.1.36-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:1546a1cb5a3d137b3674eb9ac2aca0d3e7eddfa7c0ca54431d0d07c3c59f3110"},
+    {file = "pysequoia-0.1.36-cp315-cp315-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:31b045bde799fb241af6ce864668faf12aa9e488914c4fe60309b5029e621e65"},
+    {file = "pysequoia-0.1.36-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:7318c6cce9a06169f2a2d2943f625cb074dae4a630a1150e0c1f06b8e240d65a"},
+    {file = "pysequoia-0.1.36-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:afeb1e1df3aa4a3eed309cdfba847091d50369b5acfc2ad5444d3131a954bb87"},
+    {file = "pysequoia-0.1.36-cp315-cp315-musllinux_1_2_armv7l.whl", hash = "sha256:a23fd65890e605c7974a9a8b70fd3d57a20266bcd3f0e498bc999d9eb904a9a6"},
+    {file = "pysequoia-0.1.36-cp315-cp315-musllinux_1_2_i686.whl", hash = "sha256:c5d12d18c93a8769bf2468fedc15fe5062c95d223d507794ba023ee049ca9c2b"},
+    {file = "pysequoia-0.1.36-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:a86573868096586d1d878af728b5ff2b847c64ff2408c50b6da29b2958c9cc64"},
+    {file = "pysequoia-0.1.36-cp315-cp315-win_amd64.whl", hash = "sha256:7b93c9c188caf351bf5fa1f88fa40d7d58b3711c0f7f9b20f818de35eec8e647"},
+    {file = "pysequoia-0.1.36-cp315-cp315-win_arm64.whl", hash = "sha256:66f3a415d564f42d3d166c4a01ab15e6d9f0402e1ce6671c5be713722fbbace3"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:4c010bf6f7c414a1799ff22e247a698516226707c12058b365206ed5040dade8"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:3019e2aed74888fe6ed4212a12f3e12b04cccb4f1c219d0f1cecebe372c40d84"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:4eda62a66734edc65a83ebe776112307206bbfda3083785480e1cd909e2d907c"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:1bce175c2fb6a78ec3f72ffc29e72ea72e06273d33a26e7f7ed0c2ca13cb8df5"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:244d4d855e56a5d958315366a05cba765ec8d67d535a651e7fbe253418526e6a"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:979655427edae5dd0f11a941db163aff36500cd4cd131a39a84c21dde97543fa"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:ff8d0fe567800acc05fec07e7bec08db17af8cffecd00d499b63aa512837020f"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-musllinux_1_2_armv7l.whl", hash = "sha256:25cd8e83d7f5f4060ce4dfd0398b4c1bb4c4f2493f8cca66e920dbca4af7ed21"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-musllinux_1_2_i686.whl", hash = "sha256:0390935cd6c7bd66ba3c87d3b3b93d67ede3a5b3312cba5013d57903a0872d24"},
+    {file = "pysequoia-0.1.36-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:e0d2096c5e02d76adc113e1b724db1359bd596efadc3b5674a9ee62771bb6457"},
+    {file = "pysequoia-0.1.36-cp39-cp39-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:79d6f92ecf2d91421d81e3917d168aa329c3b2ca583e4b3e5d2b6c9f0a554c4c"},
+    {file = "pysequoia-0.1.36-cp39-cp39-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:efd29745886a0fd63bc910330248294a9f593cbb3a9e5fb37d5c3bd585d2188e"},
+    {file = "pysequoia-0.1.36-cp39-cp39-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:7844dc7bb784a0360f797792c98800c1c86038332060fbee41a945a06fd61472"},
+    {file = "pysequoia-0.1.36-cp39-cp39-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:95c2c0e7704d6b9f6e125703ce907b1c74e6b201ba5ba27175e61fb2dfa48a42"},
+    {file = "pysequoia-0.1.36-cp39-cp39-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:aab5a10bdd6e533cfc2e501ec4859b792849a0f3939e428d1bb4fc8a12c463a6"},
+    {file = "pysequoia-0.1.36-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:da96014137f748959d21abba8de94fdb1025051c3de0f2d04fe1b962f2ef4a7e"},
+    {file = "pysequoia-0.1.36-cp39-cp39-musllinux_1_2_aarch64.whl", hash = "sha256:e15c765d6a6603a34a5e30902d511f24412945379dea82cae9207ad52bedfd1f"},
+    {file = "pysequoia-0.1.36-cp39-cp39-musllinux_1_2_armv7l.whl", hash = "sha256:548a690000ea697fd4d527ab2401d4c9987b791f1e365841a8b30afac6e9b450"},
+    {file = "pysequoia-0.1.36-cp39-cp39-musllinux_1_2_i686.whl", hash = "sha256:20349f2ad94142b3da49fab65876f4e93d3153e6447b0724fd07165d32207480"},
+    {file = "pysequoia-0.1.36-cp39-cp39-musllinux_1_2_x86_64.whl", hash = "sha256:a3196e9803a1083c671ccdcb2916d0a799139bbf4c2cecab85e6ae9edbe9bb85"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-manylinux1_i686.manylinux_2_5_i686.whl", hash = "sha256:a4c6a23f05bc4f7cdb0d2160881281dd4b789dff4878257f7800f3b845678801"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:5c1eed007130cf00b7b779c568bc471eb82be45377458560da4f7a7f8aff9717"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:0d652374fd942c01a276d8afc9939c83a17db4e48b4114fa10fe787410ec4d19"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:42bc8e37b9631e3543d6da31ab8fca002f8f02dce1b740f543ab493239aae4d9"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:0687f6896d1fbd206b6a46102343f04843e7474ff05ff78e5a9e2a7fb2872c72"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:74a4168bd55c869287cc5d92b75eb6397c6122e9cd974dfb59ee2c0f4c4be477"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-musllinux_1_2_aarch64.whl", hash = "sha256:a04fc59a03e724d9b1a14b3d9a0838655440c0f9b3fe448f7047ef293bb006cb"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-musllinux_1_2_armv7l.whl", hash = "sha256:7e4e6de039d2ef5d26101c5a972676c11c86da3f8d8ab2acd6476c9802e863f8"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-musllinux_1_2_i686.whl", hash = "sha256:c55561863b05d9edf4a963c7b6c4924afb6f66a6dd38f117ae446fa552816f63"},
+    {file = "pysequoia-0.1.36-pp311-pypy311_pp73-musllinux_1_2_x86_64.whl", hash = "sha256:1510faaa7209f31082198af86f7792362be8a31879a6b086bc9565c04fab399f"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:ffd781fcfa9eeb07caa0ed352b172e62ce6f73bb326042dfe7fb655d9a1f7ef2"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:1a4b08616bdd92db58bed6aaa230de850f7911d456189f064325d32808cbe2d8"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:831974ff4ded5067c5166d04000bc8fdc0de9a47101dc9e4ac6c8cf7a4294215"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:2f6fc7815299afbe2bc57bafdbad372d0658c2598620bee2fd6a897d0ddc9f8d"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-musllinux_1_2_aarch64.whl", hash = "sha256:604e6ff2328845562016821af7af716039ce927a13239622253082f8131440a8"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-musllinux_1_2_armv7l.whl", hash = "sha256:93ca92124902ecff8e31016b2f8cbeed2c504b7379e408927440e26cfb227bff"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-musllinux_1_2_i686.whl", hash = "sha256:f97271d82c10ed05388235fc548497b4c416bff92f44482a968ee00ba1f69d25"},
+    {file = "pysequoia-0.1.36-pp312-pypy312_pp80-musllinux_1_2_x86_64.whl", hash = "sha256:92a10f41fb71c82df7a35bf256820a60a024bf19d040ee3db48b7ce9667b35f3"},
+    {file = "pysequoia-0.1.36.tar.gz", hash = "sha256:3e3f8d1e003cec0bf7b437d69f659c3d4ae784ac28b059580ef87fb56e8009d9"},
+]
+
+[[package]]
 name = "pytest"
 version = "9.1.1"
 description = "pytest: simple powerful testing with Python"
@@ -3483,4 +3633,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<4.0"
-content-hash = "352c0e55befe8bcdf62f6dbac7e61e0029c720c6eca6943184e12e56a6f601ea"
+content-hash = "10dccf12eb50d197372726c38524b3ab2079ba2b6b35f74e935af7dbd8bab3ac"

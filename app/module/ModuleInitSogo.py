@@ -7,7 +7,7 @@ from time import monotonic, sleep
 from packaging.version import InvalidVersion, Version
 
 from app import __version__
-from app.config.db.tables import ALL_TABLES, TABLE_SETTINGS
+from app.config.db.tables import ALL_TABLES, TABLE_SETTINGS, TABLES_CREATED_IF_MISSING
 from app.manager.cache.ClientRedis import ClientRedis
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
 from app.module.common_module import get_sogo6_database
@@ -91,6 +91,12 @@ class ModuleInitSogo:
             sogo_db_manager.create_several_table(ALL_TABLES)
             sogo_db_manager.close()
             return
+
+        tables_to_create = [table for table in TABLES_CREATED_IF_MISSING if table.name not in table_ok]
+        if tables_to_create:
+            logger.warning("SOGo tables %s are missing, creating them", [table.name for table in tables_to_create])
+            sogo_db_manager.create_several_table(tables_to_create)
+            table_ok, schema_errors = self._check_tables(sogo_db_manager)
 
         # Must be closed before the updates: on MariaDB, its read transaction would block their ALTER
         sogo_db_manager.close()

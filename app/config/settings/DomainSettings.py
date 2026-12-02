@@ -743,7 +743,8 @@ class MailSettings(SogoSchema):
     is_needed_by_ui = {"SOGO_D_MAIL_PURGE_ALLOW", "SOGO_D_MAIL_PURGE_MIN_DATE",
                        "SOGO_D_MAIL_FILTERING_ENABLED", "SOGO_D_VACATION_ENABLED",
                        "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS", "SOGO_D_FORWARD_ENABLED",
-                       "SOGO_D_NOTIFY_ENABLED", "SOGO_D_MAIL_MAX_RECIPIENT", "SOGO_D_MAIL_DRAFT_AUTOSAVE"}
+                       "SOGO_D_NOTIFY_ENABLED", "SOGO_D_MAIL_MAX_RECIPIENT", "SOGO_D_MAIL_DRAFT_AUTOSAVE",
+                       "SOGO_D_MAIL_SMIME_ENABLED", "SOGO_D_MAIL_PGP_ENABLED"}
 
     SOGO_D_MAIL_SERVER_TYPE = fields.String(load_default="imap", dump_default="imap", validate=validate.OneOf(('imap',))) #Could be jmap in the future...
     SOGO_D_IMAP_SERVER = fields.String() #Hostname or ip of the imap server
@@ -821,6 +822,14 @@ class MailSettings(SogoSchema):
     SOGO_D_MAIL_MAX_RECIPIENT = fields.Integer(load_default=0, dump_default=0, validate=validate.Range(min=0)) #0 means no limit
     SOGO_D_MAIL_CHECK_FROM = fields.Boolean(load_default=False, dump_default=False) #Make sogo check that the from is one of the user's mail (default, aliases, identities...)
 
+    #Mail signature and encryption. Disabled: no key import and no signed/encrypted sending, but the
+    #reading (verification, decryption) of received mails stays possible.
+    SOGO_D_MAIL_SMIME_ENABLED = fields.Boolean(load_default=False, dump_default=False) #Allow S/MIME (X.509 certificates)
+    SOGO_D_MAIL_PGP_ENABLED = fields.Boolean(load_default=False, dump_default=False) #Allow OpenPGP (PGP/MIME)
+    SOGO_D_MAIL_SMIME_TRUST_ANCHORS = fields.List(fields.String()) #PEM certificates of the trusted CAs, added to the system bundle
+    SOGO_D_MAIL_SMIME_USE_SYSTEM_CA = fields.Boolean(load_default=True, dump_default=True) #Trust the CAs of the system bundle
+    SOGO_D_MAIL_CRYPTO_MAX_MESSAGE_SIZE = fields.Integer(load_default=26214400, dump_default=26214400, validate=validate.Range(min=1024)) #Bytes. Bigger mails are neither signed/encrypted nor decrypted
+
     CA_PATH_FIELDS = ("SOGO_D_IMAP_CA_PATH", "SOGO_D_SIEVE_CA_PATH", "SOGO_D_SMTP_CA_PATH")
 
     @validates(*CA_PATH_FIELDS)
@@ -859,6 +868,7 @@ class MailSettings(SogoSchema):
         Convert path value to absolute path
         """
         return normalize_ca_paths(data, self.CA_PATH_FIELDS)
+
 
 class MailSettingsObj(SettingsObj):
     """
@@ -925,6 +935,11 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_MAIL_MAX_RECIPIENT: int = 0
     SOGO_D_SMTP_MASTER_FROM: str = ""
     SOGO_D_MAIL_CHECK_FROM: bool = False
+    SOGO_D_MAIL_SMIME_ENABLED: bool = False
+    SOGO_D_MAIL_PGP_ENABLED: bool = False
+    SOGO_D_MAIL_SMIME_TRUST_ANCHORS: list[str] = []
+    SOGO_D_MAIL_SMIME_USE_SYSTEM_CA: bool = True
+    SOGO_D_MAIL_CRYPTO_MAX_MESSAGE_SIZE: int = 26214400
 
     def get_mail_server_settings_for_type(self, type_server: str) -> dict:
         """

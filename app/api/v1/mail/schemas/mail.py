@@ -412,6 +412,83 @@ class MailRawResponseSchema(ApiBaseResponse):
         }
 
 
+class CertificateNameAttributeSchema(Schema):
+    """One attribute of a certificate subject or issuer"""
+    name = fields.String(required=True, metadata={"description": "snake_case name (common_name, country_name...), or the OID if unknown"})
+    oid = fields.String(required=True)
+    value = fields.String(required=True)
+
+
+class MailSignerCertificateSchema(Schema):
+    """Signer certificate (S/MIME) or public key (PGP)"""
+    emails = fields.List(fields.String(), required=True)
+    name = fields.String(required=True)
+    subject = fields.List(fields.Nested(CertificateNameAttributeSchema), required=True, metadata={"description": "S/MIME only"})
+    issuer = fields.List(fields.Nested(CertificateNameAttributeSchema), required=True, metadata={"description": "S/MIME only"})
+    serial_number = fields.String(allow_none=True, metadata={"description": "S/MIME only, hexadecimal"})
+    not_before = fields.String(allow_none=True, metadata={"description": "ISO 8601"})
+    not_after = fields.String(allow_none=True, metadata={"description": "ISO 8601, None if the key never expires"})
+    fingerprint = fields.String(required=True, metadata={"description": "SHA-256 (S/MIME) or OpenPGP fingerprint"})
+    key_algorithm = fields.String(allow_none=True, metadata={"description": "S/MIME only (RSA-4096, EC-secp256r1...)"})
+    user_ids = fields.List(fields.String(), required=True, metadata={"description": "PGP only"})
+    revoked = fields.Boolean(allow_none=True, metadata={"description": "PGP only"})
+
+
+class MailSignerSchema(Schema):
+    """Signer of a signed mail"""
+    protocol = fields.String(required=True, validate=validate.OneOf(["smime", "pgp"]))
+    status = fields.String(required=True, metadata={"description": "Same as crypto.signature.status of the mail detail"})
+    signed_at = fields.String(allow_none=True)
+    reason = fields.String(allow_none=True)
+    certificate = fields.Nested(MailSignerCertificateSchema, required=True)
+
+
+class MailSignerResponseSchema(ApiBaseResponse):
+    """
+    Schema for GET /mailboxes/<account_id>/folders/<path:folder_name>/mails/<mail_uid>/signer response
+    """
+    data = fields.Nested(MailSignerSchema, allow_none=True)
+
+    @classmethod
+    def example(cls) -> dict:
+        """Example response for the signer of a S/MIME signed mail.
+
+        :return: Example signer response
+        :rtype: dict
+        """
+        return {
+            "error_code": 0,
+            "error_msg": "",
+            "data": {
+                "protocol": "smime",
+                "status": "valid",
+                "signed_at": "2026-10-01T12:21:00+00:00",
+                "reason": None,
+                "certificate": {
+                    "emails": ["alice@example.com"],
+                    "name": "alice@example.com",
+                    "subject": [
+                        {"name": "country_name", "oid": "2.5.4.6", "value": "FR"},
+                        {"name": "organization_name", "oid": "2.5.4.10", "value": "Example SAS"},
+                        {"name": "common_name", "oid": "2.5.4.3", "value": "alice@example.com"},
+                    ],
+                    "issuer": [
+                        {"name": "country_name", "oid": "2.5.4.6", "value": "IE"},
+                        {"name": "organization_name", "oid": "2.5.4.10", "value": "Example CA Limited"},
+                        {"name": "common_name", "oid": "2.5.4.3", "value": "Example SMIME CA"},
+                    ],
+                    "serial_number": "1f2e3d4c",
+                    "not_before": "2026-01-01T00:00:00+00:00",
+                    "not_after": "2028-01-01T00:00:00+00:00",
+                    "fingerprint": "9b1c...e7",
+                    "key_algorithm": "RSA-4096",
+                    "user_ids": [],
+                    "revoked": None,
+                },
+            },
+        }
+
+
 class MailEditResponseSchema(ApiBaseResponse):
     """
     Schema for GET /mailboxes/<account_id>/folders/<path:folder_name>/mails/<mail_uid>/edit response.

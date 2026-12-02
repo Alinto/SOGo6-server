@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from app.auth.User import User
     from app.config.settings.DomainSettings import MailSettingsObj
     from app.config.settings.ProcessSetting import ProcessSetting
+    from app.module.mail.crypto.ModuleMailCrypto import ModuleMailCrypto
 
 
 REGISTRY_MANAGER: dict[str, str] = {
@@ -132,8 +133,12 @@ class ModuleMailOutgoing:
             client.login(conf["username"], conf["password"], conf.get("authname", ""))
         return client
 
-    def send_mail(self, account_id: str, mail_data: dict, extra_headers: dict | None = None) -> EmailMessage:
+    def send_mail(self, account_id: str, mail_data: dict, extra_headers: dict | None = None,
+                  crypto: ModuleMailCrypto | None = None) -> EmailMessage:
         """Send an email using the outgoing mail client associated with the given account.
+
+        Steps: MIME body (contents + attachments), then signature / encryption if asked (``crypto``
+        field of *mail_data* or account defaults), then the RFC 5322 headers on the outer envelope.
 
         :param account_id: The account ID to use for sending the email.
         :type account_id: str
@@ -144,10 +149,71 @@ class ModuleMailOutgoing:
             after the standard headers so they can never overwrite ``From``, ``To``,
             ``Subject``, ``Message-ID`` or ``Date``.
         :type extra_headers: dict | None
-        :return: The built EmailMessage that was sent.
+        :param crypto: Module used to sign / encrypt; None means the mail is sent as is.
+        :type crypto: ModuleMailCrypto | None
+        :return: The built EmailMessage that was sent (signed / encrypted if asked, so the copy
+            saved in Sent is too).
+        :rtype: EmailMessage
+        """
+        message = self._build_body(mail_data)
+        if crypto is not None:
+            protected = crypto.protect(account_id, mail_data, message)
+            if protected is not None:
+                message = protected
+        self._apply_headers(message, mail_data, extra_headers)
+
+        self.send_raw_message(account_id, message)
+        return message
+
+    @staticmethod
+    def _build_body(mail_data: dict) -> EmailMessage:
+        """Build the MIME body of a mail: text/plain (and text/html) + attachments, without RFC 5322 headers.
+
+        Every part is 7 bit (quoted-printable / base64) so its bytes do not change when serialized
+        again: needed when the body is signed.
+
+        :param mail_data: Dict containing all email fields (validated upstream).
+        :type mail_data: dict
+        :return: The body
         :rtype: EmailMessage
         """
         message = EmailMessage()
+        # --- Body: multipart/alternative if is_html is True, else text/plain only ---
+        body_text = mail_data["body"]
+        is_html = mail_data.get("is_html", True)
+
+        if is_html:
+            message.set_content(body_text, subtype="plain", cte="quoted-printable")
+            message.add_alternative(body_text, subtype="html", cte="quoted-printable")
+        else:
+            message.set_content(body_text, subtype="plain", cte="quoted-printable")
+
+        for attachment in (mail_data.get("attachments") or []):
+            try:
+                message.add_attachment(
+                    attachment["data"],
+                    filename=attachment.get("filename", "file"),
+                    maintype="application",
+                    subtype="octet-stream",
+                )
+            except KeyError as exc:
+                raise RequestException(
+                    err.ERROR_MISSING_ACTION_DATA.m,
+                    error=err.ERROR_MISSING_ACTION_DATA,
+                ) from exc
+        return message
+
+    @staticmethod
+    def _apply_headers(message: EmailMessage, mail_data: dict, extra_headers: dict | None) -> None:
+        """Set the RFC 5322 headers (From, To, Subject, Message-ID, Date...) on the outer message.
+
+        :param message: The message to send (body, possibly signed / encrypted)
+        :type message: EmailMessage
+        :param mail_data: Dict containing all email fields (validated upstream).
+        :type mail_data: dict
+        :param extra_headers: Extra headers, never overwrite the standard ones
+        :type extra_headers: dict | None
+        """
         message["From"] = mail_data["from_addr"]
         message["To"] = ", ".join(mail_data["to"])
         message["Subject"] = mail_data["subject"]
@@ -184,33 +250,6 @@ class ModuleMailOutgoing:
             for header_name, header_value in extra_headers.items():
                 if header_name not in message:
                     message[header_name] = header_value
-
-        # --- Body: multipart/alternative if is_html is True, else text/plain only ---
-        body_text = mail_data["body"]
-        is_html = mail_data.get("is_html", True)
-        
-        if is_html:
-            message.set_content(body_text, subtype="plain")
-            message.add_alternative(body_text, subtype="html")
-        else:
-            message.set_content(body_text, subtype="plain")
-
-        for attachment in (mail_data.get("attachments") or []):
-            try:
-                message.add_attachment(
-                    attachment["data"],
-                    filename=attachment.get("filename", "file"),
-                    maintype="application",
-                    subtype="octet-stream",
-                )
-            except KeyError as exc:
-                raise RequestException(
-                    err.ERROR_MISSING_ACTION_DATA.m,
-                    error=err.ERROR_MISSING_ACTION_DATA,
-                ) from exc
-
-        self.send_raw_message(account_id, message)
-        return message
 
     def send_raw_message(self, account_id: str, message: EmailMessage) -> None:
         """Send an already-built MIME message through the account's outgoing client.
