@@ -14,6 +14,43 @@ from app.utils.exceptions import AggravatedException
 if TYPE_CHECKING:
     from app.utils.db.Condition import Condition
 
+def check_ca_file(value: str, data_key: str) -> None:
+    """
+    Check that a *_CA_PATH setting, if set, is a readable file.
+
+    :param value: the path given in the settings
+    :type value: str
+    :param data_key: name of the setting, used in the error message
+    :type data_key: str
+    :raises ValidationError: if the file does not exist or cannot be read
+    """
+    if not value:
+        return
+
+    path = os.path.abspath(value)
+    if not os.path.isfile(path):
+        raise ValidationError(f"{data_key} cert file not found: {path}")
+    if not os.access(path, os.R_OK):
+        raise ValidationError(f"{data_key} cert file not readable: {path}")
+
+
+def normalize_ca_paths(data: dict, field_names: tuple[str, ...]) -> dict:
+    """
+    Convert the *_CA_PATH settings that are set to absolute paths.
+
+    :param data: loaded settings
+    :type data: dict
+    :param field_names: names of the CA path settings to normalize
+    :type field_names: tuple[str, ...]
+    :return: the same dict, modified in place
+    :rtype: dict
+    """
+    for field_name in field_names:
+        if data.get(field_name):
+            data[field_name] = os.path.abspath(data[field_name])
+    return data
+
+
 def get_all_domain_schemas() -> list[Type[SogoSchema]]:
     """
     Return a list with all Sogo Domain Schema classes
@@ -171,17 +208,19 @@ class UserSourceSettings(SogoSchema):
         "US_LDAP_ATTR_FIELD": ("US_TYPE", "ldap"),
         "US_LDAP_GROUP_CLASS": ("US_TYPE", "ldap"),
 
-        "US_DB_TYPE": ("US_TYPE", "sql"),
-        "US_DB_NAME": ("US_TYPE", "sql"),
-        "US_DB_TABLE": ("US_TYPE", "sql"),
-        "US_DB_USER": ("US_TYPE", "sql"),
-        "US_DB_PASS": ("US_TYPE", "sql"),
-        "US_DB_HOST": ("US_TYPE", "sql"),
-        "US_DB_PORT": ("US_TYPE", "sql"),
-        "US_DB_ENCRYPTION": ("US_TYPE", "sql"),
-        "US_DB_ENCODING": ("US_TYPE", "sql"),
-        "US_DB_FIELD_PWD": ("US_TYPE", "sql"),
-        "US_DB_PREPEND_PWD_SCHEME": ("US_TYPE", "sql"),
+        "US_DB_TYPE": ("US_TYPE", "db"),
+        "US_DB_NAME": ("US_TYPE", "db"),
+        "US_DB_TABLE": ("US_TYPE", "db"),
+        "US_DB_USER": ("US_TYPE", "db"),
+        "US_DB_PASS": ("US_TYPE", "db"),
+        "US_DB_HOST": ("US_TYPE", "db"),
+        "US_DB_PORT": ("US_TYPE", "db"),
+        "US_DB_ENCRYPTION": ("US_TYPE", "db"),
+        "US_DB_CHECK_CERT": ("US_DB_ENCRYPTION", True),
+        "US_DB_CA_PATH": ("US_DB_ENCRYPTION", True),
+        "US_DB_ENCODING": ("US_TYPE", "db"),
+        "US_DB_FIELD_PWD": ("US_TYPE", "db"),
+        "US_DB_PREPEND_PWD_SCHEME": ("US_TYPE", "db"),
         "US_DB_PWD_POLICY": ("US_CAN_AUTH", True),
         "US_DB_PWD_LEN_MIN": ("US_DB_PWD_POLICY", True),
         "US_DB_PWD_LEN_MAX": ("US_DB_PWD_POLICY", True),
@@ -257,8 +296,8 @@ class UserSourceSettings(SogoSchema):
     US_LDAP_HOSTNAME = fields.String() #Hostname or ip of the ldap server
     US_LDAP_PORT = fields.Integer(load_default=390, dump_default=390, validate=validate.Range(min=1, max=65535))
     US_LDAP_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
-    US_LDAP_CHECK_CERT = fields.String(load_default="legacy", dump_default="legacy", validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check, legacy -> do not set option, none -> no check
-    US_LDAP_CA_PATH    = fields.String() #path to the ca cert in case of trusted
+    US_LDAP_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check, legacy -> do not set option (libldap/ldap.conf default), none -> no check
+    US_LDAP_CA_PATH    = fields.String() #path to the ca cert in case of trusted (replaces the system CAs)
     US_LDAP_BIND_DN      = fields.String() #The bind DN used to authentify against the ldap server
     US_LDAP_BIND_DN_PWD  = fields.String() #The password for the bindDN
     US_LDAP_BASE_DN    = fields.String() #Example: 'dc=example,dc=com'
@@ -285,7 +324,9 @@ class UserSourceSettings(SogoSchema):
     US_DB_PASS = fields.String()
     US_DB_HOST = fields.String()
     US_DB_PORT = fields.Integer()
-    US_DB_ENCRYPTION = fields.Boolean(load_default=False, dump_default=False)
+    US_DB_ENCRYPTION = fields.Boolean(load_default=False, dump_default=False) #Require TLS. False: TLS used only if the server offers it, never verified
+    US_DB_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check cert and hostname, legacy/none -> no check
+    US_DB_CA_PATH    = fields.String() #path to the ca cert in case of trusted (postgresql: replaces the system CAs, mysql: added to them)
     US_DB_ENCODING = fields.String(dump_default='utf8', load_default='utf8')
     US_DB_FIELD_PWD            = fields.String(dump_default='c_password', load_default='c_password') # Name of the column with the user password
     US_DB_PREPEND_PWD_SCHEME = fields.Boolean(load_default=False, dump_default=False) #IS the password stored in the db with the shceme like this '{scheme)encryptedValue'
@@ -338,29 +379,21 @@ class UserSourceSettings(SogoSchema):
     US_RESOURCE_MULTIBOOKING = fields.String() #sqldap field where to check how much time a resource can be booked simultaneously
     US_RESOURCE_EXTRA_INFO = fields.String() #TODO add moreflexibility and let the admin tell how it should be shwon? sqladp field to show when doing autocompletion (will be "cn <extra> mail")
 
-    @validates("US_LDAP_CA_PATH")
-    def validate_ca_path(self, value: str) -> None:
-        """
-        If ca path is provided, check this is an asbolute path to a file.
-        """
-        if not value:
-            return
+    CA_PATH_FIELDS = ("US_LDAP_CA_PATH", "US_DB_CA_PATH")
 
-        path = os.path.abspath(value)
-
-        if not os.path.isfile(path):
-            raise ValidationError(f"US_LDAP_CA_PATH cert file not found: {path}")
-        if not os.access(path, os.R_OK):
-            raise ValidationError(f"US_LDAP_CA_PATH cert file not readable: {path}")
+    @validates(*CA_PATH_FIELDS)
+    def validate_ca_path(self, value: str, data_key: str) -> None:
+        """
+        If ca path is provided, check this is a readable file.
+        """
+        check_ca_file(value, data_key)
 
     @post_load
     def normalize_path(self, data: dict, **kwargs: Any) -> dict:
         """
         Convert path value to absolute path
         """
-        if data.get("US_LDAP_CA_CERT_FILE"):
-            data["US_LDAP_CA_CERT_FILE"] = os.path.abspath(data["US_LDAP_CA_CERT_FILE"])
-        return data
+        return normalize_ca_paths(data, self.CA_PATH_FIELDS)
 
 class UserSourceSettingsObj(SettingsObj):
     """
@@ -375,7 +408,7 @@ class UserSourceSettingsObj(SettingsObj):
     US_LDAP_HOSTNAME: str = ""
     US_LDAP_PORT: int = 390
     US_LDAP_ENCRYPTION: str = "None"
-    US_LDAP_CHECK_CERT: str = "legacy"
+    US_LDAP_CHECK_CERT: str = cs.CERT_TRUSTED
     US_LDAP_CA_PATH: str = ""
     US_LDAP_BIND_DN: str = ""
     US_LDAP_BIND_DN_PWD: str = ""
@@ -407,6 +440,8 @@ class UserSourceSettingsObj(SettingsObj):
     US_DB_HOST: str = ""
     US_DB_PORT: int = 5432
     US_DB_ENCRYPTION: bool = False
+    US_DB_CHECK_CERT: str = cs.CERT_TRUSTED
+    US_DB_CA_PATH: str = ""
     US_DB_ENCODING: str = 'utf8'
     US_DB_FIELD_PWD: str = 'c_password'
     US_DB_PREPEND_PWD_SCHEME: bool = False
@@ -476,6 +511,8 @@ class UserSourceSettingsObj(SettingsObj):
                     "ldap_bind_as_user": self.US_LDAP_BIND_AS_USER,
                     "ldap_pwd_policy": self.US_LDAP_PWD_POLICY,
                     "ldap_filter": us_filter,
+                    "ldap_check_cert": self.US_LDAP_CHECK_CERT,
+                    "ldap_ca_path": self.US_LDAP_CA_PATH,
                     # self.US_LDAP_PWD_UPDATE_SAMBA,
                     # self.US_LDAP_QUERY_TIMEOUT,
                     # self.US_LDAP_ATTR_FIELD,
@@ -491,6 +528,8 @@ class UserSourceSettingsObj(SettingsObj):
                     "db_host": self.US_DB_HOST,
                     "db_port": self.US_DB_PORT,
                     "db_ssl":  self.US_DB_ENCRYPTION,
+                    "db_check_cert": self.US_DB_CHECK_CERT,
+                    "db_ca_path": self.US_DB_CA_PATH,
                     "db_enc":  self.US_DB_ENCODING
                 },
                 "db_table": self.US_DB_TABLE,
@@ -606,12 +645,16 @@ class MailSettings(SogoSchema):
         "SOGO_D_IMAP_PORT": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
         "SOGO_D_IMAP_ENCRYPTION": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
         "SOGO_D_IMAP_AUTH_MECH": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
+        "SOGO_D_IMAP_CHECK_CERT": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
+        "SOGO_D_IMAP_CA_PATH": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
 
         "SOGO_D_MAIL_FILTERING_TYPE": ("SOGO_D_MAIL_FILTERING_ENABLED", True),
         "SOGO_D_SIEVE_SERVER": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_SIEVE_PORT": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_SIEVE_ENCRYPTION": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_SIEVE_AUTH_MECH": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
+        "SOGO_D_SIEVE_CHECK_CERT": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
+        "SOGO_D_SIEVE_CA_PATH": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_SIEVE_FOLDER_ENCODING": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_SIEVE_HEADER": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_SIEVE_FOOTER": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
@@ -635,6 +678,8 @@ class MailSettings(SogoSchema):
         "SOGO_D_SMTP_PORT": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
         "SOGO_D_SMTP_ENCRYPTION": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
         "SOGO_D_SMTP_AUTH_MECH": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
+        "SOGO_D_SMTP_CHECK_CERT": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
+        "SOGO_D_SMTP_CA_PATH": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
         "SOGO_D_SMTP_MASTER_ENABLED": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
         "SOGO_D_SMTP_MASTER_LOGIN": ("SOGO_D_SMTP_MASTER_ENABLED", True),
         "SOGO_D_SMTP_MASTER_PWD": ("SOGO_D_SMTP_MASTER_ENABLED", True),
@@ -651,6 +696,8 @@ class MailSettings(SogoSchema):
     SOGO_D_IMAP_PORT = fields.Integer(load_default=143, dump_default=143, validate=validate.Range(min=1, max=65535))
     SOGO_D_IMAP_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
     SOGO_D_IMAP_AUTH_MECH =  fields.String(load_default="login", dump_default="login", validate=validate.OneOf(('login', 'plain', 'xoauth2')))
+    SOGO_D_IMAP_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check cert and hostname, legacy/none -> no check
+    SOGO_D_IMAP_CA_PATH = fields.String() #path to the ca cert in case of trusted (replaces the system CAs)
     SOGO_D_MAIL_INBOX = fields.String(load_default="INBOX", dump_default="INBOX") #Name of the inbox folder, cannot be change by user
     SOGO_D_MAIL_SENT = fields.String(load_default="Sent", dump_default="Sent") #Name of the Sent folder
     SOGO_D_MAIL_DRAFT = fields.String(load_default="Drafts", dump_default="Drafts") #Name of the Draft folder
@@ -668,6 +715,8 @@ class MailSettings(SogoSchema):
     SOGO_D_SIEVE_PORT = fields.Integer(load_default=4190 , dump_default=4190 , validate=validate.Range(min=1, max=65535))
     SOGO_D_SIEVE_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
     SOGO_D_SIEVE_AUTH_MECH =  fields.String(load_default="None", dump_default="None", validate=validate.OneOf(('None', 'plain', 'xoauth2'))) #None: let the server choose the mechanism
+    SOGO_D_SIEVE_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check cert and hostname, legacy/none -> no check
+    SOGO_D_SIEVE_CA_PATH = fields.String() #path to the ca cert in case of trusted (replaces the system CAs)
     SOGO_D_SIEVE_FOLDER_ENCODING = fields.String(load_default="utf-7", dump_default="utf-7", validate=validate.OneOf(('utf-7', 'utf-8')))
     SOGO_D_SIEVE_HEADER = fields.String() #Sieve script that will be set for each user sieve script at the top level
     SOGO_D_SIEVE_FOOTER = fields.String() #Sieve script that will be set for each user sieve script at the bottom level
@@ -694,6 +743,8 @@ class MailSettings(SogoSchema):
     SOGO_D_SMTP_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
 
     SOGO_D_SMTP_AUTH_MECH =  fields.String(load_default="None", dump_default="None", validate=validate.OneOf(('None', 'plain', 'xoauth2', 'oauthbearer')))
+    SOGO_D_SMTP_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check cert and hostname, legacy/none -> no check
+    SOGO_D_SMTP_CA_PATH = fields.String() #path to the ca cert in case of trusted (replaces the system CAs)
 
     SOGO_D_SMTP_MASTER_ENABLED = fields.Boolean(load_default=False, dump_default=False) #Use a master account for system message (notif, event) instead of using the user account
     SOGO_D_SMTP_MASTER_FROM = fields.Email() #Custom from used for system message (password recovery for now)
@@ -710,6 +761,21 @@ class MailSettings(SogoSchema):
     SOGO_D_MAIL_MAX_RECIPIENT = fields.Integer(load_default=0, dump_default=0, validate=validate.Range(min=0)) #0 means no limit
     SOGO_D_MAIL_CHECK_FROM = fields.Boolean(load_default=False, dump_default=False) #Make sogo check that the from is one of the user's mail (default, aliases, identities...)
 
+    CA_PATH_FIELDS = ("SOGO_D_IMAP_CA_PATH", "SOGO_D_SIEVE_CA_PATH", "SOGO_D_SMTP_CA_PATH")
+
+    @validates(*CA_PATH_FIELDS)
+    def validate_ca_path(self, value: str, data_key: str) -> None:
+        """
+        If ca path is provided, check this is a readable file.
+        """
+        check_ca_file(value, data_key)
+
+    @post_load
+    def normalize_path(self, data: dict, **kwargs: Any) -> dict:
+        """
+        Convert path value to absolute path
+        """
+        return normalize_ca_paths(data, self.CA_PATH_FIELDS)
 
 class MailSettingsObj(SettingsObj):
     """
@@ -721,6 +787,8 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_IMAP_PORT: int = 143
     SOGO_D_IMAP_ENCRYPTION: str = "None"
     SOGO_D_IMAP_AUTH_MECH: str = "login"
+    SOGO_D_IMAP_CHECK_CERT: str = cs.CERT_TRUSTED
+    SOGO_D_IMAP_CA_PATH: str = ""
     SOGO_D_SOFT_EMAIL_QUOTA: int = 10000
     SOGO_D_MAIL_INBOX: str = "INBOX"
     SOGO_D_MAIL_SENT: str = "Sent"
@@ -737,6 +805,8 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_SIEVE_PORT: int = 4190
     SOGO_D_SIEVE_ENCRYPTION: str = "None"
     SOGO_D_SIEVE_AUTH_MECH: str = "None"
+    SOGO_D_SIEVE_CHECK_CERT: str = cs.CERT_TRUSTED
+    SOGO_D_SIEVE_CA_PATH: str = ""
     SOGO_D_SIEVE_FOLDER_ENCODING: str = "utf-7"
     SOGO_D_SIEVE_HEADER: str = ""
     SOGO_D_SIEVE_FOOTER: str = ""
@@ -760,6 +830,8 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_SMTP_PORT: int = 587
     SOGO_D_SMTP_ENCRYPTION: str = "None"
     SOGO_D_SMTP_AUTH_MECH: str = "None"
+    SOGO_D_SMTP_CHECK_CERT: str = cs.CERT_TRUSTED
+    SOGO_D_SMTP_CA_PATH: str = ""
     SOGO_D_SMTP_MASTER_ENABLED: bool = False
     SOGO_D_SMTP_MASTER_LOGIN: str = ""
     SOGO_D_SMTP_MASTER_PWD: str = ""
@@ -786,6 +858,8 @@ class MailSettingsObj(SettingsObj):
                 "port": self.SOGO_D_IMAP_PORT,
                 "encryption": self.SOGO_D_IMAP_ENCRYPTION,
                 "auth_mech": self.SOGO_D_IMAP_AUTH_MECH,
+                "check_cert": self.SOGO_D_IMAP_CHECK_CERT,
+                "ca_path": self.SOGO_D_IMAP_CA_PATH,
                 "folders_map": {
                     cs.MAIL_FOLDER_INBOX: self.SOGO_D_MAIL_INBOX,
                     cs.MAIL_FOLDER_SENT: self.SOGO_D_MAIL_SENT,
@@ -810,7 +884,8 @@ class MailSettingsObj(SettingsObj):
                 "port": self.SOGO_D_SIEVE_PORT,
                 "encryption": self.SOGO_D_SIEVE_ENCRYPTION,
                 "auth_mech": self.SOGO_D_SIEVE_AUTH_MECH,
-                
+                "check_cert": self.SOGO_D_SIEVE_CHECK_CERT,
+                "ca_path": self.SOGO_D_SIEVE_CA_PATH,
             }
         raise AggravatedException(err.ERROR_CONFIG_WRONG_MAIL_FILTERING.m, err.ERROR_CONFIG_WRONG_MAIL_FILTERING)
 

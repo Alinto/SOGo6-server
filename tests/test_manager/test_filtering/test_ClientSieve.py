@@ -2,11 +2,12 @@
 Tests unitaires pour ClientSieve (Manager layer).
 Ces tests utilisent des mock objects pour simuler les réponses ManageSieve.
 """
+import ssl
 import pytest
 from unittest import mock
-from sievelib.managesieve import Error as SieveError
+from sievelib.managesieve import Client, Error as SieveError
 
-from app.manager.mail.ClientSieve import ClientSieve, SIEVE_MASTER_SCRIPT
+from app.manager.mail.ClientSieve import ClientSieve, SIEVE_MASTER_SCRIPT, _TlsSieveClient
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
 from app.utils.constants import (
@@ -117,7 +118,7 @@ class TestClientSieveInit:
 class TestConnect:
     def test_connect_plain_creates_client(self):
         client = make_client(encryption=cs.SOCKET_ENC_PLAIN)
-        with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
             MockClient.return_value = FakeSieveConnection()
             client.connect()
         assert client.connected is True
@@ -125,17 +126,29 @@ class TestConnect:
 
     def test_connect_implicit_tls_creates_client(self):
         client = make_client(encryption=cs.SOCKET_ENC_IMPLICIT_TLS)
-        with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
             MockClient.return_value = FakeSieveConnection()
             client.connect()
         assert client.connected is True
 
     def test_connect_explicit_tls_creates_client(self):
         client = make_client(encryption=cs.SOCKET_ENC_EXPLICIT_TLS)
-        with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
             MockClient.return_value = FakeSieveConnection()
             client.connect()
         assert client.connected is True
+
+    @pytest.mark.parametrize("check_cert, verify_mode", [
+        (cs.CERT_TRUSTED, ssl.CERT_REQUIRED),
+        (cs.CERT_NONE, ssl.CERT_NONE),
+    ])
+    def test_connect_passes_ssl_context_for_check_cert(self, check_cert, verify_mode):
+        client = ClientSieve(server="sieve.example.com", port=4190, encryption=cs.SOCKET_ENC_EXPLICIT_TLS,
+                             auth_mech="plain", check_cert=check_cert)
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
+            client.connect()
+        context = MockClient.call_args.args[2]
+        assert context.verify_mode == verify_mode
 
     def test_connect_unknown_encryption_raises_bug_exception(self):
         client = make_client(encryption="UNKNOWN_ENC")
@@ -1412,7 +1425,7 @@ class TestSetMergedFilters:
 def test_connect_plain_success():
     """Test successful connection with PLAIN encryption."""
     client = make_client(encryption=cs.SOCKET_ENC_PLAIN)
-    with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+    with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
         MockClient.return_value = FakeSieveConnection()
         client.connect()
     assert client.connected is True
@@ -1551,3 +1564,31 @@ def test_set_merged_filters_not_authenticated_raises():
     client.connection = None
     with pytest.raises(BugException):
         client.set_merged_filters({})
+
+
+# ===========================================================================
+# Tests: _TlsSieveClient (our SSL context inside sievelib)
+# ===========================================================================
+
+class TestTlsSieveClient:
+    def test_sievelib_private_method_still_exists(self):
+        """Guard for sievelib upgrades: the overridden private method must keep its name"""
+        assert hasattr(Client, "_Client__enable_ssl")
+        assert _TlsSieveClient._Client__enable_ssl is not Client._Client__enable_ssl
+
+    def test_enable_ssl_uses_our_context(self):
+        context = mock.MagicMock()
+        sieve_client = _TlsSieveClient("sieve.example.com", 4190, context)
+        raw_sock = mock.MagicMock()
+        sieve_client.sock = raw_sock
+        sieve_client._Client__enable_ssl()
+        context.wrap_socket.assert_called_once_with(raw_sock, server_hostname="sieve.example.com")
+        assert sieve_client.sock is context.wrap_socket.return_value
+
+    def test_enable_ssl_error_raises_sieve_error(self):
+        context = mock.MagicMock()
+        context.wrap_socket.side_effect = ssl.SSLCertVerificationError("certificate verify failed")
+        sieve_client = _TlsSieveClient("sieve.example.com", 4190, context)
+        sieve_client.sock = mock.MagicMock()
+        with pytest.raises(SieveError, match="SSL error"):
+            sieve_client._Client__enable_ssl()

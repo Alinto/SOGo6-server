@@ -112,7 +112,10 @@ class ModuleMail:
                 "server": ext_account_config["server"],
                 "port": ext_account_config["port"],
                 "encryption": ext_account_config["encryption"],
-                "auth_mech": ext_account_config["auth_mech"]
+                "auth_mech": ext_account_config["auth_mech"],
+                # External server chosen by the user: always verified against the system CAs
+                "check_cert": cs.CERT_TRUSTED,
+                "ca_path": "",
             }
             #TODO How to handle folder type for external account ?? By name?
             user_mail_conf["args"]["folders_map"] = self.mail_settings.get_mail_server_settings_for_type("imap")["folders_map"]

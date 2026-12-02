@@ -72,6 +72,8 @@ class ModuleMailOutgoing:
                     "port": self.mail_settings.SOGO_D_SMTP_PORT,
                     "encryption": self.mail_settings.SOGO_D_SMTP_ENCRYPTION,
                     "auth_mech": self.mail_settings.SOGO_D_SMTP_AUTH_MECH,
+                    "check_cert": self.mail_settings.SOGO_D_SMTP_CHECK_CERT,
+                    "ca_path": self.mail_settings.SOGO_D_SMTP_CA_PATH,
                 }
             else:
                 # sendmail and future mechanisms: no connection args needed
@@ -97,6 +99,9 @@ class ModuleMailOutgoing:
                 "port": outgoing_conf["port"],
                 "encryption": outgoing_conf["encryption"],
                 "auth_mech": outgoing_conf["auth_mech"],
+                # External server chosen by the user: always verified against the system CAs
+                "check_cert": cs.CERT_TRUSTED,
+                "ca_path": "",
             }
 
         return conf

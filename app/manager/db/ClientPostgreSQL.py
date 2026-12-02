@@ -17,9 +17,35 @@ from app.utils.db.Condition import (Condition, EqualCondition, NotEqualCondition
                                     JoinClause, Order)
 from app.utils.db.FullTextValue import FullTextValue
 from app.utils import errors as err
+from app.utils import constants as cs
 from app.utils.exceptions import RequestException, BugException
 from app.utils.logger.logger import logger, logger_sql
 from .ClientSQL import ClientSQL
+
+
+def get_ssl_params(db_ssl: bool, check_cert: str, ca_path: str) -> dict[str, str]:
+    """
+    Return the libpq TLS connection parameters for these settings.
+
+    * db_ssl False: no parameter, the libpq default applies (sslmode=prefer, not verified).
+    * db_ssl True + trusted: sslmode=verify-full (certificate and hostname), against ca_path
+      or the system CAs (sslrootcert=system, libpq >= 16).
+    * db_ssl True + legacy/none: sslmode=require (TLS mandatory, not verified).
+
+    :param db_ssl: TLS is required
+    :type db_ssl: bool
+    :param check_cert: one of cs.CERT_OPTIONS
+    :type check_cert: str
+    :param ca_path: CA bundle used with trusted
+    :type ca_path: str
+    :return: keyword arguments for psycopg.connect
+    :rtype: dict[str, str]
+    """
+    if not db_ssl:
+        return {}
+    if check_cert == cs.CERT_TRUSTED:
+        return {"sslmode": "verify-full", "sslrootcert": ca_path or "system"}
+    return {"sslmode": "require"}
 
 
 # Text search configuration used to convert full-text values to tsvector at write time and to
@@ -232,16 +258,20 @@ class ClientPostgreSQL(ClientSQL):
     Class to connect, read and write into a sql database
     """
 
-    def __init__(self, db_user: str, db_pwd: str, db_host: str, db_port: int,  db_ssl: bool, db_enc: str, db_name:str = "sogo"):
+    def __init__(self, db_user: str, db_pwd: str, db_host: str, db_port: int,  db_ssl: bool, db_enc: str, db_name:str = "sogo",
+                 db_check_cert: str = cs.CERT_TRUSTED, db_ca_path: str = ""):
         """
         Init the PostgreSQL client.
         It shouldn't raise any Exception as SOGo will instantiate the object but not necessarily use it right on spot
+
+        db_ssl False keeps the libpq default (sslmode=prefer: TLS if the server offers it, never verified).
+        db_ssl True requires TLS, verified (verify-full) with db_check_cert trusted, not verified otherwise.
+        See https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-SSLMODE
         """
         self.conn_string: str      = f"postgresql://{quote_plus(db_user)}:{quote_plus(db_pwd)}@{db_host}:{db_port}/{db_name}?client_encoding={db_enc}"
         self.safe_conn_string: str = f"postgresql://SOGO_P_DB_USER:SOGO_P_DB_PWD@{db_host}:{db_port}/{db_name}?client_encoding={db_enc}"
         self.db_conn: psycopg.Connection | None = None
-
-        #TODO for db_ssl, see sslmode https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-PARAMKEYWORDS
+        self.ssl_params: dict[str, Any] = get_ssl_params(db_ssl, db_check_cert, db_ca_path)
 
     def connect(self) -> None:
         """
@@ -249,7 +279,7 @@ class ClientPostgreSQL(ClientSQL):
         """
         #TODO: put in redis the number of failed connection, after a threshold, do not attempt and raise a Aggravated exception
         try:
-            self.db_conn = psycopg.connect(self.conn_string, connect_timeout=5)
+            self.db_conn = psycopg.connect(self.conn_string, connect_timeout=5, **self.ssl_params)
         except (OperationalError, Error) as e:
             logger.error("Cannot connect to %s reason: %s", self.safe_conn_string, repr(e))
             raise RequestException("Postgresql database connection error") from e

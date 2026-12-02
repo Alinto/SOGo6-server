@@ -4,6 +4,7 @@ Ces tests utilisent des mock objects pour simuler les réponses SMTP.
 """
 import pytest
 import smtplib
+import ssl
 from email.message import EmailMessage
 from socket import timeout as sock_timeout, gaierror
 from ssl import SSLError
@@ -61,9 +62,10 @@ class FakeSMTPConnection:
             raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
         return (250, b"smtp.example.com Hello")
 
-    def starttls(self) -> tuple:
+    def starttls(self, context=None) -> tuple:
         if self.starttls_should_fail:
             raise smtplib.SMTPException("STARTTLS failed")
+        self.starttls_context = context
         return (220, b"Ready to start TLS")
 
     def docmd(self, cmd: str, args: str = "") -> tuple:
@@ -148,6 +150,26 @@ class TestConnect:
             client.connect()
         assert client.connected is True
         assert client.connection is fake_conn
+
+    def test_connect_explicit_tls_verifies_by_default(self):
+        """Default check_cert is trusted: the STARTTLS context checks cert and hostname"""
+        client = make_client(encryption=cs.SOCKET_ENC_EXPLICIT_TLS)
+        fake_conn = FakeSMTPConnection()
+        with mock.patch("app.manager.outgoing.ClientSmtp.smtplib.SMTP", return_value=fake_conn):
+            client.connect()
+        assert fake_conn.starttls_context.verify_mode == ssl.CERT_REQUIRED
+        assert fake_conn.starttls_context.check_hostname is True
+
+    def test_connect_implicit_tls_check_cert_none(self):
+        """check_cert none: the SMTP_SSL context does not verify"""
+        client = ClientSmtp(server="smtp.example.com", port=465, encryption=cs.SOCKET_ENC_IMPLICIT_TLS,
+                            auth_mech="plain", check_cert=cs.CERT_NONE)
+        fake_conn = FakeSMTPConnection()
+        with mock.patch("app.manager.outgoing.ClientSmtp.smtplib.SMTP_SSL", return_value=fake_conn) as smtp_ssl:
+            client.connect()
+        context = smtp_ssl.call_args.kwargs["context"]
+        assert context.verify_mode == ssl.CERT_NONE
+        assert context.check_hostname is False
 
     def test_connect_unknown_encryption_raises_bug_exception(self):
         client = make_client(encryption="UNKNOWN_ENC")

@@ -97,7 +97,10 @@ class ProcessSetting(FlaskConfig):
     SOGO_P_DB_PASS: str = "admin"
     SOGO_P_DB_HOST: str = "localhost"
     SOGO_P_DB_PORT: int = Field(5432, ge=1, le=65535)
-    SOGO_P_DB_SSL: bool = False
+    SOGO_P_DB_SSL: bool = False #Require TLS. False: TLS used only if the server offers it, never verified
+    # Certificate check when SOGO_P_DB_SSL is true: trusted -> check cert and hostname, legacy/none -> no check
+    SOGO_P_DB_CHECK_CERT: Annotated[Literal["trusted", "legacy", "none"], BeforeValidator(_lowercase)] = Field("trusted")
+    SOGO_P_DB_CA_PATH: str = "" #CA cert used with trusted (postgresql: replaces the system CAs, mysql: added to them)
     SOGO_P_DB_ENC: str  = "utf8" #encoding, needed or autodetected ?
 
     # Backend selecting the ClientStorage implementation (ClientStorage<Type>): database, local, webdav...
@@ -173,6 +176,8 @@ class ProcessSetting(FlaskConfig):
             "db_host": self.SOGO_P_DB_HOST,
             "db_port": self.SOGO_P_DB_PORT,
             "db_ssl":  self.SOGO_P_DB_SSL,
+            "db_check_cert": self.SOGO_P_DB_CHECK_CERT,
+            "db_ca_path": self.SOGO_P_DB_CA_PATH,
             "db_enc":  self.SOGO_P_DB_ENC,
             "db_name": self.SOGO_P_DB_NAME
         }

@@ -1,6 +1,8 @@
 from __future__ import annotations
 from typing import Callable, TypeVar, ParamSpec
 import re
+import socket
+import ssl
 from socket import timeout as sock_timeout, gaierror, error as sock_error
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -15,6 +17,7 @@ from app.manager.mail.ClientFiltering import ClientFiltering
 from app.utils import errors as err
 from app.utils import constants as cs
 from app.utils.datetime.DateTimeUtils import parse_vacation_datetime
+from app.utils.tls import create_ssl_context
 
 
 P = ParamSpec("P")
@@ -121,6 +124,31 @@ class VacationConditions:
         )
 
 
+class _TlsSieveClient(Client):
+    """
+    sievelib Client using our SSL context for TLS (SSL and STARTTLS).
+
+    sievelib hard-codes ``ssl.create_default_context()`` in its private ``Client.__enable_ssl``,
+    so a self-signed server could never be used and no CA bundle could be given.
+    The method is name-mangled (``_Client__enable_ssl``): defining it here overrides it for
+    every call made by sievelib. Checked with sievelib 1.6.0: keep it in sync on upgrade.
+    """
+    sock: socket.socket  # declared by sievelib in __init__, re-declared for mypy
+
+    def __init__(self, srvaddr: str, srvport: int, ssl_context: ssl.SSLContext) -> None:
+        super().__init__(srvaddr, srvport)
+        self._ssl_context = ssl_context
+
+    def _Client__enable_ssl(self, keyfile: str | None = None, certfile: str | None = None) -> None:  # pylint: disable=invalid-name
+        """Wrap the socket with our SSL context (same contract as sievelib's private method)."""
+        if certfile is not None:
+            self._ssl_context.load_cert_chain(certfile, keyfile=keyfile)
+        try:
+            self.sock = self._ssl_context.wrap_socket(self.sock, server_hostname=self.srvhostname)
+        except ssl.SSLError as e:
+            raise SieveError(f"SSL error: {e}") from e
+
+
 class ClientSieve(ClientFiltering):
     """
     Sieve (ManageSieve) client implementation for Dovecot using sievelib.
@@ -130,7 +158,8 @@ class ClientSieve(ClientFiltering):
     # Note: "copy" is NOT a command, it's a flag on fileinto (:copy) and requires the "copy" extension
     BUILTIN_SIEVE_COMMANDS = {"redirect", "keep", "discard", "stop"}
 
-    def __init__(self, server: str, port: int, encryption: str, auth_mech: str) -> None:
+    def __init__(self, server: str, port: int, encryption: str, auth_mech: str,
+                 check_cert: str = cs.CERT_TRUSTED, ca_path: str = "") -> None:
         """
         Initialize the Sieve client.
 
@@ -142,12 +171,18 @@ class ClientSieve(ClientFiltering):
         :type encryption: str
         :param auth_mech: Authentication mechanism (SOGO_D_SIEVE_AUTH_MECH), e.g. "plain", "xoauth2"
         :type auth_mech: str
+        :param check_cert: Certificate check policy with TLS, one of cs.CERT_OPTIONS (SOGO_D_SIEVE_CHECK_CERT)
+        :type check_cert: str
+        :param ca_path: CA bundle used with cs.CERT_TRUSTED instead of the system CAs (SOGO_D_SIEVE_CA_PATH)
+        :type ca_path: str
         """
         super().__init__()
         self.server    = server
         self.port      = port
         self.encryption = encryption
         self.auth_mech  = auth_mech
+        self.check_cert = check_cert
+        self.ca_path = ca_path
 
         self.connection: Client | None = None
 
@@ -168,7 +203,7 @@ class ClientSieve(ClientFiltering):
                 err.ERROR_CONFIG_ERROR,
             )
 
-        self.connection = Client(self.server, self.port)
+        self.connection = _TlsSieveClient(self.server, self.port, create_ssl_context(self.check_cert, self.ca_path))
         self.connected = True
         logger_sieve.info(
             "Sieve client initialised for %s:%d (encryption=%s)", self.server, self.port, self.encryption

@@ -127,7 +127,7 @@ class ClientLdap(ClientUserSource):
                  ldap_bind_as_user:bool = False,
                  ldap_filter: Condition.Condition|None = None,
                  ldap_pwd_policy:bool = False,
-                 ldap_check_cert:str = cs.CERT_LEGACY,
+                 ldap_check_cert:str = cs.CERT_TRUSTED,
                  ldap_ca_path:str = ""
                  ) -> None:
         super().__init__()
@@ -222,28 +222,44 @@ class ClientLdap(ClientUserSource):
 
         if self.enc == cs.SOCKET_ENC_IMPLICIT_TLS:
             uri_with_scheme = f"ldaps://{self.host}:{self.port}"
-            if self.ca_path:
-                ldap.set_option(ldap.OPT_X_TLS_CACERTFILE, self.ca_path)
-            if self.check_cert == cs.CERT_TRUSTED:
-                ldap.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
-            elif self.check_cert == cs.CERT_NONE:
-                ldap.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
         else:
             uri_with_scheme = f"ldap://{self.host}:{self.port}"
 
         try:
             self.ldap_conn = ldap.initialize(uri_with_scheme, trace_level=trace_level)
+            # Not sur if mandatory. I don't know if some sogo users stiil used ldap2 version
+            self.ldap_conn.protocol_version = ldap.VERSION3
+
+            if self.enc in (cs.SOCKET_ENC_IMPLICIT_TLS, cs.SOCKET_ENC_EXPLICIT_TLS):
+                self._set_tls_options()
+
+            if self.enc == cs.SOCKET_ENC_EXPLICIT_TLS:
+                self.ldap_conn.start_tls_s()
         except ldap.LDAPError as e:
             logger_ldap.error("Cannot connect to the ldap server (%s) because %s", self.host, e)
             raise exc.RequestException(f"Cannot connect to the ldap server ({self.host})", error=err.ERROR_LDAP_CANNOT_CONNECT) from e
 
-        # Not sur if mandatory. I don't know if some sogo users stiil used ldap2 version
-        self.ldap_conn.protocol_version = ldap.VERSION3
-
-        if self.enc == cs.SOCKET_ENC_EXPLICIT_TLS:
-            self.ldap_conn.start_tls_s()
-
         self.connected = True
+
+    def _set_tls_options(self) -> None:
+        """
+        Set the certificate check options on this connection only.
+
+        The options are set on the connection object, not globally with ldap.set_option,
+        so two user sources with different settings do not override each other.
+        legacy: set nothing, libldap uses its defaults (ldap.conf, TLS_REQCERT).
+        OPT_X_TLS_NEWCTX must be set last: it creates the TLS context with the options above.
+        """
+        if self.ldap_conn is None or self.check_cert == cs.CERT_LEGACY:
+            return
+
+        if self.check_cert == cs.CERT_TRUSTED:
+            self.ldap_conn.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
+            if self.ca_path:
+                self.ldap_conn.set_option(ldap.OPT_X_TLS_CACERTFILE, self.ca_path)
+        elif self.check_cert == cs.CERT_NONE:
+            self.ldap_conn.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
+        self.ldap_conn.set_option(ldap.OPT_X_TLS_NEWCTX, 0)
 
     def _bind(self, bind_dn:str, bind_pwd:str, use_admin:bool = True, throw_error: bool = True) -> tuple[bool, Any]:
         """

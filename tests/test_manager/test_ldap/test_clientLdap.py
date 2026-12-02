@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import ldap
 import pytest
@@ -251,34 +251,62 @@ class TestConnect:
         c.connect()
         assert init.call_args.args[0] == "ldaps://ldap.example.org:636"
 
-    def test_implicit_tls_trusted_cert_and_ca(self, monkeypatch):
-        monkeypatch.setattr(mod.ldap, "initialize", MagicMock())
-        set_option = MagicMock()
-        monkeypatch.setattr(mod.ldap, "set_option", set_option)
-        c = make_client(
-            ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS,
-            ldap_check_cert=cs.CERT_TRUSTED,
-            ldap_ca_path="/tmp/ca.pem",
-        )
+    @pytest.mark.parametrize("enc", [cs.SOCKET_ENC_IMPLICIT_TLS, cs.SOCKET_ENC_EXPLICIT_TLS])
+    def test_tls_trusted_cert_and_ca(self, monkeypatch, enc):
+        """Options are set on the connection (not globally), for ldaps and StartTLS, NEWCTX last"""
+        init = MagicMock()
+        global_set_option = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        monkeypatch.setattr(mod.ldap, "set_option", global_set_option)
+        c = make_client(ldap_enc=enc, ldap_check_cert=cs.CERT_TRUSTED, ldap_ca_path="/tmp/ca.pem")
         c.connect()
-        set_option.assert_any_call(ldap.OPT_X_TLS_CACERTFILE, "/tmp/ca.pem")
-        set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
+        conn_set_option = init.return_value.set_option
+        conn_set_option.assert_any_call(ldap.OPT_X_TLS_CACERTFILE, "/tmp/ca.pem")
+        conn_set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
+        assert conn_set_option.call_args_list[-1] == call(ldap.OPT_X_TLS_NEWCTX, 0)
+        global_set_option.assert_not_called()
+
+    def test_tls_options_set_before_start_tls(self, monkeypatch):
+        """With StartTLS, the TLS context must be ready before start_tls_s"""
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_enc=cs.SOCKET_ENC_EXPLICIT_TLS, ldap_check_cert=cs.CERT_TRUSTED)
+        c.connect()
+        names = [name for name, _args, _kwargs in init.return_value.mock_calls]
+        assert names.index("start_tls_s") > max(i for i, n in enumerate(names) if n == "set_option")
 
     def test_implicit_tls_no_cert_check(self, monkeypatch):
-        monkeypatch.setattr(mod.ldap, "initialize", MagicMock())
-        set_option = MagicMock()
-        monkeypatch.setattr(mod.ldap, "set_option", set_option)
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
         c = make_client(ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS, ldap_check_cert=cs.CERT_NONE)
         c.connect()
-        set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
+        init.return_value.set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
 
     def test_implicit_tls_legacy_does_not_touch_cert_option(self, monkeypatch):
-        monkeypatch.setattr(mod.ldap, "initialize", MagicMock())
-        set_option = MagicMock()
-        monkeypatch.setattr(mod.ldap, "set_option", set_option)
+        init = MagicMock()
+        global_set_option = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        monkeypatch.setattr(mod.ldap, "set_option", global_set_option)
         c = make_client(ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS, ldap_check_cert=cs.CERT_LEGACY)
         c.connect()
-        set_option.assert_not_called()
+        init.return_value.set_option.assert_not_called()
+        global_set_option.assert_not_called()
+
+    def test_plain_does_not_touch_cert_option(self, monkeypatch):
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_enc="None", ldap_check_cert=cs.CERT_TRUSTED, ldap_ca_path="/tmp/ca.pem")
+        c.connect()
+        init.return_value.set_option.assert_not_called()
+
+    def test_start_tls_error_raises_request_exception(self, monkeypatch):
+        init = MagicMock()
+        init.return_value.start_tls_s.side_effect = ldap.CONNECT_ERROR("certificate verify failed")
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_enc=cs.SOCKET_ENC_EXPLICIT_TLS)
+        with pytest.raises(exc.RequestException):
+            c.connect()
+        assert c.connected is not True
 
     def test_explicit_tls_calls_start_tls(self, monkeypatch):
         init = MagicMock()

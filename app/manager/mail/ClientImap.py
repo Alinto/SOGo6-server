@@ -19,6 +19,7 @@ from app.manager.mail.ClientMailServer import ClientMailServer
 from app.utils import errors as err
 from app.utils import constants as cs
 from app.utils.strings import quote, unquote, imap_join_folders, escape_imap_string
+from app.utils.tls import create_ssl_context
 
 # Maximum debug output from imaplib
 if logger_imap.level < WARNING:
@@ -474,17 +475,21 @@ class ClientImap(ClientMailServer):
     IMAP client implementation for Dovecot using imaplib.
     """
 
-    def __init__(self, server: str, port: int, encryption: str, auth_mech: str, folders_map: dict) -> None:
+    def __init__(self, server: str, port: int, encryption: str, auth_mech: str, folders_map: dict,
+                 check_cert: str = cs.CERT_TRUSTED, ca_path: str = "") -> None:
         """
         Initialize the IMAP client.
 
         folders_map is a dict that map folder type (inbox, sent, ...) to the folder name
+        check_cert and ca_path set how the server certificate is checked with TLS (see app.utils.tls)
         """
         super().__init__()
         self.server = server
         self.port   = port
         self.encryption = encryption
         self.auth_mech  = auth_mech
+        self.check_cert = check_cert
+        self.ca_path = ca_path
         self.folders_map_type_to_name = folders_map
         self.folders_map_name_to_type = {v: k for k, v in folders_map.items()}
         if len(self.folders_map_type_to_name) != len(self.folders_map_name_to_type):
@@ -516,10 +521,11 @@ class ClientImap(ClientMailServer):
 
             elif self.encryption == cs.SOCKET_ENC_EXPLICIT_TLS:
                 self.connection = imaplib.IMAP4(self.server, self.port)
-                self.connection.starttls()
+                self.connection.starttls(ssl_context=create_ssl_context(self.check_cert, self.ca_path))
 
             elif self.encryption == cs.SOCKET_ENC_IMPLICIT_TLS:
-                self.connection = imaplib.IMAP4_SSL(self.server, self.port)
+                self.connection = imaplib.IMAP4_SSL(self.server, self.port,
+                                                    ssl_context=create_ssl_context(self.check_cert, self.ca_path))
             else:
                 raise BugException(f"Unknown encryption given {self.encryption}")
             self.connected = True

@@ -8,12 +8,14 @@ from mysql.connector import Error, ProgrammingError
 
 from app.manager.db.ClientMySQL import (
     ClientMySQL,
+    get_ssl_config,
     str_to_varchar,
     list_to_json,
     table_to_query,
     condition_to_query,
 )
 from app.utils.exceptions import RequestException, BugException
+from app.utils import constants as cs
 from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
 from app.utils.db.Table import Table, Column, Index
 
@@ -544,3 +546,42 @@ def test_client_close(mock_db: MockerFixture):
     assert client.db_conn is not None
     client.close()
     # Connection should be closed
+
+
+@pytest.mark.parametrize("db_ssl, check_cert, ca_path, expected", [
+    (False, cs.CERT_TRUSTED, "/ca.pem", {}),
+    (True, cs.CERT_TRUSTED, "", {"ssl_verify_cert": True, "ssl_verify_identity": True}),
+    (True, cs.CERT_TRUSTED, "/ca.pem", {"ssl_verify_cert": True, "ssl_verify_identity": True, "ssl_ca": "/ca.pem"}),
+    (True, cs.CERT_NONE, "/ca.pem", {"ssl_verify_cert": False, "ssl_verify_identity": False}),
+    (True, cs.CERT_LEGACY, "", {"ssl_verify_cert": False, "ssl_verify_identity": False}),
+])
+def test_get_ssl_config(db_ssl, check_cert, ca_path, expected):
+    """TLS options given to mysql.connector for each setting combination"""
+    assert get_ssl_config(db_ssl, check_cert, ca_path) == expected
+
+
+def test_client_ssl_options_in_conn_config():
+    client = ClientMySQL(db_user="u", db_pwd="p", db_host="h", db_port=3306, db_ssl=True, db_enc="utf8",
+                         db_check_cert=cs.CERT_TRUSTED, db_ca_path="/ca.pem")
+    assert client.conn_config["ssl_verify_cert"] is True
+    assert client.conn_config["ssl_ca"] == "/ca.pem"
+
+
+def test_client_connect_refuses_plain_when_tls_required(mocker: MockerFixture):
+    """Without verification, mysql.connector falls back to plain text if the server has no TLS: refused"""
+    plain_conn = mock.MagicMock(is_secure=False)
+    mocker.patch("mysql.connector.connect", return_value=plain_conn)
+    client = ClientMySQL(db_user="u", db_pwd="p", db_host="h", db_port=3306, db_ssl=True, db_enc="utf8",
+                         db_check_cert=cs.CERT_NONE)
+    with pytest.raises(RequestException, match="TLS is required"):
+        client.connect()
+    plain_conn.close.assert_called_once()
+    assert client.db_conn is None
+
+
+def test_client_connect_accepts_plain_when_tls_not_required(mocker: MockerFixture):
+    plain_conn = mock.MagicMock(is_secure=False)
+    mocker.patch("mysql.connector.connect", return_value=plain_conn)
+    client = ClientMySQL(db_user="u", db_pwd="p", db_host="h", db_port=3306, db_ssl=False, db_enc="utf8")
+    client.connect()
+    assert client.db_conn is plain_conn
