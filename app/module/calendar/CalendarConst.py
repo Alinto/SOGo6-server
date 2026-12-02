@@ -25,6 +25,10 @@ MAX_EVENT_TITLE_LENGTH: int = 500
 MAX_EVENT_LOCATION_LENGTH: int = 500
 MAX_EVENT_DESCRIPTION_LENGTH: int = 10000
 
+# Prefixes of the names of the properties an event or a task carries but the calendar module does not model: they are
+# kept in its extra_properties, with their parameters, and written back. None or empty keeps every one of them.
+EXTRA_PROPERTIES_PREFIXES: tuple[str, ...] | None = ("X-",)
+
 # Maximum size in bytes for a downloaded ICS feed.
 MAX_ICS_BYTES: int = 10 * 1024 * 1024
 

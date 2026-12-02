@@ -4,10 +4,11 @@ import base64
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
-from icalendar import Calendar
+from icalendar import Calendar, Parameters
 
+from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
 from app.module.calendar.model.enums.ComponentType import ComponentType
-from app.module.calendar.serializer.IcalConst import COMP_VALARM, COMP_VEVENT, COMP_VTODO
+from app.module.calendar.serializer.IcalConst import COMP_VALARM, COMP_VEVENT, COMP_VTODO, EVENT_MAPPED_PROPS
 from app.module.calendar.serializer.ParserIcal import ParserIcal
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
@@ -406,7 +407,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
     def _extract_participant_fields(self, vevent: Any) -> _ParticipantFields:
         """
         Extract ORGANIZER, ATTENDEE, ATTACH, CATEGORIES, RELATED-TO,
-        and X-* extension properties.
+        and the properties kept in extra_properties (see _extra_properties).
         """
         organizer: CalOrganizer | None = None
         org_prop = vevent.get("organizer")
@@ -426,20 +427,48 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
                     relation_type=_RELTYPE_MAP.get(reltype, RelationType.PARENT),
                 ))
 
-        extra_properties: dict[str, str] = {}
-        for prop_name, prop_val in vevent.property_items():
-            if prop_name.startswith("X-"):
-                extra_properties[prop_name] = str(prop_val)
-
         return _ParticipantFields(
             organizer=organizer,
             attendees=[self._parse_attendee(p) for p in self._get_multi(vevent, "attendee")],
             attachments=[self._parse_attach(p) for p in self._get_multi(vevent, "attach")],
             categories=self._extract_categories(vevent),
             related_to=related_to,
-            extra_properties=extra_properties,
+            extra_properties=self._extra_properties(vevent),
             uid_parent_split=uid_parent_split,
         )
+
+    def _extra_properties(self, component: Any) -> dict[str, str]:
+        """
+        Return the properties of a VEVENT or a VTODO not read into the fields of the event (EVENT_MAPPED_PROPS), named
+        by one of the prefixes of EXTRA_PROPERTIES_PREFIXES, or all of them without prefixes. The ones of its VALARM are
+        not its own, nor the status of Outlook of an event that show_as gives.
+
+        The key is the name of the property, followed by its parameters when it has some
+        ("X-ALT-DESC;FMTTYPE=text/html"), the value is its value in iCalendar: CalEventSerializerIcal writes them back
+        as received. A TZID is left out: it would name a VTIMEZONE the calendar does not write. A property repeated
+        with the same parameters is kept once.
+        """
+        # The status of Outlook of an event, when _MS_BUSYSTATUS_MAP knows it, is its show_as, which the serializer
+        # writes
+        status_mapped: bool = (
+            component.name == COMP_VEVENT
+            and self._get_str(component, "x-microsoft-cdo-busystatus").upper() in _MS_BUSYSTATUS_MAP
+        )
+        extra_properties: dict[str, str] = {}
+        for name, value in component.items():
+            named: bool = not EXTRA_PROPERTIES_PREFIXES or name.startswith(EXTRA_PROPERTIES_PREFIXES)
+            if name in EVENT_MAPPED_PROPS or not named or (status_mapped and name == "X-MICROSOFT-CDO-BUSYSTATUS"):
+                continue
+            for prop in value if isinstance(value, list) else [value]:
+                params: Parameters = Parameters({key: val for key, val in prop.params.items() if key != "TZID"})
+                head: str = f"{name};{self._ical_text(params.to_ical())}" if params else name
+                extra_properties[head] = self._ical_text(prop.to_ical())
+        return extra_properties
+
+    @staticmethod
+    def _ical_text(value: bytes | str) -> str:
+        """Return a value written in iCalendar as text: the library writes some of them as bytes, others as text."""
+        return value.decode("utf-8") if isinstance(value, bytes) else value
 
     # Component parsers
 

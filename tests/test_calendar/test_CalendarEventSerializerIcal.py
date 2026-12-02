@@ -23,6 +23,7 @@ from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFreque
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 
@@ -764,3 +765,69 @@ def test_valarm_email_downgrades_to_display_without_recipients(serializer):
 def test_valarm_display_description_uses_event_title(serializer):
     lines = _unfolded_lines(serializer.serialize(_event_with_reminder(ReminderMethod.POPUP)))
     assert "DESCRIPTION:Standup" in lines[lines.index("BEGIN:VALARM"):]
+
+
+# ========== Tests for extra_properties ==========
+
+
+def test_extra_properties(serializer, minimal_event):
+    minimal_event.extra_properties = {
+        "X-ALT-DESC;FMTTYPE=text/html": "<p>a\\, b</p>",
+        "X-MS-OLK-ORIGINALSTART;TZID=Europe/Paris": "20240315T100000",
+        "X-NOT-VALID;A": "v",
+        "X-LINE": "a\r\nX-INJECTED:b",
+        "X-BAD\r\nX-INJECTED": "v",
+        "ORGANIZER": "mailto:boss@example.org",
+        "GEO": "48.85;2.35",
+    }
+    output = serializer.serialize(minimal_event)
+    assert _has_line(output, "X-ALT-DESC;FMTTYPE=text/html:<p>a\\, b</p>")
+    assert _has_line(output, "X-MS-OLK-ORIGINALSTART:20240315T100000")
+    for left_out in ("X-NOT-VALID", "X-LINE", "X-INJECTED", "boss@example.org", "GEO"):
+        assert left_out not in output
+
+
+def test_extra_properties_unfiltered(serializer, minimal_event, monkeypatch):
+    monkeypatch.setattr("app.module.calendar.serializer.CalEventSerializerIcal.EXTRA_PROPERTIES_PREFIXES", None)
+    minimal_event.extra_properties = {"GEO": "48.85;2.35", "organizer": "mailto:boss@example.org", "begin": "VEVENT"}
+    output = serializer.serialize(minimal_event)
+    assert _has_line(output, "GEO:48.85;2.35")
+    assert "boss@example.org" not in output
+    assert output.count("BEGIN:VEVENT") == 1
+
+
+def test_extra_properties_outlook_status(serializer):
+    ics = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:status@test.com\r\n"
+        "DTSTART:20240315T090000Z\r\n"
+        "DTEND:20240315T100000Z\r\n"
+        "X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    event = CalEventDeserializerIcal().deserialize(ics)
+    event.show_as = ShowAs.OUT_OF_OFFICE
+    output = serializer.serialize(event)
+    assert _has_line(output, "X-MICROSOFT-CDO-BUSYSTATUS:OOF")
+    assert "TENTATIVE" not in output
+
+
+def test_extra_property_uri(serializer):
+    line = 'X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE="Home":geo:48.85,2.35'
+    ics = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:uri@test.com\r\n"
+        "DTSTART:20240315T090000Z\r\n"
+        "DTEND:20240315T100000Z\r\n"
+        f"{line}\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    assert _has_line(serializer.serialize(CalEventDeserializerIcal().deserialize(ics)), line)

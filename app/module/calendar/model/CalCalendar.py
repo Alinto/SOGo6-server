@@ -83,7 +83,8 @@ class CalCalendar:  # pylint: disable=too-many-instance-attributes,invalid-name
     calscale: str | None = None
     # RFC 5546 §1.4 METHOD - iTIP method (REQUEST, REPLY, CANCEL...) for iMIP messages
     method: str | None = None
-    # Catch-all for non-standard VCALENDAR-level X-* properties
+    # Catch-all for non-standard VCALENDAR-level X-* properties, by name, the value as text (without the parameters
+    # kept with the ones of an event)
     extra_properties: dict[str, str] = field(default_factory=dict)
 
     created_at: datetime | None = None

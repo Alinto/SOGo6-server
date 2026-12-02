@@ -489,3 +489,42 @@ def test_priority_clamped_to_rfc_range(deserializer):
     ics_below = _ICAL_PRIORITY.replace("PRIORITY:5", "PRIORITY:-3")
     assert deserializer.deserialize(ics_above).priority == 9
     assert deserializer.deserialize(ics_below).priority == 0
+
+
+# ========== Tests for the properties kept in extra_properties ==========
+
+ICAL_EXTRA = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//Test//EN\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:extra@test.com\r\n"
+    "DTSTART:20240315T090000Z\r\n"
+    "DTEND:20240315T100000Z\r\n"
+    "X-MICROSOFT-CDO-BUSYSTATUS:WORKINGELSEWHERE\r\n"
+    "X-APPLE-CALENDAR-COLOR:#FF0000\r\n"
+    "GEO:48.85;2.35\r\n"
+    "X-ALT-DESC;FMTTYPE=text/html:<p>a\\, b</p>\r\n"
+    "X-MS-OLK-ORIGINALSTART;TZID=Europe/Paris:20240315T100000\r\n"
+    "BEGIN:VALARM\r\n"
+    "ACTION:DISPLAY\r\n"
+    "TRIGGER:-PT15M\r\n"
+    "X-WR-ALARMUID:alarm-1\r\n"
+    "END:VALARM\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+EXTRA = {
+    "X-MICROSOFT-CDO-BUSYSTATUS": "WORKINGELSEWHERE",
+    "X-ALT-DESC;FMTTYPE=text/html": "<p>a\\, b</p>",
+    "X-MS-OLK-ORIGINALSTART": "20240315T100000",
+}
+
+
+def test_extra_properties(deserializer):
+    assert deserializer.deserialize(ICAL_EXTRA).extra_properties == EXTRA
+
+
+def test_extra_properties_unfiltered(deserializer, monkeypatch):
+    monkeypatch.setattr("app.module.calendar.serializer.CalEventDeserializerIcal.EXTRA_PROPERTIES_PREFIXES", None)
+    assert deserializer.deserialize(ICAL_EXTRA).extra_properties == EXTRA | {"GEO": "48.85;2.35"}

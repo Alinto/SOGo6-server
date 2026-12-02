@@ -107,7 +107,8 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
     # RFC 5545 §3.8.2.1 (COMPLETED) - VTODO only
     completed_at: datetime | None = None
 
-    # Catch-all for X-* and other non-standard properties
+    # Properties not modelled, kept as received (see CalEventDeserializerIcal): the name followed by its parameters,
+    # the value in iCalendar
     extra_properties: dict[str, str] = field(default_factory=dict)
 
     # RFC 5545 §3.8.7.1 (CREATED)

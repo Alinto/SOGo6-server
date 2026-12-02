@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from icalendar import Alarm, Calendar, Component, Event, Todo, vBinary, vCalAddress, vRecur, vText
+from icalendar import Alarm, Calendar, Component, Event, Parameters, Todo, vBinary, vCalAddress, vRecur, vText
 
+from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.EnvelopeIcal import EnvelopeIcal
+from app.module.calendar.serializer.IcalConst import EVENT_MAPPED_PROPS
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalOrganizer import CalOrganizer
@@ -92,6 +95,9 @@ _RELTYPE_OUT: dict[RelationType, str] = {
     RelationType.SIBLING: "SIBLING",
 }
 
+# Name of a property (RFC 5545 section 3.1): letters, digits and dashes
+_PROPERTY_NAME: re.Pattern[str] = re.compile(r"[A-Za-z0-9-]+")
+
 
 class CalEventSerializerIcal(CalEventSerializer[str]):
     """
@@ -155,8 +161,7 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
         self._add_attachments(vevent, event)
         self._add_conference(vevent, event)
         self._add_alarms(vevent, event)
-        for prop_name, prop_value in event.extra_properties.items():
-            vevent.add(prop_name, prop_value)
+        self._add_extra_properties(vevent, event)
         return vevent
 
     def _build_vtodo(self, event: CalEvent) -> Todo:
@@ -173,8 +178,7 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             vtodo.add("percent-complete", event.percent_complete)
         if event.completed_at is not None:
             vtodo.add("completed", event.completed_at)
-        for prop_name, prop_value in event.extra_properties.items():
-            vtodo.add(prop_name, prop_value)
+        self._add_extra_properties(vtodo, event)
         return vtodo
 
     # Property group builders
@@ -289,6 +293,32 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
         """Add ATTACH properties for each attachment."""
         for attach in event.attachments:
             self._add_attach(vevent, attach)
+
+    def _add_extra_properties(self, component: Component, event: CalEvent) -> None:
+        """Add the properties kept in extra_properties (see CalEventDeserializerIcal._extra_properties): the name of the
+        property, its parameters after the name in the key, its value in iCalendar, read again with the type of the
+        property. A property that cannot be written is left out, as a TZID: it would name a VTIMEZONE the calendar does
+        not write."""
+        for key, value in event.extra_properties.items():
+            name, _, params = key.partition(";")
+            name = name.upper()
+            if not self._writable(name=name, text=key + value):
+                logger_calendar.warning("Extra property of event %s left out: name not kept, or line break", event.uid)
+                continue
+            try:
+                parameters: Parameters = Parameters.from_ical(params) if params else Parameters()
+                parameters.pop("TZID", None)
+                component.add(name, component.types_factory.from_ical(name, value), parameters=parameters)
+            except ValueError:
+                logger_calendar.warning("Extra property of event %s left out: not valid in iCalendar", event.uid)
+
+    @staticmethod
+    def _writable(name: str, text: str) -> bool:
+        """Return whether an extra property may be written: a name CalEventDeserializerIcal keeps, made of the
+        characters of a name in iCalendar, and no line break in its key or its value."""
+        named: bool = not EXTRA_PROPERTIES_PREFIXES or name.startswith(EXTRA_PROPERTIES_PREFIXES)
+        kept: bool = named and name not in EVENT_MAPPED_PROPS and bool(_PROPERTY_NAME.fullmatch(name))
+        return kept and "\r" not in text and "\n" not in text
 
     def _add_conference(self, vevent: Component, event: CalEvent) -> None:
         """Add X-CONFERENCE extension properties from conference_data."""
