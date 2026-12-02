@@ -98,18 +98,6 @@ def apply_tz(dt: datetime, tz_name: str) -> str | None:
         return None
 
 
-def anchor_to_tz(dt: datetime, tz_name: str) -> str | None:
-    """Return the UTC date and time of dt, not converted, in the given IANA timezone, as an ISO 8601 string with UTC
-    offset: the dates of an all-day event, at midnight UTC, are the same days in every timezone.
-
-    Returns None when tz_name is unknown or malformed.
-    """
-    try:
-        return to_utc(dt).replace(tzinfo=ZoneInfo(tz_name)).isoformat()
-    except (ZoneInfoNotFoundError, KeyError, ValueError):
-        return None
-
-
 def parse_iso(value: str | None) -> datetime | None:
     """Parse an ISO 8601 string into a tz-aware UTC datetime, or None when absent.
 

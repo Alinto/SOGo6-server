@@ -23,4 +23,3 @@ class CalEventReminder:  # pylint: disable=too-many-instance-attributes
     # Owner of the parent calendar. Populated by the repository so the periodic email-reminder sweep
     # (cross-user) knows whom to notify; left at its default on the per-user path, which already knows.
     user_uid: str | None = None
-    all_day: bool | None = None

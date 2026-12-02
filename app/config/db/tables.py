@@ -204,7 +204,7 @@ Key queries:
 # uid: RFC 5545 UID — unique per (calendar_id, uid); same uid appears in multiple calendars for iMIP copies (organizer + each attendee has their own row)
 # component_type: domain type of the component — 'event', 'task', 'journal'; maps to RFC 5545 VEVENT/VTODO/VJOURNAL in the iCal layer
 # date_start: DTSTART in UTC — lower bound for date range queries
-# date_end: DTEND in UTC for VEVENT/VJOURNAL, DUE in UTC for VTODO; all-day events store the end as given, exclusive as DTEND in RFC 5545 (midnight UTC of the day after the last one)
+# date_end: DTEND in UTC for VEVENT/VJOURNAL, DUE in UTC for VTODO; all-day events store the end as given, exclusive as DTEND in RFC 5545 (the UTC instant of the midnight after the last day, in the time zone of the client)
 # show_as: RFC 5545 TRANSP — 'busy' (OPAQUE) or 'free' (TRANSPARENT) or 'out-of-office' / 'tentative' (Microsoft extensions); used in FreeBusy queries
 # is_recurring: TRUE when the event has an RRULE; discriminator for the dual SQL range
 #   strategy — date_end_recurrence alone cannot serve this role because unbounded recurring series have date_end_recurrence = NULL, same as non-recurring events

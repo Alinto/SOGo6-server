@@ -313,50 +313,12 @@ def test_dates_with_tz_both_timezones(serializer):
     assert d["date_start_tz_calendar"] == "2026-06-10T05:00:00-04:00"
 
 
-@pytest.mark.parametrize(("timezone_name", "start", "end"), [
-    ("UTC", "2026-03-28T00:00:00+00:00", "2026-03-31T00:00:00+00:00"),
-    ("Europe/Paris", "2026-03-28T00:00:00+01:00", "2026-03-31T00:00:00+02:00"),
-    ("America/New_York", "2026-03-28T00:00:00-04:00", "2026-03-31T00:00:00-04:00"),
-    ("Pacific/Auckland", "2026-03-28T00:00:00+13:00", "2026-03-31T00:00:00+13:00"),
-])
-def test_dates_with_tz_all_day_keeps_its_days(serializer, timezone_name, start, end):
-    event = CalEvent(
-        uid="u@e.com", title="T",
-        date_start=datetime(2026, 3, 28, tzinfo=_UTC),
-        date_end=datetime(2026, 3, 31, tzinfo=_UTC),
-        all_day=True,
-        timezone=timezone_name,
-        calendar_timezone=timezone_name,
-    )
-    assert serializer.serialize(event)["dates_with_tz"] == {
-        "date_start_tz_event": start,
-        "date_end_tz_event": end,
-        "date_start_tz_calendar": start,
-        "date_end_tz_calendar": end,
-    }
-
-
-def test_dates_with_tz_all_day_keeps_the_time_stored(serializer):
-    event = CalEvent(
-        uid="u@e.com", title="T",
-        date_start=datetime(2026, 3, 27, 23, tzinfo=_UTC),
-        date_end=datetime(2026, 3, 30, 23, 59, 59, tzinfo=_UTC),
-        all_day=True,
-        timezone="Europe/Paris",
-    )
-    d = serializer.serialize(event)["dates_with_tz"]
-    assert d["date_start_tz_event"] == "2026-03-27T23:00:00+01:00"
-    assert d["date_end_tz_event"] == "2026-03-30T23:59:59+02:00"
-
-
-@pytest.mark.parametrize("all_day", [False, True])
 @pytest.mark.parametrize("timezone_name", ["Not/ATimezone", "/freeassociation.sourceforge.net/Europe/Paris"])
-def test_dates_with_tz_unknown_timezone_returns_none(serializer, timezone_name, all_day):
+def test_dates_with_tz_unknown_timezone_returns_none(serializer, timezone_name):
     event = CalEvent(
         uid="u@e.com", title="T",
         date_start=datetime(2026, 1, 1, tzinfo=_UTC),
         date_end=datetime(2026, 1, 1, 1, tzinfo=_UTC),
-        all_day=all_day,
         timezone=timezone_name,
     )
     d = serializer.serialize(event)["dates_with_tz"]
