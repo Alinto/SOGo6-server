@@ -60,7 +60,9 @@ if TYPE_CHECKING:
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
     from app.module.calendar.source.CalendarSource import CalendarSource
 
-
+# Apologize for the looong class content. This needs rework !
+#TODO : Shorten ModuleCalendar class
+# pylint: disable=too-many-lines
 class ModuleCalendar:  # pylint: disable=too-many-public-methods
     """Module for calendar and event operations."""
 
