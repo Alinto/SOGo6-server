@@ -163,6 +163,7 @@ class FakeUser:
         self.domain = uid.split("@")[-1]
         self.source_id = "source1"
         self.authenticated = authenticated
+        self.domain = uid.split("@")[1] if "@" in uid else ""
 
 
 ANONYMOUS_USER = FakeUser("anonymous", "anonymous", authenticated=False)
@@ -230,6 +231,8 @@ def patch_modules_on_interface(monkeypatch, fake_module_auth, fake_module_user_p
         "app.interface.auth.InterfaceAuthUser.ModuleAdminConfig",
         FakeModuleAdminConfig
     )
+    # Class-level tracking: reset so a value from a previous test cannot leak
+    monkeypatch.setattr(FakeModuleAdminConfig, "get_one_domain_setting_args", None)
 
 
 # ========== Tests for get_login_mech ==========
@@ -448,6 +451,8 @@ def test_plain_login_create_user_profile(monkeypatch):
     assert status_code == 200
     assert fake_profile.create_user_profile_args is not None
     assert fake_profile.create_user_profile_args.uid == "newuser@example.com"
+    # The settings of the user's domain are read to create the new profile
+    assert FakeModuleAdminConfig.get_one_domain_setting_args == "example.com"
     assert interface._module_calendar.create_personal_calendar_args == "newuser@example.com"  # pylint: disable=protected-access
     # The user's preferred timezone is forwarded to the default calendar.
     assert interface._module_calendar.create_personal_calendar_timezone == "Europe/Paris"  # pylint: disable=protected-access
