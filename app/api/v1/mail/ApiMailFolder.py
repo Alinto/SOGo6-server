@@ -11,8 +11,8 @@ from app.config.settings.DomainSettings import UserModuleSettings
 from app.utils.api.is_async import async_endpoint, AsyncQueryArgsSchema
 from app.interface.mail.InterfaceApiMailFolder import InterfaceApiMailFolder
 from app.utils.api.ApiBaseResponse import create_api_base_response
-from app.utils.api.share import is_share_any_auth_forbidden
-from app.utils.errors import ERROR_FOLDER_SHARING_DISABLED, ERROR_SHARE_ANY_AUTH_DISABLED
+from app.utils.api.share import is_export_forbidden, is_export_request, is_share_any_auth_forbidden
+from app.utils.errors import ERROR_FOLDER_EXPORT_DISABLED, ERROR_FOLDER_SHARING_DISABLED, ERROR_SHARE_ANY_AUTH_DISABLED
 from app.utils.logger.logger import logger_api
 from .schemas.folder import (
     FolderCreateSchema,
@@ -65,12 +65,17 @@ def init_mail_config() -> ResponseReturnValue | None:
             logger_api.debug("Access denied for %s: mail folder sharing is disabled", request.path)
             return create_api_base_response(None, ERROR_FOLDER_SHARING_DISABLED)
 
+    if is_export_request() and is_export_forbidden("mail"):
+        logger_api.debug("Access denied for %s: mail folder export is disabled", request.path)
+        return create_api_base_response(None, ERROR_FOLDER_EXPORT_DISABLED)
+
     interface_api = InterfaceApiMailFolder(
         process_setting=process,
         user_domain_settings=user_domain_settings,
         user=user
     )
     g.inter = interface_api
+    return None
 
 
 @blp.route("")

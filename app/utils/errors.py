@@ -99,6 +99,7 @@ ERROR_FOLDER_SPECIAL_CANNOT_CHANGE_TYPE = E("S000383", "The Type Of A Special Fo
 ERROR_FOLDER_TYPE_NOT_ASSIGNABLE = E("S000384", "This Folder Type Cannot Be Assigned By The User", HTTPStatus.BAD_REQUEST)
 ERROR_FOLDER_TYPE_EXT_ACCOUNT = E("S000385", "Folder Types Can Only Be Changed On The Main Account", HTTPStatus.BAD_REQUEST)
 ERROR_FOLDER_CANNOT_EMPTY    = E("S000386", "Folder Cannot Be Emptied (only TRASH and JUNK folders can be emptied)", HTTPStatus.BAD_REQUEST)
+ERROR_FOLDER_EXPORT_DISABLED = E("S000387", "Mail Folder Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_INVALID_ACTION         = E("S000309", "Invalid Action Specified", HTTPStatus.BAD_REQUEST)
 ERROR_MISSING_ACTION_DATA    = E("S001306", "Missing Required Data For Action", HTTPStatus.BAD_REQUEST)
 
@@ -251,6 +252,7 @@ ERROR_CALENDAR_END_BEFORE_START              = E("S000627", "End Time Must Be Af
 ERROR_CALENDAR_IMIP_REPLY_SENDER_MISMATCH    = E("S000628", "iMIP Sender Is Not The Replying Attendee", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_EVENT_REVISION_OBSOLETE       = E("S000629", "Event Has Been Revised Since It Was Read", HTTPStatus.CONFLICT)
 ERROR_CALENDAR_NOT_ATTENDEE                  = E("S000630", "Not An Attendee Of This Event", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_EXPORT_DISABLED               = E("S000631", "Calendar Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -274,6 +276,7 @@ ERROR_CONTACT_IMPORT_TOO_LARGE               = E("S000717", "Import Payload Exce
 ERROR_CONTACT_IMPORT_PARSE_FAILED            = E("S000718", "Failed To Parse The Import Document", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CONTACT_DISPLAY_NAME_REQUIRED          = E("S000719", "Contact Display Name Is Required", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CONTACT_SHARING_DISABLED               = E("S000720", "Address Book Sharing Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
+ERROR_CONTACT_EXPORT_DISABLED                = E("S000721", "Address Book Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 
 #AGENT / TASK
 ERROR_JOB_NOT_FOUND        = E("S000800", "Job Not Found", HTTPStatus.NOT_FOUND)

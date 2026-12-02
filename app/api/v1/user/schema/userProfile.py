@@ -88,7 +88,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
             "SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE": False,
             "SOGO_D_CARDAV_ENABLED": True,
             "SOGO_D_CARDAV_PUBLIC_ACCESS_ENABLE": False,
-            "SOGO_D_FOLDER_DISABLE_EXPORTSOGO_D_FOLDER_DISABLE_SHARING": None,
+            "SOGO_D_FOLDER_DISABLE_EXPORT": None,
             "SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH": None,
             "SOGO_D_FORWARD_ENABLED": True,
             "SOGO_D_IDENTITIES_CUSTOM_FROM_ENABLED": True,

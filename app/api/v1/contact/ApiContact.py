@@ -13,8 +13,9 @@ from app.module.contact.ContactConst import IMPORT_MAX_BYTES
 from app.module.contact.source.ContactSourceDb import LIST_SORTABLE_COLUMNS, SORTABLE_COLUMNS
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.api.paginate_sort_filter import collection_paginate, CustomPaginateResponse
-from app.utils.api.share import is_share_any_auth_forbidden
+from app.utils.api.share import is_export_forbidden, is_export_request, is_share_any_auth_forbidden
 from app.utils.errors import (
+    ERROR_CONTACT_EXPORT_DISABLED,
     ERROR_CONTACT_IMPORT_NO_FILE,
     ERROR_CONTACT_IMPORT_TOO_LARGE,
     ERROR_CONTACT_SHARING_DISABLED,
@@ -85,6 +86,10 @@ def init_contact_config() -> ResponseReturnValue | None:  # pylint: disable=miss
         if "contact" in user_module_settings.get("SOGO_D_FOLDER_DISABLE_SHARING", []):
             logger_api.debug("Access denied for %s: contact sharing is disabled", request.path)
             return create_api_base_response(None, ERROR_CONTACT_SHARING_DISABLED)
+
+    if is_export_request() and is_export_forbidden("contact"):
+        logger_api.debug("Access denied for %s: address book export is disabled", request.path)
+        return create_api_base_response(None, ERROR_CONTACT_EXPORT_DISABLED)
 
     g.inter = InterfaceApiContactContact(
         process_setting=g.process_settings,
