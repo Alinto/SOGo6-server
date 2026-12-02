@@ -15,6 +15,7 @@ requires-python = ">=3.13,<4.0"
 keywords = ["sogo", "webmail", "mail", "calendar"]
 dependencies = [
     "argon2-cffi",
+    "asn1crypto",
     "authlib",
     "celery",
     "click",
@@ -33,12 +34,13 @@ dependencies = [
     "pydantic",
     "pydantic-settings",
     "pyjwt",
+    "pyotp",
+    "pysequoia",
     "python-ldap",
     "redis",
     "requests",
     "sievelib",
     "yarl",
-    "pyotp",
 ]
 
 
