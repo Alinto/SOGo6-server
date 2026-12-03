@@ -57,7 +57,7 @@ class UserPeferencesGetRetSchema(ApiBaseResponse):
                 "SOGO_U_JOURNAL_DEFAULT_REMINDER": "-PT15M",
                 "SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT": False,
                 "SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV": False,
-                "SOGO_U_CALENDAR_WEEK_NUMBER_FORMAT": "%U"
+                "SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE": 1
             },
             "USER_CONTACT_CATEGORY": {},
             "USER_CALENDAR_CATEGORY": {},

@@ -75,11 +75,9 @@ class UserCalendarGeneralSettings(SogoSchema):
     SOGO_U_CALENDAR_DAYS_SHOWED = fields.List(fields.Integer(validate=validate.Range(min=0, max=6)),
                                               load_default=[0,1,2,3,4,5,6],
                                               dump_default=[0,1,2,3,4,5,6]) #Days to show in calendar view; 0 Sunday, 6 Saturday
-    SOGO_U_CALENDAR_WEEK_NUMBER_FORMAT = fields.String(load_default="%U",
-                                                       dump_default="%U",
-                                                       validate=validate.OneOf(('%U', '%W', '%V'))) #How the week number is evaluated
-                                                                                                    #'First4DayWeek' -> '%V' in datetime format
-                                                                                                    #'FirstFullWeek' -> either %U (first sunday) or %W (first monday)
+    # Week numbering, as date-fns firstWeekContainsDate: the day of January always in week 1 (weeks start on SOGO_U_CALENDAR_VIEW_FIRST_DAY).
+    # 1: week of January 1st, 4: first week with 4 days in the year (ISO 8601 when weeks start on Monday), 7: first full week.
+    SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE = fields.Integer(load_default=1, dump_default=1, validate=validate.OneOf((1, 4, 7)))
     SOGO_U_CALENDAR_DEFAULT = fields.String(load_default="SOGO_DEFAULT_CALENDAR", dump_default="SOGO_DEFAULT_CALENDAR") #Default Calendar chosen when creating a new event
     SOGO_U_EVENT_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))
     SOGO_U_TASK_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))

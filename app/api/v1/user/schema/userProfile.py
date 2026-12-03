@@ -50,7 +50,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
                 ],
                 "SOGO_U_CALENDAR_DEFAULT": "SOGO_DEFAULT_CALENDAR",
                 "SOGO_U_CALENDAR_VIEW_FIRST_DAY": 0,
-                "SOGO_U_CALENDAR_WEEK_NUMBER_FORMAT": "%U",
+                "SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE": 1,
                 "SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT": False,
                 "SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV": False,
                 "SOGO_U_EVENT_DEFAULT_CLASS": "PUBLIC",

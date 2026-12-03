@@ -474,10 +474,7 @@ users_default_526 = {
     #Calendar view
     "SOGoDefaultCalendar": "SOGO_U_CALENDAR_DEFAULT", #Name to the default calendar when creating event
     "SOGoFirstDayOfWeek": "SOGO_U_CALENDAR_VIEW_FIRST_DAY", #First day of the week for calendar week and months views
-    "SOGoFirstWeekOfYear": "SOGO_U_CALENDAR_WEEK_NUMBER_FORMAT", #Tell how week number is evaluated, three values:
-                                                                #'January1' -> not available in python
-                                                                #'First4DayWeek' -> '%V' in datetime format
-                                                                #'FirstFullWeek' -> either %U (first sunday) or %W (first monday)
+    "SOGoFirstWeekOfYear": "SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE", #How week numbers are counted: January1 -> 1, First4DayWeek -> 4, FirstFullWeek -> 7
     "SOGoCalendarWeekdays": "SOGO_U_CALENDAR_DAYS_SHOWED", #Days to show in calendar view
     "SOGoCalendarShouldDisplayWeekend": None, #Deprecated in SOGO 5 already
     "SOGoCalendarCategories": "SOGO_U_CALENDAR_CATEGORIES", #Name of the calendar categories, in an array 
