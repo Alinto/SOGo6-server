@@ -8,7 +8,8 @@ Requires: passlib
     pip install passlib
 
 Supported algo values (case-insensitive):
-    'crypt'         - traditional Unix crypt(3) (DES)
+    'crypt'         - libc crypt(3): the format comes from the hash ($1$, $5$, $6$, $2y$), DES without prefix.
+                      Dovecot {CRYPT} is bcrypt by default. Not supported: $y$ (yescrypt), $7$ (scrypt)...
     'md5'           - unsalted MD5, base64 encoded (LDAP {MD5})
     'md5-crypt'     - Unix $1$ crypt-style MD5
     'smd5'          - salted MD5, base64(digest || salt) (LDAP {SMD5})
@@ -27,13 +28,17 @@ Supported algo values (case-insensitive):
     'argon2i', 'argon2id' - Argon2 ($argon2...$ strings)
     'plain', 'none' - clear text
     'sym-aes-128-cbc' - legacy SOGo $AES-128-CBC$ reversible encryption, needs a key (load_sym_key)
+    'scram-sha-1', 'scram-sha-256' - Dovecot SCRAM secret: <iterations>,<salt>,<stored key>,<server key>
 
-md5, ldap-md5, sha, sha256 and sha512 also accept ".hex" (hex digest instead of base64),
+md5, ldap-md5, sha, sha256, sha512 and the salted smd5, ssha, ssha256, ssha512 also accept ".hex"
+(hex digest instead of base64),
 e.g. "sha256.hex"; ".b64" / ".base64" means the default base64 (SOGo 5 syntax).
 
 Note: some databases store the hash with a leading "{SCHEME}" prefix
 (e.g. "{SSHA}xxxxx"). If present, that prefix wins over the configured algo,
-and may also be an alias from SOGo 5 / Dovecot (PWD_ALGO_ALIASES, e.g. {PLAIN-MD5}).
+and may also be an alias from SOGo 5 / Dovecot (PWD_ALGO_ALIASES, e.g. {PLAIN-MD5}, {SHA1}).
+Dovecot {MD5} is MD5-CRYPT: a "$1$..." value under md5 is checked as md5-crypt.
+Not supported: Dovecot {CRAM-MD5}/{HMAC-MD5} (stores MD5 internal states, not an HMAC).
 
 Only SAFE_PWD_ALGOS should be used for new user sources: the others are kept to read legacy
 databases, see UNSAFE_PWD_ALGOS.
@@ -47,6 +52,8 @@ from typing import Callable
 
 from passlib.hash import des_crypt, md5_crypt, sha256_crypt, sha512_crypt, bcrypt, argon2
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from app.utils.logger.logger import logger
 
 PBKDF2_SALT_LEN = 16
 PBKDF2_DEFAULT_ROUNDS = 5000  # only relevant if you ever need to *generate* a hash, not to verify one
@@ -70,12 +77,59 @@ def _check_plain_hash(password: str, encrypted_pwd: str, hash_func: Callable, is
         return hmac.compare_digest(digest, computed)
 
 
-def _check_salted_hash(password: str, encrypted_pwd: str, hash_func: Callable, digest_size: int) -> bool:
-    """Verify a salted {SALGO}-style digest: base64(digest || salt)."""
-    raw = _decode_b64(encrypted_pwd.encode())
+def _check_salted_hash(password: str, encrypted_pwd: str, hash_func: Callable, digest_size: int,
+                       is_hex: bool = False) -> bool:
+    """Verify a salted {SALGO}-style digest: base64(digest || salt), or hex with is_hex (Dovecot {SSHA.HEX})."""
+    raw = bytes.fromhex(encrypted_pwd) if is_hex else _decode_b64(encrypted_pwd.encode())
     digest, salt = raw[:digest_size], raw[digest_size:]
     computed = hash_func(password.encode() + salt).digest()
     return hmac.compare_digest(digest, computed)
+
+
+def _check_bcrypt(password: str, encrypted_pwd: str) -> bool:
+    """
+    bcrypt ($2a$, $2b$, $2y$). bcrypt only uses the first 72 bytes: SOGo 5 / Dovecot hashed longer
+    passwords truncated, bcrypt >= 5 refuses them instead, so truncate like they did.
+    """
+    return bcrypt.verify(password.encode()[:BCRYPT_MAX_BYTES], encrypted_pwd)
+
+
+# libc crypt() formats, chosen by the prefix of the stored hash, like SOGo 5 and Dovecot {CRYPT}
+_CRYPT_FORMATS: dict[str, Callable[[str, str], bool]] = {
+    "$1$": md5_crypt.verify,
+    "$5$": sha256_crypt.verify,
+    "$6$": sha512_crypt.verify,
+    "$2a$": _check_bcrypt,
+    "$2b$": _check_bcrypt,
+    "$2y$": _check_bcrypt,
+}
+
+
+def _check_crypt(password: str, encrypted_pwd: str) -> bool:
+    """
+    Verify a libc crypt() hash: the format comes from the hash prefix ($1$, $5$, $6$, $2y$...),
+    no prefix is traditional DES crypt. Dovecot writes {CRYPT} with bcrypt by default.
+    Other formats ($y$ yescrypt, $7$ scrypt...) are not supported: logged, never match.
+    """
+    for prefix, verify in _CRYPT_FORMATS.items():
+        if encrypted_pwd.startswith(prefix):
+            return verify(password, encrypted_pwd)
+    if encrypted_pwd.startswith("$"):
+        logger.warning("Unsupported crypt() password format %s: the user cannot log in",
+                       encrypted_pwd.split("$")[1][:10])
+        return False
+    return des_crypt.verify(password, encrypted_pwd)
+
+
+def _check_scram(password: str, encrypted_pwd: str, hash_name: str) -> bool:
+    """
+    Verify a Dovecot SCRAM-SHA-1 / SCRAM-SHA-256 stored secret: "<iterations>,<salt>,<stored key>,<server key>"
+    (base64), as RFC 5802: StoredKey = H(HMAC(PBKDF2(password, salt, iterations), "Client Key")).
+    """
+    iterations, salt, stored_key, _server_key = encrypted_pwd.split(",")
+    salted = hashlib.pbkdf2_hmac(hash_name, password.encode(), _decode_b64(salt.encode()), int(iterations))
+    client_key = hmac.new(salted, b"Client Key", hash_name).digest()
+    return hmac.compare_digest(hashlib.new(hash_name, client_key).digest(), _decode_b64(stored_key.encode()))
 
 
 def _check_cram_md5(password: str, encrypted_pwd: str) -> bool:
@@ -130,7 +184,7 @@ def _check_pbkdf2_sha1(password: str, encrypted_pwd: str) -> bool:
     used as the PBKDF2 salt, matching the original implementation.
     """
     parts = encrypted_pwd.split("$")
-    if len(parts) != 4 or parts[0] != "" or parts[1] != "1":
+    if len(parts) != 5 or parts[0] != "" or parts[1] != "1":  # "", "1", salt, rounds, hash
         return False
     _, _, salt_str, rounds_str, hex_hash = parts
     try:
@@ -146,33 +200,33 @@ def _check_pbkdf2_sha1(password: str, encrypted_pwd: str) -> bool:
 # Built with functools.partial so every entry shares the same (password,
 # encrypted_pwd) call signature, regardless of which helper backs it.
 _ALGOS: dict[str, Callable[..., bool]] = {
-    "crypt":           lambda p, e, **_: des_crypt.verify(p, e),
+    "crypt":           lambda p, e, **_: _check_crypt(p, e),
     "md5":             lambda p, e, is_hex=False, **_: _check_plain_hash(p, e, hashlib.md5, is_hex),
     "ldap-md5":        lambda p, e, is_hex=False, **_: _check_plain_hash(p, e, hashlib.md5, is_hex),
     "md5-crypt":       lambda p, e, **_: md5_crypt.verify(p, e),
-    "smd5":            lambda p, e, **_: _check_salted_hash(p, e, hashlib.md5, 16),
+    "smd5":            lambda p, e, is_hex=False, **_: _check_salted_hash(p, e, hashlib.md5, 16, is_hex),
     "cram-md5":        lambda p, e, **_: _check_cram_md5(p, e),
     "sha":             lambda p, e, is_hex=False, **_: _check_plain_hash(p, e, hashlib.sha1, is_hex),
-    "ssha":            lambda p, e, **_: _check_salted_hash(p, e, hashlib.sha1, 20),
+    "ssha":            lambda p, e, is_hex=False, **_: _check_salted_hash(p, e, hashlib.sha1, 20, is_hex),
     "sha256":          lambda p, e, is_hex=False, **_: _check_plain_hash(p, e, hashlib.sha256, is_hex),
     "sha256-crypt":    lambda p, e, **_: sha256_crypt.verify(p, e),
-    "ssha256":         lambda p, e, **_: _check_salted_hash(p, e, hashlib.sha256, 32),
+    "ssha256":         lambda p, e, is_hex=False, **_: _check_salted_hash(p, e, hashlib.sha256, 32, is_hex),
     "sha512":          lambda p, e, is_hex=False, **_: _check_plain_hash(p, e, hashlib.sha512, is_hex),
     "sha512-crypt":    lambda p, e, **_: sha512_crypt.verify(p, e),
-    "ssha512":         lambda p, e, **_: _check_salted_hash(p, e, hashlib.sha512, 64),
-    # bcrypt only uses the first 72 bytes: SOGo 5 / Dovecot hashed longer passwords truncated,
-    # bcrypt >= 5 refuses them instead, so truncate like they did (BCRYPT_MAX_BYTES)
-    "blf-crypt":       lambda p, e, **_: bcrypt.verify(p.encode()[:BCRYPT_MAX_BYTES], e),
+    "ssha512":         lambda p, e, is_hex=False, **_: _check_salted_hash(p, e, hashlib.sha512, 64, is_hex),
+    "blf-crypt":       lambda p, e, **_: _check_bcrypt(p, e),
     "plain":           lambda p, e, **_: hmac.compare_digest(p, e),
     "none":            lambda p, e, **_: hmac.compare_digest(p, e),
     "pbkdf2":          lambda p, e, **_: _check_pbkdf2_sha1(p, e),
     "argon2i":         lambda p, e, **_: argon2.verify(p, e),
     "argon2id":        lambda p, e, **_: argon2.verify(p, e),
+    "scram-sha-1":     lambda p, e, **_: _check_scram(p, e, "sha1"),
+    "scram-sha-256":   lambda p, e, **_: _check_scram(p, e, "sha256"),
     "sym-aes-128-cbc": lambda p, e, sym_key=None, **_: _check_sym_aes_128_cbc(p, e, sym_key),
 }
 
 # Algos whose digest can be stored hex encoded instead of base64: "<algo>.hex" (like SOGo 5).
-HEX_ENCODABLE_ALGOS = frozenset({"md5", "ldap-md5", "sha", "sha256", "sha512"})
+HEX_ENCODABLE_ALGOS = frozenset({"md5", "ldap-md5", "sha", "sha256", "sha512", "smd5", "ssha", "ssha256", "ssha512"})
 
 # Values accepted by US_PWD_ALGO (lower case; the setting is case-insensitive).
 # Built from _ALGOS so the setting can never accept an algo that check_password does not know.
@@ -189,7 +243,7 @@ UNSAFE_PWD_ALGOS: dict[str, str] = {
     "none": "passwords stored in clear text",
     "plain": "passwords stored in clear text",
     "sym-aes-128-cbc": "reversible encryption: anyone with the key reads every password",
-    "crypt": "DES crypt: only the first 8 characters count, broken",
+    "crypt": "depends on each stored hash: without prefix it is DES (only 8 characters count), $1$ is MD5; set the real algorithm (blf-crypt, sha512-crypt) when all hashes use one",
     "md5": "unsalted fast hash, cracked in seconds",
     "ldap-md5": "unsalted fast hash, cracked in seconds",
     "sha": "unsalted fast hash, cracked in seconds",
@@ -201,6 +255,8 @@ UNSAFE_PWD_ALGOS: dict[str, str] = {
     "ssha256": "salted but fast hash, weak against brute force",
     "ssha512": "salted but fast hash, weak against brute force",
     "md5-crypt": "MD5 crypt, too fast for today's hardware",
+    "scram-sha-1": "SCRAM secret: PBKDF2 with few iterations by default (Dovecot: 4096) and SHA-1",
+    "scram-sha-256": "SCRAM secret: PBKDF2 with few iterations by default (Dovecot: 4096); keep it only if the IMAP server needs SCRAM",
 }
 
 
@@ -210,6 +266,8 @@ PWD_ALGO_ALIASES: dict[str, tuple[str, bool]] = {
     "cleartext": ("plain", False),
     "plain-md5": ("md5", True),   # hex MD5 (SOGo 5, Dovecot)
     "argon2": ("argon2i", False),
+    "sha1": ("sha", False),       # Dovecot
+    "des-crypt": ("crypt", False),  # Dovecot
 }
 
 
@@ -296,6 +354,10 @@ def check_password(password: str, encrypted_pwd: str, default_algo: str, sym_key
         encrypted_pwd = split[1]
     else:
         algo, is_hex = parse_pwd_algo(default_algo)
+
+    if algo == "md5" and encrypted_pwd.startswith("$1$"):
+        # Dovecot's {MD5} is an alias of MD5-CRYPT ($1$...), the LDAP one a plain MD5 digest
+        algo = "md5-crypt"
 
     verify_func = _ALGOS[algo]
     if algo == "sym-aes-128-cbc" and not sym_key:

@@ -175,3 +175,76 @@ def test_check_password_bcrypt_long_password():
     stored = bcrypt_lib.hashpw(long_pwd.encode()[:72], bcrypt_lib.gensalt(4)).decode()
     assert check_password(long_pwd, stored, "blf-crypt") is True
     assert check_password("é" * 35, stored, "blf-crypt") is False
+
+
+# --------------------------------------------------------------------------- #
+# Dovecot formats: real "doveadm pw -s <scheme> -p 'S3cret!pass'" output, Dovecot 2.4.1
+# --------------------------------------------------------------------------- #
+
+DOVECOT_HASHES = {
+    "CRYPT (bcrypt, the doveadm default)": "{CRYPT}$2y$05$LsiPvsRsP8ovvQifI3kmU.0KXOpAIxYAki9cptlzAQXuLjHnnoLoa",
+    "SHA512-CRYPT": "{SHA512-CRYPT}$6$Hc6SVfApQEBZVdxp$WogeQhMtNZNJsk9n5HZ3x6t1EjEESWS1SqRSlgvU89bhi4nsoGm9eJW4eanP7vLoJJiYUQVWSKVpL69fekCHJ/",
+    "SHA256-CRYPT": "{SHA256-CRYPT}$5$oXizJEoKjmFTread$eybbbAxlbFiwfSo1xm4PF6T8l6PM6E4.Bgw5TKQR42B",
+    "BLF-CRYPT": "{BLF-CRYPT}$2y$05$zrvimpCQ0tfaTKx9r.nJOO3hcZK4tQeDqqjLuxvPu1b4Kp8ecDPYy",
+    "MD5-CRYPT": "{MD5-CRYPT}$1$p9GCocPK$4r/GpqprAfYqSHhZHJcm6/",
+    "MD5 (= MD5-CRYPT for Dovecot)": "{MD5}$1$Yi.l70jk$5wSDCIbTBjqlbTZYhl3Mz/",
+    "DES-CRYPT": "{DES-CRYPT}hvcbLPLWqwx.k",
+    "SCRAM-SHA-1": "{SCRAM-SHA-1}4096,ZInCr/6BME1sFprie2CBUg==,uzgy4iLb5NARAd7aYrSOm8SgabE=,4fHT08TUQbQEu/rmag+UEIA2DJU=",
+    "SCRAM-SHA-256": "{SCRAM-SHA-256}4096,Ux3flScD5SneHdQMS+0zlw==,/zZ57RQDqcvu7jE5HemHBxDKTlWFErd/pY9G78Mwtio=,"
+                     "wHDwhVkHuZsBbFEpFjY1iPHEeLkQBQ6KFdOOW94r96w=",
+    "PBKDF2": "{PBKDF2}$1$ZylJTIPzEB8da8q7$5000$343ee576f44a04b69ddc31df10e52a8c61fcaba3",
+    "SSHA": "{SSHA}xuJH8YFHGcWnf8L00cLSpPN/BTtQe6oP",
+    "SSHA.HEX": "{SSHA.HEX}8d666a971148d6b8a432d4e8933562b8edada555e53e7381",
+    "SSHA256.HEX": "{SSHA256.HEX}e139ff3dba8afc7cb290cce5d520f1be02a9f32e7aeb3b8e1d63bfbeee3f1e32d0187862",
+    "SHA1": "{SHA1}r5d6QT1E43R0kFy6l3TG5pZhzv8=",
+    "ARGON2ID": "{ARGON2ID}$argon2id$v=19$m=65536,t=3,p=1$Qu5vqQs5WlmKCbes6L8G5Q$VtYFab2jN8M2lWKoQj9VeYW9lGNsZSfYKOK5r7d5uTI",
+}
+
+
+@pytest.mark.parametrize("stored", DOVECOT_HASHES.values(), ids=DOVECOT_HASHES.keys())
+def test_check_password_dovecot_formats(stored):
+    """A SQL table shared with Dovecot: the {SCHEME} prefix decides, whatever US_PWD_ALGO says"""
+    assert check_password(PWD, stored, "argon2id") is True
+    assert check_password("x" + PWD, stored, "argon2id") is False  # differs in the first 8 chars (DES only uses 8)
+
+
+@pytest.mark.parametrize("stored", [
+    "$2y$05$LsiPvsRsP8ovvQifI3kmU.0KXOpAIxYAki9cptlzAQXuLjHnnoLoa",
+    "$6$Hc6SVfApQEBZVdxp$WogeQhMtNZNJsk9n5HZ3x6t1EjEESWS1SqRSlgvU89bhi4nsoGm9eJW4eanP7vLoJJiYUQVWSKVpL69fekCHJ/",
+    "$1$p9GCocPK$4r/GpqprAfYqSHhZHJcm6/",
+    "hvcbLPLWqwx.k",
+])
+def test_crypt_picks_the_format_from_the_hash(stored):
+    """US_PWD_ALGO = crypt without prefix: like libc crypt() in SOGo 5, the hash prefix gives the format"""
+    assert check_password(PWD, stored, "crypt") is True
+    assert check_password("x" + PWD, stored, "crypt") is False  # differs in the first 8 chars (DES only uses 8)
+
+
+def test_crypt_unsupported_format_logs_and_refuses(caplog):
+    """yescrypt ($y$) is not supported: never matches, and says why in the logs"""
+    with caplog.at_level("WARNING"):
+        assert check_password(PWD, "$y$j9T$abcdefgh$0123456789", "crypt") is False
+    assert "Unsupported crypt() password format y" in caplog.text
+
+
+def test_dovecot_cram_md5_is_refused_clearly():
+    """Dovecot {HMAC-MD5} stores MD5 internal states, not supported: an error, not a silent 'wrong password'"""
+    with pytest.raises(ValueError, match="Unsupported algorithm"):
+        check_password(PWD, "{HMAC-MD5}49148f4aecee3c89e3f652489ef88a2ddcddb8511d2280d15ac6b65e179db552", "plain")
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("SHA1", ("sha", False)), ("DES-CRYPT", ("crypt", False)),
+    ("ssha.hex", ("ssha", True)), ("SSHA512.HEX", ("ssha512", True)),
+    ("SCRAM-SHA-256", ("scram-sha-256", False)),
+])
+def test_parse_pwd_algo_dovecot_names(value, expected):
+    assert parse_pwd_algo(value) == expected
+
+
+def test_pbkdf2_sogo_dovecot_format():
+    """$1$<salt>$<rounds>$<hex sha1>: was always refused (wrong part count in the parser)"""
+    stored = "$1$ZylJTIPzEB8da8q7$5000$343ee576f44a04b69ddc31df10e52a8c61fcaba3"
+    assert check_password(PWD, stored, "pbkdf2") is True
+    assert check_password("x" + PWD, stored, "pbkdf2") is False
+    assert check_password(PWD, "$1$ZylJTIPzEB8da8q7$notanumber$00", "pbkdf2") is False
