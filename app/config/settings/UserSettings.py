@@ -39,6 +39,16 @@ DEFAULT_CONTACT_CATEGORIES: list[dict] = [
     )
 ]
 
+# Built-in mail labels (SOGo 5 defaults). Unlike the other categories, the name is the IMAP keyword set on
+# the mails: the standard $label1-5 (also used by Thunderbird), so mails already labelled keep their label.
+# The UI translates them (labels.$label1 -> "Important"). $forwarded / $mdnsent are IMAP flags, not labels.
+DEFAULT_MAIL_CATEGORIES: list[dict] = [
+    {"name": name, "color": color, "is_default": True, "label": ""} for name, color in (
+        ("$label1", "#ff0000"), ("$label2", "#ff9900"), ("$label3", "#009900"), ("$label4", "#3333ff"),
+        ("$label5", "#993399"),
+    )
+]
+
 
 class UserGeneralSettings(SogoSchema):
     """
@@ -266,11 +276,12 @@ class UserMailGeneralSettings(SogoSchema):
 
 class MailCategorySchema(Schema):
     """
-    Schema for a single contact category
+    Schema for a single mail category
     """
     name = fields.String(required=True)
     color = fields.String(required=True)
     is_default = fields.Boolean(required=True)
+    label = fields.String(load_default="", dump_default="") #Text shown instead of name (the IMAP keyword) for a custom category, e.g. migrated from SOGo 5; empty: name is shown
 
 
 class UserMailCategorySettings(SogoSchema):
@@ -280,8 +291,11 @@ class UserMailCategorySettings(SogoSchema):
 
     subparent = "USER_MAIL_CATEGORY_SETTINGS"
 
-    #Categories (Nom, couleur, is_default)
-    SOGO_U_MAIL_CATEGORIES = fields.List(fields.Nested(MailCategorySchema))
+    # The name is the IMAP keyword set on the mails. Built-ins (is_default) use the standard keywords $label1-5
+    # (SOGo 5, Thunderbird), translated by the UI (labels.<name>). Color: lowercase "#rrggbb".
+    SOGO_U_MAIL_CATEGORIES = fields.List(fields.Nested(MailCategorySchema),
+                                         load_default=lambda: deepcopy(DEFAULT_MAIL_CATEGORIES),
+                                         dump_default=lambda: deepcopy(DEFAULT_MAIL_CATEGORIES))
 
 
 
