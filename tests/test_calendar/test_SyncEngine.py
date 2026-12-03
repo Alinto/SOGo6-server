@@ -303,6 +303,17 @@ def test_apply_diff_keeps_override_when_master_in_local(_mock_fetcher):
     assert result.inserted == 1
 
 
+def test_apply_diff_update_keeps_the_object_name():
+    engine, sources, _ = _build_engine()
+    mock_source = MagicMock()
+    meta = _make_meta("e1", sequence=1)
+    meta.object_name = "Meeting.ics"
+    mock_source.get_sync_metadata.return_value = [meta]
+    sources.get.return_value = mock_source
+    engine._apply_diff(_make_calendar(), [_make_event("e1", sequence=2)], delete_missing=False)
+    assert mock_source.update_event.call_args[0][0].object_name == "Meeting.ics"
+
+
 # ========== slots of the overrides ==========
 
 def test_apply_diff_keeps_the_slots_of_the_overrides():

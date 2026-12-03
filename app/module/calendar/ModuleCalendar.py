@@ -379,17 +379,17 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         calendar_key: str | None = None,
         subscribed_keys: set[str] | None = None,
         expand: bool = True,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return events within [start, end], optionally restricted to a single calendar.
 
         When calendar_key is None, events from all user calendars are merged.
-        The date-range limit is bypassed when a search query is present, or uids given: they bound what is read.
+        The date-range limit is bypassed when a search query is present, or object_names given: they bound what is
+        read.
         When subscribed_keys is not None, only events whose calendar is in that set are returned.
-        expand, event_keys and uids are given to the sources (see CalendarSource.get_all_events).
+        expand and object_names are given to the sources (see CalendarSource.get_all_events).
         """
-        if search is None and uids is None and start is not None and end is not None:
+        if search is None and object_names is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_EVENT_FETCH_DAYS):
                 raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         try:
@@ -402,8 +402,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
                 calendar_key,
                 subscribed_keys,
                 expand=expand,
-                event_keys=event_keys,
-                uids=uids,
+                object_names=object_names,
             )
             logger_calendar.debug("returned %d events (calendar=%s)", len(events), calendar_key or "all")
             return self._sanitize_listing(calendar_user, events, calendar_key)
@@ -574,16 +573,16 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         search: str | None,
         calendar_key: str | None = None,
         expand: bool = True,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return VTODO tasks within [start, end], optionally restricted to a single calendar.
 
         When calendar_key is None, tasks from all user calendars are merged.
-        The date-range limit is bypassed when a search query is present, or uids given: they bound what is read.
-        expand, event_keys and uids are given to the sources (see CalendarSource.get_all_events).
+        The date-range limit is bypassed when a search query is present, or object_names given: they bound what is
+        read.
+        expand and object_names are given to the sources (see CalendarSource.get_all_events).
         """
-        if search is None and uids is None and start is not None and end is not None:
+        if search is None and object_names is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_TASK_FETCH_DAYS):
                 raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         try:
@@ -594,8 +593,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
                 search,
                 calendar_key,
                 expand=expand,
-                event_keys=event_keys,
-                uids=uids,
+                object_names=object_names,
             )
             logger_calendar.debug("returned %d tasks (calendar=%s)", len(tasks), calendar_key or "all")
             return self._sanitize_listing(calendar_user, tasks, calendar_key)

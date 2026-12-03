@@ -51,7 +51,7 @@ class FakeCalendarSource(CalendarSource):
         self.deleted_occurrence_keys = []
         self.calendar_updated = False
 
-    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
+    def _fetch_events(self, start, end, search=None, object_names=None):
         return list(self._events.values())
 
     def is_writable(self):
@@ -121,7 +121,7 @@ def _build_module(sources: dict):
     sources_mock.require_event.side_effect = _require_event
 
     def _get_events(
-        uid, start, end, search, calendar_key=None, subscribed_keys=None, expand=True, event_keys=None, uids=None
+        uid, start, end, search, calendar_key=None, subscribed_keys=None, expand=True, object_names=None
     ):
         if calendar_key is not None:
             source = sources.get(calendar_key)
@@ -129,7 +129,7 @@ def _build_module(sources: dict):
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
             if subscribed_keys is not None and calendar_key not in subscribed_keys:
                 return []
-            return source.get_all_events(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
+            return source.get_all_events(start, end, search, expand=expand, object_names=object_names)
         return [
             e for key, s in sources.items()
             if subscribed_keys is None or key in subscribed_keys
@@ -455,13 +455,13 @@ def test_get_events_date_range_too_large_raises():
     assert exc_info.value.error == err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE
 
 
-def test_get_events_uids_bypass_date_range_limit():
+def test_get_events_object_names_bypass_date_range_limit():
     source = _make_source("cal-key")
     module = _build_module({"cal-key": source})
     start = datetime(2026, 1, 1, tzinfo=_UTC)
     end = datetime(2027, 1, 1, tzinfo=_UTC)
     assert (end - start).days > MAX_EVENT_FETCH_DAYS
-    assert module.get_all_events(_fake_user(), start, end, None, "cal-key", uids=["e@example.com"]) is not None
+    assert module.get_all_events(_fake_user(), start, end, None, "cal-key", object_names=["e.ics"]) is not None
 
 
 def test_get_events_search_bypasses_date_range_limit():
@@ -496,9 +496,9 @@ def test_get_events_listing_options_given_to_the_sources():
     module = _build_module({})
     module._sources.get_all_events.side_effect = None
     module._sources.get_all_events.return_value = []
-    module.get_all_events(_fake_user(), None, None, None, "cal-key", expand=False, event_keys=["k1"], uids=["e@x"])
+    module.get_all_events(_fake_user(), None, None, None, "cal-key", expand=False, object_names=["e.ics"])
     kwargs = module._sources.get_all_events.call_args.kwargs
-    assert (kwargs["expand"], kwargs["event_keys"], kwargs["uids"]) == (False, ["k1"], ["e@x"])
+    assert (kwargs["expand"], kwargs["object_names"]) == (False, ["e.ics"])
 
 
 def test_get_events_applies_acl_masking():

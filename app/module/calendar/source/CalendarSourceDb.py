@@ -4,6 +4,7 @@ import dataclasses
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
+from app.module.calendar.CalendarConst import CALENDAR_OBJECT_EXTENSION
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
 from app.module.calendar.repository.RepositoryEvent import RepositoryEvent
@@ -68,12 +69,11 @@ class CalendarSourceDb(CalendarSource):
         start: datetime,
         end: datetime,
         search: str | None = None,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
-        """Query non-deleted VEVENT components overlapping [start, end], of the given keys or UIDs only."""
+        """Query non-deleted VEVENT components overlapping [start, end], of the given objects only."""
         return self._repo_event.find_by_calendar(
-            self._calendar.require_key, start, end, search, event_keys=event_keys, uids=uids
+            self._calendar.require_key, start, end, search, object_names=object_names
         )
 
     def _fetch_tasks(
@@ -81,18 +81,16 @@ class CalendarSourceDb(CalendarSource):
         start: datetime,
         end: datetime,
         search: str | None = None,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
-        """Query non-deleted VTODO components overlapping [start, end], of the given keys or UIDs only."""
+        """Query non-deleted VTODO components overlapping [start, end], of the given objects only."""
         return self._repo_event.find_by_calendar(
             self._calendar.require_key,
             start,
             end,
             search,
             component_type=ComponentType.TASK,
-            event_keys=event_keys,
-            uids=uids,
+            object_names=object_names,
         )
 
     def get_sync_metadata(self) -> list:
@@ -203,8 +201,11 @@ class CalendarSourceDb(CalendarSource):
 
         If the event has recurrence_id set, it is treated as a detached occurrence:
         the master event is located by uid to validate it exists and is recurring.
+        An event without object name is named after its UID; a detached occurrence takes the one of its master.
         """
         self._prepare_for_persistence(event)
+        if event.object_name is None:
+            event.object_name = event.require_uid + CALENDAR_OBJECT_EXTENSION
         if event.recurrence_id is not None:
             created: CalEvent = self._insert_detached_occurrence(event)
         else:
@@ -227,6 +228,8 @@ class CalendarSourceDb(CalendarSource):
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
         if master.recurrence_rule is None:
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_RECURRING)
+        # The rows of an object share its name
+        event.object_name = master.object_name
         event.recurrence_rule = None
         created = self._repo_event.insert(event)
         if self._calendar.timezone:

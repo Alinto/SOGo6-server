@@ -1,4 +1,4 @@
-"""Unit tests for DavPath - the UID of a calendar object in a path."""
+"""Unit tests for DavPath - the name of a calendar object in a path."""
 
 import pytest
 
@@ -10,14 +10,14 @@ ACCOUNT = DavAccount(user=User("alice@example.org", "secret"), alias=None, root=
 CALENDAR = "/dav/alice@example.org/Calendar/personal/"
 
 
-# ========== Tests for calendar_object_uid ==========
+# ========== Tests for calendar_object_name ==========
 
 
-@pytest.mark.parametrize("uid, name", [("k-1", "k-1"), ("a/b%2Fc@d", "a%2Fb%252Fc@d")])
-def test_calendar_object_uid(uid, name):
-    path = DavPath.calendar_object(account=ACCOUNT, calendar_name="personal", event_uid=uid)
-    assert path == f"{CALENDAR}{name}.ics"
-    assert DavPath.calendar_object_uid(account=ACCOUNT, calendar_name="personal", path=path) == uid
+@pytest.mark.parametrize("object_name, name", [("k-1.ics", "k-1.ics"), ("a/b%2Fc@d.ics", "a%2Fb%252Fc@d.ics")])
+def test_calendar_object_name(object_name, name):
+    path = DavPath.calendar_object(account=ACCOUNT, calendar_name="personal", object_name=object_name)
+    assert path == f"{CALENDAR}{name}"
+    assert DavPath.calendar_object_name(account=ACCOUNT, calendar_name="personal", path=path) == object_name
 
 
 @pytest.mark.parametrize(
@@ -30,5 +30,5 @@ def test_calendar_object_uid(uid, name):
         "/SOGo/dav/alice@example.org/Calendar/personal/k-1.ics",
     ],
 )
-def test_calendar_object_uid_of_another_path(path):
-    assert DavPath.calendar_object_uid(account=ACCOUNT, calendar_name="personal", path=path) is None
+def test_calendar_object_name_of_another_path(path):
+    assert DavPath.calendar_object_name(account=ACCOUNT, calendar_name="personal", path=path) is None

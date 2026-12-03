@@ -87,6 +87,15 @@ def test_apply_action_insert_strips_reminders_for_plain_event():
     assert inserted.reminders == []
 
 
+def test_apply_action_insert_copy_without_object_name():
+    """The name of the organizer's object does not name the attendee's copy, named when stored."""
+    sources = object.__new__(CalendarSources)
+    att_source = MagicMock()
+    att_source.calendar.key = "att-cal"
+    sources._apply_action(att_source, _event(9, object_name="Meeting.ics"), EventAction.INSERT)
+    assert att_source.insert_event.call_args[0][0].object_name is None
+
+
 # ========== propagate - replicate touched to attendees ==========
 
 def _organized_event(attendees=("alice@x",), organizer="boss@x", **kwargs):
@@ -165,6 +174,17 @@ def test_sync_attendee_list_adds_copy_for_new_attendee():
     new_src.insert_event.assert_called_once()
 
 
+def test_sync_attendee_list_copy_without_object_name():
+    sources = object.__new__(CalendarSources)
+    new_src = MagicMock()
+    new_src.calendar.key = "bob-cal"
+    sources._resolve_attendee_source = MagicMock(return_value=new_src)
+    original = _organized_event(attendees=("boss@x",), organizer="boss@x")
+    updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", object_name="Meeting.ics")
+    sources._sync_attendee_list(original=original, updated=updated)
+    assert new_src.insert_event.call_args[0][0].object_name is None
+
+
 def test_sync_attendee_list_removes_copy_for_dropped_attendee():
     sources = object.__new__(CalendarSources)
     drop_src = MagicMock()
@@ -207,10 +227,10 @@ def test_listing_options_given_to_the_source():
     src.get_all_events.return_value = []
     src.get_all_tasks.return_value = []
     sources.get_by_key = MagicMock(return_value=src)
-    sources.get_all_events("u", calendar_key="cal-k", expand=False, event_keys=["k1"], uids=["e@x"])
-    sources.get_all_tasks("u", calendar_key="cal-k", expand=False, event_keys=["k1"], uids=["e@x"])
-    src.get_all_events.assert_called_once_with(None, None, None, expand=False, event_keys=["k1"], uids=["e@x"])
-    src.get_all_tasks.assert_called_once_with(None, None, None, expand=False, event_keys=["k1"], uids=["e@x"])
+    sources.get_all_events("u", calendar_key="cal-k", expand=False, object_names=["e.ics"])
+    sources.get_all_tasks("u", calendar_key="cal-k", expand=False, object_names=["e.ics"])
+    src.get_all_events.assert_called_once_with(None, None, None, expand=False, object_names=["e.ics"])
+    src.get_all_tasks.assert_called_once_with(None, None, None, expand=False, object_names=["e.ics"])
 
 
 # ========== get_freebusy_events ==========

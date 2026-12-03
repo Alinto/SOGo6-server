@@ -100,15 +100,43 @@ def test_propagate_partstat_of_master_targets_masters():
     assert kwargs["recurrence_id"] is None
 
 
-# ========== listing of keys or UIDs ==========
+# ========== listing of object names ==========
 
-def test_fetch_tasks_of_uids():
+def test_fetch_tasks_of_object_names():
     source = _build_source()
     source._repo_event = MagicMock()
     source._repo_event.find_by_calendar.return_value = []
-    source.get_all_tasks(expand=False, uids=["e@x"])
+    source.get_all_tasks(expand=False, object_names=["e.ics"])
     kwargs = source._repo_event.find_by_calendar.call_args.kwargs
-    assert (kwargs["component_type"], kwargs["event_keys"], kwargs["uids"]) == (ComponentType.TASK, None, ["e@x"])
+    assert (kwargs["component_type"], kwargs["object_names"]) == (ComponentType.TASK, ["e.ics"])
+
+
+# ========== insert_event ==========
+
+def _insert(event, master=None):
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_event.insert.side_effect = lambda row, *args: row
+    source._repo_event.find_master_by_uid.return_value = master
+    source._repo_calendar = MagicMock()
+    source.insert_event(event)
+    return source._repo_event.insert.call_args.args[0]
+
+
+def test_insert_event_named_after_its_uid():
+    assert _insert(_event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9))).object_name == "e@x.ics"
+
+
+def test_insert_event_keeps_the_name_given():
+    event = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), object_name="Meeting.ics")
+    assert _insert(event).object_name == "Meeting.ics"
+
+
+def test_insert_detached_occurrence_named_as_its_master():
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    master = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), object_name="Meeting.ics", recurrence_rule=weekly)
+    occurrence = _event(_dt(2026, 6, 25, 10), _dt(2026, 6, 25, 11), recurrence_id=_dt(2026, 6, 25, 8))
+    assert _insert(occurrence, master=master).object_name == "Meeting.ics"
 
 
 # ========== realign_detached_occurrences ==========

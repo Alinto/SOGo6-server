@@ -23,6 +23,8 @@ def _dt(year, month, day, hour=0):
 
 
 def _event(uid, start, end, **kwargs):
+    # As stored: every row is named after its object
+    kwargs.setdefault("object_name", f"{uid}.ics")
     return CalEvent(uid=uid, title=kwargs.get("title", uid), date_start=start, date_end=end, **{
         k: v for k, v in kwargs.items() if k != "title"
     })
@@ -32,13 +34,15 @@ class FakeCalendarSource(CalendarSource):
     def __init__(self, events=None, outside=()):
         super().__init__(CalCalendar(user_uid="test", name="Test"))
         self._events = events or []
-        # Rows outside the range listed, read by UID only
+        # Rows outside the range listed, read by name of their object only
         self._outside = list(outside)
         self.fetched = []
 
-    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
-        self.fetched.append((event_keys, uids))
-        return list(self._events) + [event for event in self._outside if uids and event.uid in uids]
+    def _fetch_events(self, start, end, search=None, object_names=None):
+        self.fetched.append(object_names)
+        return list(self._events) + [
+            event for event in self._outside if object_names and event.object_name in object_names
+        ]
 
 
 @pytest.fixture
@@ -184,10 +188,10 @@ def test_expand_false_default_end_captures_future():
     assert not any(e.uid == "future" for e in source.get_all_events(expand=True))
 
 
-def test_keys_and_uids_given_to_the_fetch():
+def test_object_names_given_to_the_fetch():
     source = FakeCalendarSource()
-    source.get_all_events(expand=False, event_keys=["k1"], uids=["e@x"])
-    assert source.fetched == [(["k1"], ["e@x"])]
+    source.get_all_events(expand=False, object_names=["e.ics"])
+    assert source.fetched == [["e.ics"]]
 
 
 # ========== expansion of the detached occurrences ==========
@@ -235,7 +239,7 @@ def test_expand_drops_the_occurrences_out_of_the_series(rule):
     moved = _event("weekly", _dt(2026, 11, 24, 9), _dt(2026, 11, 24, 10), recurrence_id=_dt(2026, 11, 23, 9))
     source = FakeCalendarSource([moved], outside=[master])
     assert not source.get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
-    assert source.fetched == [(None, None), (None, ["weekly"])]
+    assert source.fetched == [None, ["weekly.ics"]]
 
 
 def test_expand_drops_an_occurrence_of_a_slot_left_by_the_series():
@@ -245,7 +249,7 @@ def test_expand_drops_an_occurrence_of_a_slot_left_by_the_series():
     moved = _event("weekly", _dt(2026, 11, 24, 9), _dt(2026, 11, 24, 10), recurrence_id=_dt(2026, 11, 23, 9))
     source = FakeCalendarSource([master, moved])
     assert not source.get_all_events(start=_dt(2026, 11, 20), end=_dt(2026, 11, 30))
-    assert source.fetched == [(None, None)]
+    assert source.fetched == [None]
 
 
 def test_expand_compares_the_moved_occurrences_to_one_expansion():

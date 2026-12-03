@@ -45,10 +45,10 @@ class FakeTaskSource(CalendarSource):
         self.deleted_uids = []
         self.calendar_updated = False
 
-    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
+    def _fetch_events(self, start, end, search=None, object_names=None):
         return []
 
-    def _fetch_tasks(self, start, end, search=None, event_keys=None, uids=None):
+    def _fetch_tasks(self, start, end, search=None, object_names=None):
         return [t for t in self._items.values() if t.component_type == ComponentType.TASK]
 
     def is_writable(self):
@@ -108,12 +108,12 @@ def _build_module(sources: dict):
 
     sources_mock.require_event.side_effect = _require_event
 
-    def _get_tasks(uid, start, end, search, calendar_key=None, expand=True, event_keys=None, uids=None):
+    def _get_tasks(uid, start, end, search, calendar_key=None, expand=True, object_names=None):
         if calendar_key is not None:
             source = sources.get(calendar_key)
             if source is None:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
-            return source.get_all_tasks(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
+            return source.get_all_tasks(start, end, search, expand=expand, object_names=object_names)
         return [t for s in sources.values() for t in s.get_all_tasks(start, end, search)]
 
     sources_mock.get_all_tasks.side_effect = _get_tasks
@@ -317,9 +317,9 @@ def test_get_tasks_listing_options_given_to_the_sources():
     module = _build_module({})
     module._sources.get_all_tasks.side_effect = None
     module._sources.get_all_tasks.return_value = []
-    module.get_all_tasks(_fake_user(), None, None, None, "cal-key", expand=False, event_keys=["k1"], uids=["e@x"])
+    module.get_all_tasks(_fake_user(), None, None, None, "cal-key", expand=False, object_names=["e.ics"])
     kwargs = module._sources.get_all_tasks.call_args.kwargs
-    assert (kwargs["expand"], kwargs["event_keys"], kwargs["uids"]) == (False, ["k1"], ["e@x"])
+    assert (kwargs["expand"], kwargs["object_names"]) == (False, ["e.ics"])
 
 
 def test_get_tasks_unknown_calendar_raises():
@@ -357,13 +357,13 @@ def test_get_tasks_date_range_too_large_raises():
     assert exc_info.value.error == err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE
 
 
-def test_get_tasks_uids_bypass_date_range_limit():
+def test_get_tasks_object_names_bypass_date_range_limit():
     source = _make_source("cal-key")
     module = _build_module({"cal-key": source})
     start = datetime(2026, 1, 1, tzinfo=_UTC)
     end = datetime(2028, 1, 1, tzinfo=_UTC)
     assert (end - start).days > MAX_TASK_FETCH_DAYS
-    assert module.get_all_tasks(_fake_user(), start, end, None, "cal-key", uids=["e@example.com"]) is not None
+    assert module.get_all_tasks(_fake_user(), start, end, None, "cal-key", object_names=["e.ics"]) is not None
 
 
 def test_get_tasks_search_bypasses_date_range_limit():

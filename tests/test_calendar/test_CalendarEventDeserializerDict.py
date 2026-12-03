@@ -267,6 +267,19 @@ def test_recurrence_roundtrip():
     assert len(restored.recurrence_exceptions) == 1
 
 
+def test_object_name_roundtrip():
+    event = CalEvent(uid="r@example.com", date_start=datetime(2026, 3, 2, 9, tzinfo=timezone.utc), object_name="R.ics")
+    blob = CalEventSerializerDict().serialize(event)
+    assert blob["object_name"] == "R.ics"
+    assert CalEventDeserializerDict().deserialize(blob).object_name == "R.ics"
+
+
+def test_update_keeps_the_object_name(deserializer):
+    origin = CalEvent(uid="r@example.com", date_start=datetime(2026, 3, 2, 9, tzinfo=timezone.utc), object_name="R.ics")
+    merged = deserializer.deserialize_with_update(origin, {"title": "New", "object_name": "Other.ics"})
+    assert (merged.title, merged.object_name) == ("New", "R.ics")
+
+
 # ==========================================================================
 # deserialize - partial dict (update scenario)
 # ==========================================================================

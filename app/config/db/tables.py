@@ -200,6 +200,7 @@ Key queries:
   SELECT ... FROM sogo_events WHERE calendar_id = ? AND show_as = 'busy' AND is_deleted = FALSE  (FreeBusy)
 """
 # key: opaque token exposed in the API instead of id (see sogo_hash.py HASH_SIZE_EVENT)
+# object_name: name of the object of the event in its calendar (all the rows of its UID, which share it), given by the client that created it, else its UID followed by ".ics"
 # calendar_id: FK to sogo_calendars.id — present in every WHERE clause
 # uid: RFC 5545 UID — unique per (calendar_id, uid); same uid appears in multiple calendars for iMIP copies (organizer + each attendee has their own row)
 # component_type: domain type of the component — 'event', 'task', 'journal'; maps to RFC 5545 VEVENT/VTODO/VJOURNAL in the iCal layer
@@ -216,6 +217,7 @@ Key queries:
 # cal_event: full serialized RFC 5545 component as JSON — contains all properties not needed for SQL filtering: title, description, location, url, timezone_start, timezone_end, all_day, status, visibility, color, priority, dtstamp, organizer, attendees, reminders, conference_data, attachments, recurrence_range (THISANDFUTURE), percent_complete (VTODO), completed_at (VTODO)
 # created_at / updated_at: UTC timestamps; updated_at serves as RFC 5545 LAST-MODIFIED when serializing to iCalendar
 COL_EVT_KEY               = Column(name="key",                  data_type="str",      is_unique=True,               extra_args={"max_len": 64})
+COL_EVT_OBJECT_NAME       = Column(name="object_name",          data_type="str",                                    extra_args={"max_len": 516})
 COL_EVT_CALENDAR_KEY      = Column(name="calendar_key",         data_type="str",      extra_args={"max_len": 64})
 COL_EVT_UID               = Column(name="uid",                  data_type="str",                                    extra_args={"max_len": 512})
 COL_EVT_COMPONENT_TYPE    = Column(name="component_type",       data_type="str",                                    extra_args={"max_len": 10})
@@ -234,6 +236,7 @@ COL_EVT_UPDATED_AT        = Column(name="updated_at",           data_type="datet
 
 ALL_EVT_COL = [COL_ID,
                COL_EVT_KEY,
+               COL_EVT_OBJECT_NAME,
                COL_EVT_CALENDAR_KEY,
                COL_EVT_UID,
                COL_EVT_COMPONENT_TYPE,
@@ -253,12 +256,13 @@ ALL_EVT_COL = [COL_ID,
 IDX_EVT_CALENDAR_KEY = Index(name="idx_evt_calendar_key", columns=(COL_EVT_CALENDAR_KEY.name,))
 IDX_EVT_DATE_RANGE = Index(name="idx_evt_date_range", columns=(COL_EVT_CALENDAR_KEY.name, COL_EVT_DATE_START.name, COL_EVT_DATE_END.name))
 IDX_EVT_UID = Index(name="idx_evt_uid", columns=(COL_EVT_UID.name,))
+IDX_EVT_OBJECT_NAME = Index(name="idx_evt_object_name", columns=(COL_EVT_CALENDAR_KEY.name, COL_EVT_OBJECT_NAME.name))
 # Dedicated full-text structure, not a btree: GIN on the tsvector column (PostgreSQL) / FULLTEXT
 # on the TEXT column (MariaDB, where MATCH ... AGAINST requires it).
 IDX_EVT_SEARCH = Index(name="idx_evt_search_vector", columns=(COL_EVT_SEARCH_VECTOR.name,), fulltext=True)
 
 TABLE_EVENT = Table(name=process_config.SOGO_P_TABLE_EVENTS, columns=ALL_EVT_COL, primary_keys=(COL_ID.name, COL_EVT_KEY.name),
-                    indexes=[IDX_EVT_CALENDAR_KEY, IDX_EVT_DATE_RANGE, IDX_EVT_UID, IDX_EVT_SEARCH])
+                    indexes=[IDX_EVT_CALENDAR_KEY, IDX_EVT_DATE_RANGE, IDX_EVT_UID, IDX_EVT_OBJECT_NAME, IDX_EVT_SEARCH])
 
 ##############################
 # Table sogo_calendar_reminders #

@@ -44,11 +44,13 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
     """Calendars of the user of a DAV request and their events, as the properties of their resources.
 
     An event here is a calendar object (RFC 4791 section 4.1): the rows of one UID as the calendar module stores them,
-    a recurring master with its detached occurrences, a single event or a task, named in the path after its UID.
-    The interface lives for one request: what it reads is kept until the end of the request.
+    a recurring master with its detached occurrences, a single event or a task. Its name in the path is the name of
+    its object, shared by its rows (CalEvent.object_name): the one its client gave it when creating it (RFC 4791
+    section 5.3.2), or its UID followed by ".ics". The interface lives for one request: what it reads is kept until
+    the end of the request.
     """
 
-    # UIDs given to one listing of the calendar module: a report naming many events never builds one huge
+    # Names of events given to one listing of the calendar module: a report naming many events never builds one huge
     # query
     _VALUES_PER_READ: int = 200
     # Types of a filter
@@ -90,9 +92,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         )
         self._default_calendar_name: str = default_calendar_name
         self._calendars: list[CalCalendar] | None = None
-        # Rows of each event found, by name of its calendar in the path and UID of the event
-        self._events_by_uid: dict[tuple[str, str], list[CalEvent]] = {}
-        # Instances read for an expand, by name of the calendar and time range: the UIDs read, and the instances by UID
+        # Rows of each event found, by name of its calendar and name of the event in the path
+        self._events_by_name: dict[tuple[str, str], list[CalEvent]] = {}
+        # Instances read for an expand, by name of the calendar and time range: the names of the events read, and the
+        # instances by name of their event
         self._instances: dict[tuple[str, datetime, datetime], tuple[frozenset[str], dict[str, list[CalEvent]]]] = {}
 
     def get_all_calendars(self) -> dict[str, dict[str, DavPropValue]]:
@@ -110,42 +113,43 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         return self._properties(calendar)
 
     def get_all_events(
-        self, calendar_name: str, event_uids: list[str] | None = None
+        self, calendar_name: str, object_names: list[str] | None = None
     ) -> dict[str, dict[str, DavPropValue]]:
         """
-        Return the properties of the events of a calendar, by UID of the event. Empty for an unknown calendar.
+        Return the properties of the events of a calendar, by name of the event in the path. Empty for an unknown
+        calendar.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
-        :param event_uids: The UIDs of the events asked, or None for all the events of the calendar, read at once.
-            An unknown UID is left out
-        :type event_uids: list[str] | None
-        :return: The properties of the events, by UID
+        :param object_names: The names of the events asked, or None for all the events of the calendar, read at once.
+            An unknown name is left out
+        :type object_names: list[str] | None
+        :return: The properties of the events, by name
         :rtype: dict[str, dict[str, DavPropValue]]
         """
         calendar: CalCalendar | None = self._find_calendar(calendar_name)
         if calendar is None:
             return {}
-        events: dict[str, list[CalEvent]] = InterfaceDavCalendar._group_by_uid(
-            self._rows_of_uids(
+        events: dict[str, list[CalEvent]] = InterfaceDavCalendar._group_by_object(
+            self._rows_of_objects(
                 calendar=calendar,
-                uids=None if event_uids is None else sorted(set(event_uids)),
+                object_names=None if object_names is None else sorted(set(object_names)),
                 component_type=None,
             )
         )
-        for uid, rows in events.items():
-            self._events_by_uid[(calendar_name, uid)] = rows
-        return {uid: self._events_serializer.serialize(rows) for uid, rows in events.items()}
+        for object_name, rows in events.items():
+            self._events_by_name[(calendar_name, object_name)] = rows
+        return {object_name: self._events_serializer.serialize(rows) for object_name, rows in events.items()}
 
     def get_all_events_matching(
         self,
         calendar_name: str,
         calendar_filter: CalendarFilter,
         timezone_ics: str | None,
-        event_uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> dict[str, dict[str, DavPropValue]]:
         """
-        Return the properties of the events a filter selects in a calendar, by UID of the event, as get_all_events
+        Return the properties of the events a filter selects in a calendar, by name of the event, as get_all_events
         (RFC 4791 section 9.7). Only the events of the type asked are read, from the start of the time range: only
         the listing knows the end of a series. An event is selected when one of its rows overlaps the time range, a
         series when one of its occurrences does (see _series_with_instances). The dates are compared in UTC, as the
@@ -158,10 +162,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type calendar_filter: CalendarFilter
         :param timezone_ics: The VCALENDAR of the time zone of the report, or None
         :type timezone_ics: str | None
-        :param event_uids: The UIDs of the events to select from, or None for all the events of the calendar
-        :type event_uids: list[str] | None
+        :param object_names: The names of the events to select from, or None for all the events of the calendar
+        :type object_names: list[str] | None
         :raises RequestException: ERROR_DAV_TIMEZONE_INVALID for an invalid time zone
-        :return: The properties of the events, by UID
+        :return: The properties of the events, by name
         :rtype: dict[str, dict[str, DavPropValue]]
         """
         calendar: CalCalendar | None = self._find_calendar(calendar_name)
@@ -170,19 +174,21 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         if timezone_ics is not None:
             self._check_timezone(timezone_ics)
         component_type: ComponentType | None = InterfaceDavCalendar._COMPONENTS.get(calendar_filter.component)
-        uids: list[str] | None = None if event_uids is None else sorted(set(event_uids))
-        events: dict[str, list[CalEvent]] = InterfaceDavCalendar._group_by_uid(
+        names: list[str] | None = None if object_names is None else sorted(set(object_names))
+        events: dict[str, list[CalEvent]] = InterfaceDavCalendar._group_by_object(
             self._matching_rows(
                 calendar=calendar,
                 component_type=component_type,
                 start=calendar_filter.start,
                 end=calendar_filter.end,
-                uids=uids,
+                object_names=names,
             )
         )
-        for uid, event_rows in events.items():
-            self._events_by_uid[(calendar_name, uid)] = event_rows
-        return {uid: self._events_serializer.serialize(event_rows) for uid, event_rows in events.items()}
+        for object_name, event_rows in events.items():
+            self._events_by_name[(calendar_name, object_name)] = event_rows
+        return {
+            object_name: self._events_serializer.serialize(event_rows) for object_name, event_rows in events.items()
+        }
 
     def get_freebusy_ics(self, calendar_name: str, start: datetime | None, end: datetime | None, objects: bool) -> str:
         """
@@ -217,17 +223,19 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             CalFreeBusyResult(periods_by_uid={calendar.user_uid: periods}, start=start, end=end)
         )
 
-    def get_event(self, calendar_name: str, event_uid: str) -> dict[str, DavPropValue] | None:
-        """Return the properties of an event of a calendar, from the name of the calendar in the path and the UID of
-        the event, or None (see get_all_events)."""
-        return self.get_all_events(calendar_name=calendar_name, event_uids=[event_uid]).get(event_uid)
+    def get_event(self, calendar_name: str, object_name: str) -> dict[str, DavPropValue] | None:
+        """Return the properties of an event of a calendar, from the names of the calendar and of the event in the
+        path, or None (see get_all_events)."""
+        return self.get_all_events(calendar_name=calendar_name, object_names=[object_name]).get(object_name)
 
-    def get_event_ics(self, calendar_name: str, event_uid: str) -> str:
+    def get_event_ics(self, calendar_name: str, object_name: str) -> str:
         """Return an event found by get_all_events or get_event in the request, as a VCALENDAR holding its
         components, from the rows already read."""
-        return self._ics_serializer.serialize(self._events_by_uid[(calendar_name, event_uid)])
+        return self._ics_serializer.serialize(self._events_by_name[(calendar_name, object_name)])
 
-    def get_event_instances_ics(self, calendar_name: str, event_uid: str, start: datetime, end: datetime) -> str | None:
+    def get_event_instances_ics(
+        self, calendar_name: str, object_name: str, start: datetime, end: datetime
+    ) -> str | None:
         """
         Return an event found in the request as a VCALENDAR holding its instances over a time range, without
         recurrence rule (RFC 4791 section 9.6.5), or None without instance in the range: a VCALENDAR holds at least
@@ -239,8 +247,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
-        :param event_uid: The UID of the event
-        :type event_uid: str
+        :param object_name: The name of the event in the path
+        :type object_name: str
         :param start: The start of the time range
         :type start: datetime
         :param end: The end of the time range
@@ -251,12 +259,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """
         if end - start > timedelta(days=MAX_EVENT_FETCH_DAYS):
             raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
-        first_row: CalEvent = self._events_by_uid[(calendar_name, event_uid)][0]
+        first_row: CalEvent = self._events_by_name[(calendar_name, object_name)][0]
         read: tuple[frozenset[str], dict[str, list[CalEvent]]] | None = self._instances.get((calendar_name, start, end))
-        if read is None or event_uid not in read[0]:
+        if read is None or object_name not in read[0]:
             read = self._instances_of_request(calendar_name=calendar_name, start=start, end=end)
             self._instances[(calendar_name, start, end)] = read
-        instances: list[CalEvent] = read[1].get(event_uid, [])
+        instances: list[CalEvent] = read[1].get(object_name, [])
         if not instances:
             return None
         # The first row of the event is the master, or an occurrence of an unknown series
@@ -298,83 +306,89 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         component_type: ComponentType | None,
         start: datetime | None,
         end: datetime | None,
-        uids: list[str] | None,
+        object_names: list[str] | None,
     ) -> list[CalEvent]:
-        """Return the rows of the events a filter selects (see get_all_events_matching), of the UIDs only or of all."""
+        """Return the rows of the events a filter selects (see get_all_events_matching), of the named ones only or of
+        all."""
         rows: dict[str, list[CalEvent]] = {}
-        for row in self._rows_of_uids(calendar=calendar, uids=uids, component_type=component_type, start=start):
-            rows.setdefault(row.require_uid, []).append(row)
+        for row in self._rows_of_objects(
+            calendar=calendar, object_names=object_names, component_type=component_type, start=start
+        ):
+            rows.setdefault(row.require_object_name, []).append(row)
         matching: set[str]
         series: set[str]
         matching, series = InterfaceDavCalendar._select(rows=rows, start=start, end=end)
         if series:
             # The bounds of a range left open: no row of a series starts before the first start, and the latest
             # series has its first occurrence at its own start, unless removed
-            starts: list[datetime] = [row.require_date_start for uid in series for row in rows[uid]]
+            starts: list[datetime] = [row.require_date_start for name in series for row in rows[name]]
             matching |= self._series_with_instances(
                 calendar=calendar,
-                uids=series,
+                object_names=series,
                 start=start,
                 end=end,
                 component_type=component_type,
                 starts=(min(starts), max(starts)),
             )
         if start is None:
-            return [row for uid in matching for row in rows[uid]]
+            return [row for name in matching for row in rows[name]]
         # The rows ending before the range were not read, even for a single event: one made non-recurring keeps the
         # detached occurrences of its series. Its entity tag and its content are the ones of PROPFIND and GET
-        return self._rows_of_uids(calendar=calendar, uids=sorted(matching), component_type=component_type)
+        return self._rows_of_objects(calendar=calendar, object_names=sorted(matching), component_type=component_type)
 
     @staticmethod
     def _select(
         rows: dict[str, list[CalEvent]], start: datetime | None, end: datetime | None
     ) -> tuple[set[str], set[str]]:
-        """Return the UIDs of the rows overlapping a time range, then the ones of the other series starting before its
-        end, whose occurrences may overlap it."""
+        """Return the names of the events whose rows overlap a time range, then the ones of the other series starting
+        before its end, whose occurrences may overlap it."""
         matching: set[str] = set()
         series: set[str] = set()
-        for uid, uid_rows in rows.items():
-            for row in uid_rows:
+        for name, event_rows in rows.items():
+            for row in event_rows:
                 if row.recurrence_rule is None and InterfaceDavCalendar._overlaps(instance=row, start=start, end=end):
-                    matching.add(uid)
+                    matching.add(name)
                 elif row.recurrence_rule is not None and (end is None or row.require_date_start < end):
-                    series.add(uid)
+                    series.add(name)
         return matching, series - matching
 
     def _instances_of_request(
         self, calendar_name: str, start: datetime, end: datetime
     ) -> tuple[frozenset[str], dict[str, list[CalEvent]]]:
-        """Return the UIDs of the events found in a calendar in the request, and their instances over a time range."""
-        uids: frozenset[str] = frozenset(uid for name, uid in self._events_by_uid if name == calendar_name)
+        """Return the names of the events found in a calendar in the request, and their instances over a time range."""
+        names: frozenset[str] = frozenset(
+            object_name for name, object_name in self._events_by_name if name == calendar_name
+        )
         calendar: CalCalendar | None = self._find_calendar(calendar_name)
         if calendar is None:
             raise BugException(f"Calendar {calendar_name} read before being found")
         instances: dict[str, list[CalEvent]] = self._read_instances(
-            calendar=calendar, uids=sorted(uids), start=start, end=end
+            calendar=calendar, object_names=sorted(names), start=start, end=end
         )
-        return uids, instances
+        return names, instances
 
-    def _rows_of_uids(
+    def _rows_of_objects(
         self,
         calendar: CalCalendar,
-        uids: list[str] | None,
+        object_names: list[str] | None,
         component_type: ComponentType | None,
         start: datetime | None = None,
     ) -> list[CalEvent]:
-        """Return the rows of a calendar as stored, still running at start, of the UIDs only by batches, or of all."""
-        if uids is None:
+        """Return the rows of a calendar as stored, still running at start, of the named events only by batches, or of
+        all."""
+        if object_names is None:
             return self._listed_rows(calendar=calendar, expand=False, start=start, component_type=component_type)
         rows: list[CalEvent] = []
-        for batch in batched(uids, InterfaceDavCalendar._VALUES_PER_READ):
+        for batch in batched(object_names, InterfaceDavCalendar._VALUES_PER_READ):
             rows += self._listed_rows(
-                calendar=calendar, expand=False, start=start, uids=list(batch), component_type=component_type
+                calendar=calendar, expand=False, start=start, object_names=list(batch), component_type=component_type
             )
         return rows
 
     def _series_with_instances(
         self,
         calendar: CalCalendar,
-        uids: set[str],
+        object_names: set[str],
         start: datetime | None,
         end: datetime | None,
         component_type: ComponentType | None,
@@ -386,7 +400,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         them, sparse ones or whose occurrences are removed, are then read over the rest of the range at once. An open
         end stops where the calendar module stops expanding the series starting last."""
         if start is None and end is None:
-            return uids
+            return object_names
         read_start: datetime = starts[0] if start is None else max(start, starts[0])
         if end is None:
             last: datetime = max(read_start, starts[1])
@@ -394,13 +408,13 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         slice_length: timedelta = timedelta(days=MAX_EVENT_FETCH_DAYS)
         found: set[str] = set()
         for _ in range(InterfaceDavCalendar._MAX_SLICES):
-            if read_start >= end or found == uids:
+            if read_start >= end or found == object_names:
                 return found
             slice_end: datetime = end if end - read_start <= slice_length else read_start + slice_length
             found.update(
                 self._read_instances(
                     calendar=calendar,
-                    uids=sorted(uids - found),
+                    object_names=sorted(object_names - found),
                     start=read_start,
                     end=slice_end,
                     component_type=component_type,
@@ -411,7 +425,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             found.update(
                 self._read_instances(
                     calendar=calendar,
-                    uids=sorted(uids - found),
+                    object_names=sorted(object_names - found),
                     start=read_start,
                     end=end,
                     component_type=component_type,
@@ -422,25 +436,25 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
     def _read_instances(
         self,
         calendar: CalCalendar,
-        uids: list[str],
+        object_names: list[str],
         start: datetime,
         end: datetime,
         component_type: ComponentType | None = None,
     ) -> dict[str, list[CalEvent]]:
-        """Return the instances of events overlapping a time range, by UID, read by batches of UIDs."""
+        """Return the instances of events overlapping a time range, by name of their event, read by batches."""
         instances: dict[str, list[CalEvent]] = {}
-        for batch in batched(uids, InterfaceDavCalendar._VALUES_PER_READ):
+        for batch in batched(object_names, InterfaceDavCalendar._VALUES_PER_READ):
             rows: list[CalEvent] = self._listed_rows(
                 calendar=calendar,
                 expand=True,
                 start=start,
                 end=end,
-                uids=list(batch),
+                object_names=list(batch),
                 component_type=component_type,
             )
             for instance in rows:
                 if InterfaceDavCalendar._overlaps(instance=instance, start=start, end=end):
-                    instances.setdefault(instance.require_uid, []).append(instance)
+                    instances.setdefault(instance.require_object_name, []).append(instance)
         return instances
 
     def _check_timezone(self, timezone_ics: str) -> None:
@@ -475,11 +489,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         expand: bool,
         start: datetime | None = None,
         end: datetime | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
         component_type: ComponentType | None = None,
     ) -> list[CalEvent]:
         """Return the events then the tasks of a calendar listed by the calendar module, as stored or expanded over
-        [start, end], of the given type and UIDs only."""
+        [start, end], of the given type and names only."""
         rows: list[CalEvent] = []
         for listing, listed_type in (
             (self.module.get_all_events, ComponentType.EVENT),
@@ -493,16 +507,16 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                     search=None,
                     calendar_key=calendar.require_key,
                     expand=expand,
-                    uids=uids,
+                    object_names=object_names,
                 )
         return rows
 
     @staticmethod
-    def _group_by_uid(rows: list[CalEvent]) -> dict[str, list[CalEvent]]:
-        """Group rows by UID, the master first then the detached occurrences by recurrence id."""
+    def _group_by_object(rows: list[CalEvent]) -> dict[str, list[CalEvent]]:
+        """Group rows by name of their object, the master first then the detached occurrences by recurrence id."""
         groups: dict[str, list[CalEvent]] = {}
         for row in rows:
-            groups.setdefault(row.require_uid, []).append(row)
+            groups.setdefault(row.require_object_name, []).append(row)
         for group in groups.values():
             # The master has no recurrence id: it sorts before its occurrences, whose ISO dates in UTC sort by time
             group.sort(key=lambda row: row.recurrence_id.isoformat() if row.recurrence_id else "")

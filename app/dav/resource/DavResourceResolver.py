@@ -76,7 +76,7 @@ class DavResourceResolver:
         path: str, account: DavAccount, calendar_interface: InterfaceDavCalendar
     ) -> DavCalendarResource | DavCalendarObjectResource:
         """Return the calendar, or the object of a calendar, of a path below the home of the calendars, without its
-        final "/": the home followed by "<calendar>" or "<calendar>/<uid>.ics" (see InterfaceDavCalendar.get_calendar).
+        final "/": the home followed by "<calendar>" or "<calendar>/<object>" (see InterfaceDavCalendar.get_calendar).
 
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar or object, or a deeper path
         """
@@ -88,16 +88,18 @@ class DavResourceResolver:
                     account=account, name=segments[0], properties=properties, calendar_interface=calendar_interface
                 )
         elif len(segments) == 2:
-            event_uid: str | None = DavPath.calendar_object_uid(account=account, calendar_name=segments[0], path=path)
-            if event_uid is not None:
+            object_name: str | None = DavPath.calendar_object_name(
+                account=account, calendar_name=segments[0], path=path
+            )
+            if object_name is not None:
                 object_properties: dict[str, DavPropValue] | None = calendar_interface.get_event(
-                    calendar_name=segments[0], event_uid=event_uid
+                    calendar_name=segments[0], object_name=object_name
                 )
                 if object_properties is not None:
                     return DavCalendarObjectResource(
                         account=account,
                         calendar_name=segments[0],
-                        event_uid=event_uid,
+                        object_name=object_name,
                         properties=object_properties,
                         calendar_interface=calendar_interface,
                     )

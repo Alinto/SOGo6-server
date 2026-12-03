@@ -61,7 +61,7 @@ class FakeSource(CalendarSource):
         self.deleted_occurrences = []
         self._events_by_uid = {}
 
-    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
+    def _fetch_events(self, start, end, search=None, object_names=None):
         return []
 
     def is_writable(self):
@@ -279,6 +279,12 @@ def test_split_occurrence_inherits_uid():
     assert result.uid == "master-uid@example.com"
 
 
+def test_split_occurrence_keeps_the_object_name():
+    master = _make_event(recurrence_rule=_daily_rule(), object_name="Daily.ics")
+    update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9))
+    assert RecurrenceScopeProcessor.split_occurrence(FakeSource(), master, update).object_name == "Daily.ics"
+
+
 # ========== split_series ==========
 
 def test_split_series_truncates_original():
@@ -318,6 +324,16 @@ def test_split_series_creates_new_master():
     assert result.date_start == _dt(2026, 6, 3, 9)
     assert result.sequence == 0
     assert result.key is not None
+
+
+def test_split_series_new_master_without_object_name():
+    master = _make_event(recurrence_rule=_daily_rule(), object_name="Daily.ics")
+    source = FakeSource()
+    source._events_by_uid[master.uid] = master
+    update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9), recurrence_range="THISANDFUTURE", title="New")
+    result = RecurrenceScopeProcessor.split_series(source, master, update)
+    assert result.uid != master.uid
+    assert result.object_name is None
 
 
 def test_split_series_falls_back_to_slot_when_date_omitted():

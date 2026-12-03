@@ -60,6 +60,7 @@ class RepositoryEvent:
 
         event.db_id = d[tbl.COL_ID.name]
         event.key = d[tbl.COL_EVT_KEY.name]
+        event.object_name = d[tbl.COL_EVT_OBJECT_NAME.name]
         event.calendar_key = d[tbl.COL_EVT_CALENDAR_KEY.name]
         event.uid = d[tbl.COL_EVT_UID.name]
         event.component_type = ComponentType(d[tbl.COL_EVT_COMPONENT_TYPE.name])
@@ -78,8 +79,7 @@ class RepositoryEvent:
         end: datetime,
         search: str | None = None,
         component_type: ComponentType = ComponentType.EVENT,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return all non-deleted components of the given type for a calendar overlapping [start, end].
 
@@ -88,9 +88,9 @@ class RepositoryEvent:
         When search is provided, a full-text filter is applied against the search_vector column
         (word/token match via the database full-text index, not a substring match), and results
         are ordered by relevance first, then by date_start as a tiebreaker.
-        When event_keys or uids are provided, only the rows of these keys or UIDs are returned, none for an empty list.
+        When object_names is provided, only the rows of these objects are returned, none for an empty list.
         """
-        if event_keys == [] or uids == []:
+        if object_names == []:
             return []
         non_recurring = AndCondition(
             EqualCondition(tbl.COL_EVT_IS_RECURRING.name, False),
@@ -122,10 +122,8 @@ class RepositoryEvent:
             ),
             OrCondition(non_recurring, recurring),
         )
-        if event_keys is not None:
-            condition = AndCondition(condition, RepositoryEvent._any_of(tbl.COL_EVT_KEY.name, event_keys))
-        if uids is not None:
-            condition = AndCondition(condition, RepositoryEvent._any_of(tbl.COL_EVT_UID.name, uids))
+        if object_names is not None:
+            condition = AndCondition(condition, RepositoryEvent._any_of(tbl.COL_EVT_OBJECT_NAME.name, object_names))
         search_condition = (
             FullTextCondition(tbl.COL_EVT_SEARCH_VECTOR.name, strip_accents(search))
             if search else None
@@ -181,6 +179,7 @@ class RepositoryEvent:
 
         values = [[
             event.key,
+            event.object_name,
             event.calendar_key,
             event.uid,
             event.component_type.value,
@@ -230,6 +229,7 @@ class RepositoryEvent:
         CalEvent.strip_unpersisted_fields(blob)
 
         update_cols = (
+            tbl.COL_EVT_OBJECT_NAME.name,
             tbl.COL_EVT_UID.name,
             tbl.COL_EVT_COMPONENT_TYPE.name,
             tbl.COL_EVT_DATE_START.name,
@@ -244,6 +244,7 @@ class RepositoryEvent:
             tbl.COL_EVT_UPDATED_AT.name,
         )
         values = [
+            event.object_name,
             event.uid,
             event.component_type.value,
             event.date_start,
@@ -396,7 +397,7 @@ class RepositoryEvent:
         Avoids loading full event blobs for large calendars.
         """
         cols = [tbl.COL_ID, tbl.COL_EVT_KEY, tbl.COL_EVT_UID,
-                tbl.COL_EVT_RECURRENCE_ID, tbl.COL_EVT_SEQUENCE, tbl.COL_EVT_UPDATED_AT]
+                tbl.COL_EVT_RECURRENCE_ID, tbl.COL_EVT_SEQUENCE, tbl.COL_EVT_UPDATED_AT, tbl.COL_EVT_OBJECT_NAME]
         condition = AndCondition(
             EqualCondition(tbl.COL_EVT_CALENDAR_KEY.name, calendar_key),
             EqualCondition(tbl.COL_EVT_IS_DELETED.name, False),
@@ -411,6 +412,7 @@ class RepositoryEvent:
             recurrence_id=to_utc(r[3]) if r[3] is not None else None,
             sequence=r[4],
             updated_at=to_utc(r[5]) if r[5] is not None else None,
+            object_name=r[6],
         ) for r in rows]
 
     def delete_all(self, calendar_key: str, hard_delete: bool = False) -> None:

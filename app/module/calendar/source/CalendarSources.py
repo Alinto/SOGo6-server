@@ -153,15 +153,14 @@ class CalendarSources:
         calendar_key: str | None = None,
         subscribed_keys: set[str] | None = None,
         expand: bool = True,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return events for user_uid, optionally restricted to a single calendar.
 
         When calendar_key is None, events from all user calendars are merged and sorted.
         When subscribed_keys is not None, calendars whose key is not in that set are skipped
         entirely (e.g. ``only_subscribe`` filtering from folders.CALENDAR).
-        ``expand``, ``event_keys`` and ``uids`` are given to the sources (see CalendarSource.get_all_events).
+        ``expand`` and ``object_names`` are given to the sources (see CalendarSource.get_all_events).
         Raises ERROR_CALENDAR_NOT_FOUND if calendar_key is given but does not exist.
         """
         if calendar_key is not None:
@@ -170,12 +169,12 @@ class CalendarSources:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
             if subscribed_keys is not None and calendar_key not in subscribed_keys:
                 return []
-            return source.get_all_events(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
+            return source.get_all_events(start, end, search, expand=expand, object_names=object_names)
         events: list[CalEvent] = []
         for source in self.get_all(user_uid):
             if subscribed_keys is not None and source.calendar.key not in subscribed_keys:
                 continue
-            events.extend(source.get_all_events(start, end, search, expand=expand, event_keys=event_keys, uids=uids))
+            events.extend(source.get_all_events(start, end, search, expand=expand, object_names=object_names))
         events.sort(key=lambda e: e.require_date_start)
         return events
 
@@ -214,23 +213,22 @@ class CalendarSources:
         search: str | None = None,
         calendar_key: str | None = None,
         expand: bool = True,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return tasks for user_uid, optionally restricted to a single calendar.
 
         When calendar_key is None, tasks from all user calendars are merged and sorted.
-        ``expand``, ``event_keys`` and ``uids`` are given to the sources (see CalendarSource.get_all_tasks).
+        ``expand`` and ``object_names`` are given to the sources (see CalendarSource.get_all_tasks).
         Raises ERROR_CALENDAR_NOT_FOUND if calendar_key is given but does not exist.
         """
         if calendar_key is not None:
             source = self.get_by_key(user_uid, calendar_key)
             if source is None:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
-            return source.get_all_tasks(start, end, search, expand=expand, event_keys=event_keys, uids=uids)
+            return source.get_all_tasks(start, end, search, expand=expand, object_names=object_names)
         tasks: list[CalEvent] = []
         for source in self.get_all(user_uid):
-            tasks.extend(source.get_all_tasks(start, end, search, expand=expand, event_keys=event_keys, uids=uids))
+            tasks.extend(source.get_all_tasks(start, end, search, expand=expand, object_names=object_names))
         tasks.sort(key=lambda e: e.require_date_start)
         return tasks
 
@@ -296,8 +294,9 @@ class CalendarSources:
                 origin: CalEvent | None = att_source.get_master_event_by_uid(evt.uid_parent_split)
                 if origin is not None:
                     reminders = origin.reminders
+            # The name of an object belongs to the calendar it was created in: the copy is named when stored
             copy: CalEvent = dataclasses.replace(
-                evt, key=None, calendar_key=att_source.calendar.key, reminders=reminders,
+                evt, key=None, calendar_key=att_source.calendar.key, object_name=None, reminders=reminders,
             )
             att_source.insert_event(copy)
         elif action == EventAction.UPDATE:
@@ -347,7 +346,9 @@ class CalendarSources:
             if source is None:
                 continue
             try:
-                copy: CalEvent = dataclasses.replace(updated, key=None, calendar_key=source.calendar.key, reminders=[])
+                copy: CalEvent = dataclasses.replace(
+                    updated, key=None, calendar_key=source.calendar.key, object_name=None, reminders=[]
+                )
                 source.insert_event(copy)
                 logger_calendar.info("Propagated event uid=%s to local attendee %s", updated.uid, email)
             except Exception as exc:  # pylint: disable=broad-except

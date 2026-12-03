@@ -67,23 +67,23 @@ class FakeCalendarInterface:
     def get_all_calendars(self):
         return self.calendars
 
-    def get_all_events(self, calendar_name, event_uids=None):
-        if event_uids is None:
+    def get_all_events(self, calendar_name, object_names=None):
+        if object_names is None:
             self.listed.append(calendar_name)
             return self.objects
-        self.named.append(event_uids)
-        return {uid: self.objects[uid] for uid in event_uids if uid in self.objects}
+        self.named.append(object_names)
+        return {object_name: self.objects[object_name] for object_name in object_names if object_name in self.objects}
 
-    def get_all_events_matching(self, calendar_name, calendar_filter, timezone_ics, event_uids=None):
-        self.queries.append((calendar_name, calendar_filter, timezone_ics, event_uids))
+    def get_all_events_matching(self, calendar_name, calendar_filter, timezone_ics, object_names=None):
+        self.queries.append((calendar_name, calendar_filter, timezone_ics, object_names))
         return self.objects
 
-    def get_event_instances_ics(self, calendar_name, event_uid, start, end):
-        return f"INSTANCES {event_uid} {start.year}-{end.year}"
+    def get_event_instances_ics(self, calendar_name, object_name, start, end):
+        return f"INSTANCES {object_name} {start.year}-{end.year}"
 
-    def get_event_ics(self, calendar_name, event_uid):
-        self.read.append(event_uid)
-        return f"VCALENDAR {calendar_name} {event_uid}"
+    def get_event_ics(self, calendar_name, object_name):
+        self.read.append(object_name)
+        return f"VCALENDAR {calendar_name} {object_name}"
 
     def get_freebusy_ics(self, calendar_name, start, end, objects):
         return f"VFREEBUSY {calendar_name} {start.year}-{end.year} {objects}"
@@ -198,7 +198,7 @@ def test_calendar_free_busy():
 
 
 def test_calendar_lists_objects():
-    interface = FakeCalendarInterface(objects={"k-event": EVENT, "k-task": EVENT})
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT, "k-task.ics": EVENT})
     calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
     assert [child.path for child in calendar.children()] == [
         PRINCIPAL + "Calendar/personal/k-event.ics",
@@ -207,8 +207,8 @@ def test_calendar_lists_objects():
     assert interface.listed == ["personal"]
 
 
-def test_calendar_resources_named_read_for_their_uids():
-    interface = FakeCalendarInterface(objects={"k-event": EVENT, "k-task": EVENT})
+def test_calendar_resources_named_read_for_their_names():
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT, "k-task.ics": EVENT})
     calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
     named = calendar.resources_named(
         (
@@ -220,7 +220,7 @@ def test_calendar_resources_named_read_for_their_uids():
         )
     )
     assert list(named) == [PRINCIPAL + "Calendar/personal/k-event.ics"]
-    assert interface.named == [["k-event", "unknown"]]
+    assert interface.named == [["k-event.ics", "unknown.ics"]]
     assert not interface.listed
 
 
@@ -229,46 +229,50 @@ def test_calendar_resources_named_read_for_their_uids():
 
 def _calendar_object(interface):
     return DavCalendarObjectResource(
-        account=ACCOUNT, calendar_name="personal", event_uid="k-event", properties=EVENT, calendar_interface=interface
+        account=ACCOUNT,
+        calendar_name="personal",
+        object_name="k-event.ics",
+        properties=EVENT,
+        calendar_interface=interface,
     )
 
 
 def test_calendar_object():
-    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
     assert calendar_object.path == PRINCIPAL + "Calendar/personal/k-event.ics"
     assert calendar_object.properties() == {
         "{DAV:}resourcetype": DavResourceType(types=()),
         CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
         **EVENT,
         SUPPORTED_REPORT_SET: OBJECT_REPORTS,
-        "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event")),
+        "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event.ics")),
     }
     assert calendar_object.methods() == frozenset({"ACL", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
     assert not calendar_object.children()
     assert calendar_object.content() == DavContent(
-        body=b"VCALENDAR personal k-event", content_type="text/calendar; charset=utf-8", etag='"v1"'
+        body=b"VCALENDAR personal k-event.ics", content_type="text/calendar; charset=utf-8", etag='"v1"'
     )
 
 
 def test_calendar_object_content_read_only_for_its_length():
-    interface = FakeCalendarInterface(objects={"k-event": EVENT})
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     calendar_object = _calendar_object(interface)
     assert "{DAV:}getcontentlength" not in calendar_object.properties(frozenset({"{DAV:}getetag"}))
     assert not interface.read
-    assert calendar_object.properties(frozenset({"{DAV:}getcontentlength"}))["{DAV:}getcontentlength"] == "26"
-    assert interface.read == ["k-event"]
+    assert calendar_object.properties(frozenset({"{DAV:}getcontentlength"}))["{DAV:}getcontentlength"] == "30"
+    assert interface.read == ["k-event.ics"]
     assert "{DAV:}getcontentlength" in calendar_object.property_names()
-    assert interface.read == ["k-event"]
+    assert interface.read == ["k-event.ics"]
 
 
 def test_calendar_object_named_by_its_own_path():
-    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
     assert calendar_object.resources_named((calendar_object.path,)) == {calendar_object.path: calendar_object}
     assert not calendar_object.resources_named((PRINCIPAL + "Calendar/personal/other.ics",))
 
 
 def test_calendar_resources_matching():
-    interface = FakeCalendarInterface(objects={"k-event": EVENT})
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     calendar = DavCalendarResource(
         account=ACCOUNT, name="personal", properties=DEFAULT_CALENDAR, calendar_interface=interface
     )
@@ -279,10 +283,10 @@ def test_calendar_resources_matching():
 
 
 def test_calendar_object_matching_itself():
-    interface = FakeCalendarInterface(objects={"k-event": EVENT})
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     calendar_object = _calendar_object(interface)
     assert calendar_object.resources_matching(QUERY) == [calendar_object]
-    assert interface.queries == [("personal", CalendarFilter(component="VEVENT"), "BEGIN:VCALENDAR", ["k-event"])]
+    assert interface.queries == [("personal", CalendarFilter(component="VEVENT"), "BEGIN:VCALENDAR", ["k-event.ics"])]
     interface.objects = {}
     assert not calendar_object.resources_matching(QUERY)
 
@@ -293,7 +297,7 @@ def test_home_matches_nothing():
 
 
 def test_query_other_than_calendar_query_refused():
-    interface = FakeCalendarInterface(objects={"k-event": EVENT})
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
     query = DavQueryRequest(propfind=PropfindRequest(kind=PropfindKind.PROP))
     for resource in (calendar, _calendar_object(interface)):
@@ -304,7 +308,7 @@ def test_query_other_than_calendar_query_refused():
 
 
 def test_calendar_data_answered_only_as_an_extra():
-    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
     propfind = PropfindRequest(kind=PropfindKind.PROP, props=("{DAV:}getetag", CALENDAR_DATA))
     reported = calendar_object.prop_response(propfind, {CALENDAR_DATA: "BEGIN:VCALENDAR"})
     assert reported.found == {"{DAV:}getetag": '"v1"', CALENDAR_DATA: "BEGIN:VCALENDAR"}
@@ -315,12 +319,12 @@ def test_calendar_data_answered_only_as_an_extra():
 
 
 def test_calendar_data_whole_or_expanded():
-    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event": EVENT}))
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
     expand = DavTimeRange(
         start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=datetime(2027, 1, 1, tzinfo=timezone.utc)
     )
-    assert calendar_object.calendar_data(None) == "VCALENDAR personal k-event"
-    assert calendar_object.calendar_data(expand) == "INSTANCES k-event 2026-2027"
+    assert calendar_object.calendar_data(None) == "VCALENDAR personal k-event.ics"
+    assert calendar_object.calendar_data(expand) == "INSTANCES k-event.ics 2026-2027"
 
 
 # ========== Tests for the account alias ==========

@@ -55,8 +55,8 @@ class FakeCalendarInterface:
     def get_calendar(self, name):
         return {DISPLAYNAME: "Personal"} if name == "personal" else None
 
-    def get_all_events(self, calendar_name, event_uids=None):
-        return {"k-event": {GETETAG: '"v1"'}}
+    def get_all_events(self, calendar_name, object_names=None):
+        return {"k-event.ics": {GETETAG: '"v1"'}}
 
 
 @pytest.fixture(autouse=True)

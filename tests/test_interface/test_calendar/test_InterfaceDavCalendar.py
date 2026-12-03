@@ -46,6 +46,7 @@ ICS = CalCalendar(
 def _row(key, uid, day, recurrence_id=None, recurring=False, component_type=ComponentType.EVENT):
     return CalEvent(
         key=key,
+        object_name=f"{uid}.ics",
         uid=uid,
         title=key,
         component_type=component_type,
@@ -84,20 +85,16 @@ class FakeModuleCalendar:
         self.free_busy.append((target_uid, start, end, prefs.busy_off_hours, calendar_key))
         return [CalFreeBusyPeriod(date_start=_at(1, 9), date_end=_at(1, 10), fb_type=FreeBusyType.BUSY)]
 
-    def get_all_events(
-        self, calendar_user, start, end, search, calendar_key=None, expand=True, event_keys=None, uids=None
-    ):
-        return self._list(ComponentType.EVENT, calendar_user, start, end, calendar_key, expand, event_keys, uids)
+    def get_all_events(self, calendar_user, start, end, search, calendar_key=None, expand=True, object_names=None):
+        return self._list(ComponentType.EVENT, calendar_user, start, end, calendar_key, expand, object_names)
 
-    def get_all_tasks(
-        self, calendar_user, start, end, search, calendar_key=None, expand=True, event_keys=None, uids=None
-    ):
-        return self._list(ComponentType.TASK, calendar_user, start, end, calendar_key, expand, event_keys, uids)
+    def get_all_tasks(self, calendar_user, start, end, search, calendar_key=None, expand=True, object_names=None):
+        return self._list(ComponentType.TASK, calendar_user, start, end, calendar_key, expand, object_names)
 
-    def _list(self, component_type, calendar_user, start, end, calendar_key, expand, event_keys, uids):
-        self.reads.append((component_type, calendar_user, calendar_key, expand, event_keys, uids))
+    def _list(self, component_type, calendar_user, start, end, calendar_key, expand, object_names):
+        self.reads.append((component_type, calendar_user, calendar_key, expand, object_names))
         self.starts.append(start)
-        if uids is None and start is not None and end is not None and end - start > timedelta(days=45):
+        if object_names is None and start is not None and end is not None and end - start > timedelta(days=45):
             raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         rows = [
             row
@@ -106,8 +103,7 @@ class FakeModuleCalendar:
             and not (start is not None and not expand and row.key in self.ended)
             and not (start is not None and not expand and not row.recurrence_rule and row.date_end < start)
             and row.component_type == component_type
-            and (event_keys is None or row.key in event_keys)
-            and (uids is None or row.uid in uids)
+            and (object_names is None or row.object_name in object_names)
         ]
         if not expand:
             return rows
@@ -177,17 +173,17 @@ def test_get_calendar_unknown(interface, name):
 
 
 def _reads(interface):
-    return [(read[0], read[3], read[4], read[5]) for read in interface.module.reads]
+    return [(read[0], read[3], read[4]) for read in interface.module.reads]
 
 
-def test_get_all_events_one_per_uid(interface):
+def test_get_all_events_one_per_object(interface):
     assert interface.get_all_events("personal") == {
-        "weekly@example.org": {GETETAG: "k-master+k-moved"},
-        "single@example.org": {GETETAG: "k-single"},
-        "invited@example.org": {GETETAG: "k-invited"},
-        "task@example.org": {GETETAG: "k-task"},
+        "weekly@example.org.ics": {GETETAG: "k-master+k-moved"},
+        "single@example.org.ics": {GETETAG: "k-single"},
+        "invited@example.org.ics": {GETETAG: "k-invited"},
+        "task@example.org.ics": {GETETAG: "k-task"},
     }
-    assert _reads(interface) == [(ComponentType.EVENT, False, None, None), (ComponentType.TASK, False, None, None)]
+    assert _reads(interface) == [(ComponentType.EVENT, False, None), (ComponentType.TASK, False, None)]
     calendar_user, key = interface.module.reads[0][1:3]
     assert (calendar_user.user, calendar_user.owner, key) == (USER, USER, "k-default")
 
@@ -197,39 +193,56 @@ def test_get_all_events_unknown_calendar(interface):
 
 
 @pytest.mark.parametrize("calendar_name", ["personal", "k-default"])
-def test_get_event_by_uid(interface, calendar_name):
-    assert interface.get_event(calendar_name=calendar_name, event_uid="weekly@example.org") == {
+def test_get_event_by_name(interface, calendar_name):
+    assert interface.get_event(calendar_name=calendar_name, object_name="weekly@example.org.ics") == {
         GETETAG: "k-master+k-moved"
     }
     assert _reads(interface) == [
-        (ComponentType.EVENT, False, None, ["weekly@example.org"]),
-        (ComponentType.TASK, False, None, ["weekly@example.org"]),
+        (ComponentType.EVENT, False, ["weekly@example.org.ics"]),
+        (ComponentType.TASK, False, ["weekly@example.org.ics"]),
     ]
 
 
-def test_get_all_events_of_uids_by_batches(interface, monkeypatch):
+def test_get_event_named_by_its_client(interface):
+    interface.module.rows = [replace(row, object_name="Weekly.ics") for row in ROWS[:2]] + ROWS[2:]
+    assert interface.get_event(calendar_name="personal", object_name="Weekly.ics") == {GETETAG: "k-master+k-moved"}
+    assert interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics") is None
+    assert "Weekly.ics" in interface.get_all_events("personal")
+
+
+def test_get_all_events_of_names_by_batches(interface, monkeypatch):
     monkeypatch.setattr(InterfaceDavCalendar, "_VALUES_PER_READ", 3)
-    # A UID named twice, in two batches, is read once
-    uids = ["weekly@example.org", "task@example.org", "k-moved", "unknown", "weekly@example.org"]
-    events = interface.get_all_events(calendar_name="personal", event_uids=uids)
-    assert events == {"task@example.org": {GETETAG: "k-task"}, "weekly@example.org": {GETETAG: "k-master+k-moved"}}
-    assert [read[3] for read in _reads(interface)[::2]] == [
-        ["k-moved", "task@example.org", "unknown"],
-        ["weekly@example.org"],
+    # A name asked twice, in two batches, is read once
+    object_names = [
+        "weekly@example.org.ics",
+        "task@example.org.ics",
+        "k-moved.ics",
+        "unknown.ics",
+        "weekly@example.org.ics",
+    ]
+    events = interface.get_all_events(calendar_name="personal", object_names=object_names)
+    assert events == {
+        "task@example.org.ics": {GETETAG: "k-task"},
+        "weekly@example.org.ics": {GETETAG: "k-master+k-moved"},
+    }
+    assert [read[2] for read in _reads(interface)[::2]] == [
+        ["k-moved.ics", "task@example.org.ics", "unknown.ics"],
+        ["weekly@example.org.ics"],
     ]
 
 
 @pytest.mark.parametrize(
-    "calendar_name, uid", [("personal", "k-master"), ("personal", "unknown"), ("k-ics", "weekly@example.org")]
+    "calendar_name, object_name",
+    [("personal", "k-master.ics"), ("personal", "unknown.ics"), ("k-ics", "weekly@example.org.ics")],
 )
-def test_get_event_unknown(interface, calendar_name, uid):
-    assert interface.get_event(calendar_name=calendar_name, event_uid=uid) is None
+def test_get_event_unknown(interface, calendar_name, object_name):
+    assert interface.get_event(calendar_name=calendar_name, object_name=object_name) is None
 
 
 def test_get_event_ics_from_the_rows_read(interface):
-    interface.get_event(calendar_name="personal", event_uid="weekly@example.org")
+    interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics")
     reads = len(interface.module.reads)
-    ics = interface.get_event_ics(calendar_name="personal", event_uid="weekly@example.org")
+    ics = interface.get_event_ics(calendar_name="personal", object_name="weekly@example.org.ics")
     assert ics.startswith("BEGIN:VCALENDAR\r\n")
     assert ics.count("BEGIN:VEVENT") == 2
     assert len(interface.module.reads) == reads
@@ -237,48 +250,55 @@ def test_get_event_ics_from_the_rows_read(interface):
 
 def test_listed_events_read_at_once(interface):
     interface.get_all_events("personal")
-    for uid in ("weekly@example.org", "single@example.org", "invited@example.org", "task@example.org"):
-        interface.get_event_ics(calendar_name="personal", event_uid=uid)
+    for object_name in (
+        "weekly@example.org.ics",
+        "single@example.org.ics",
+        "invited@example.org.ics",
+        "task@example.org.ics",
+    ):
+        interface.get_event_ics(calendar_name="personal", object_name=object_name)
     assert len(interface.module.reads) == 2
     assert interface.module.users == [USER]
 
 
 def test_get_event_instances_ics_read_at_once(interface):
-    interface.get_all_events(calendar_name="personal", event_uids=["weekly@example.org", "single@example.org"])
+    interface.get_all_events(
+        calendar_name="personal", object_names=["weekly@example.org.ics", "single@example.org.ics"]
+    )
     reads = len(interface.module.reads)
     start, end = datetime(2026, 11, 1, tzinfo=_UTC), datetime(2026, 12, 1, tzinfo=_UTC)
     ics = interface.get_event_instances_ics(
-        calendar_name="personal", event_uid="weekly@example.org", start=start, end=end
+        calendar_name="personal", object_name="weekly@example.org.ics", start=start, end=end
     )
     assert ics.count("BEGIN:VEVENT") == 2
     assert ics.count("RECURRENCE-ID") == 2
     assert "RRULE" not in ics
     assert interface.get_event_instances_ics(
-        calendar_name="personal", event_uid="single@example.org", start=start, end=end
+        calendar_name="personal", object_name="single@example.org.ics", start=start, end=end
     )
     # One listing of the events and the tasks found
     assert _reads(interface)[reads:] == [
-        (ComponentType.EVENT, True, None, ["single@example.org", "weekly@example.org"]),
-        (ComponentType.TASK, True, None, ["single@example.org", "weekly@example.org"]),
+        (ComponentType.EVENT, True, ["single@example.org.ics", "weekly@example.org.ics"]),
+        (ComponentType.TASK, True, ["single@example.org.ics", "weekly@example.org.ics"]),
     ]
 
 
 def test_get_event_instances_ics_over_the_range_of_a_listing(interface):
-    interface.get_event(calendar_name="personal", event_uid="weekly@example.org")
+    interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics")
     start = datetime(2026, 11, 1, tzinfo=_UTC)
     with pytest.raises(RequestException) as ex:
         interface.get_event_instances_ics(
-            calendar_name="personal", event_uid="weekly@example.org", start=start, end=start + timedelta(days=46)
+            calendar_name="personal", object_name="weekly@example.org.ics", start=start, end=start + timedelta(days=46)
         )
     assert ex.value.error is err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE
 
 
 def test_get_event_instances_ics_without_instance(interface):
-    interface.get_event(calendar_name="personal", event_uid="weekly@example.org")
+    interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics")
     start, end = datetime(2027, 1, 1, tzinfo=_UTC), datetime(2027, 2, 1, tzinfo=_UTC)
     assert (
         interface.get_event_instances_ics(
-            calendar_name="personal", event_uid="weekly@example.org", start=start, end=end
+            calendar_name="personal", object_name="weekly@example.org.ics", start=start, end=end
         )
         is None
     )
@@ -292,11 +312,11 @@ def test_get_event_instances_ics_recurrence_id_of_the_type_of_the_series(interfa
     moved, master = ROWS[:2]
     rows = [replace(moved, all_day=not series_all_day), replace(master, all_day=series_all_day)]
     monkeypatch.setitem(globals(), "ROWS", rows)
-    interface.get_event(calendar_name="personal", event_uid="weekly@example.org")
+    interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics")
     # The moved occurrence alone is in the range
     start, end = datetime(2026, 11, 9, tzinfo=_UTC), datetime(2026, 11, 12, tzinfo=_UTC)
     ics = interface.get_event_instances_ics(
-        calendar_name="personal", event_uid="weekly@example.org", start=start, end=end
+        calendar_name="personal", object_name="weekly@example.org.ics", start=start, end=end
     )
     assert [row for row in ics.splitlines() if row.startswith("RECURRENCE-ID")] == [line]
 
@@ -306,10 +326,10 @@ def test_get_event_instances_ics_recurrence_id_without_series(interface, monkeyp
     first = replace(ROWS[3], all_day=True)
     second = _row("k-second", "invited@example.org", 6, recurrence_id=datetime(2026, 11, 6, 9, tzinfo=_UTC))
     monkeypatch.setitem(globals(), "ROWS", [first, second])
-    interface.get_event(calendar_name="personal", event_uid="invited@example.org")
+    interface.get_event(calendar_name="personal", object_name="invited@example.org.ics")
     start, end = datetime(2026, 11, 1, tzinfo=_UTC), datetime(2026, 12, 1, tzinfo=_UTC)
     ics = interface.get_event_instances_ics(
-        calendar_name="personal", event_uid="invited@example.org", start=start, end=end
+        calendar_name="personal", object_name="invited@example.org.ics", start=start, end=end
     )
     assert [row for row in ics.splitlines() if row.startswith("RECURRENCE-ID")] == [
         "RECURRENCE-ID;VALUE=DATE:20261105",
@@ -318,11 +338,11 @@ def test_get_event_instances_ics_recurrence_id_without_series(interface, monkeyp
 
 
 def test_get_event_instances_ics_end_of_the_range_excluded(interface):
-    interface.get_event(calendar_name="personal", event_uid="single@example.org")
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
     start, end = datetime(2026, 11, 1, tzinfo=_UTC), datetime(2026, 11, 3, 9, tzinfo=_UTC)
     assert (
         interface.get_event_instances_ics(
-            calendar_name="personal", event_uid="single@example.org", start=start, end=end
+            calendar_name="personal", object_name="single@example.org.ics", start=start, end=end
         )
         is None
     )
@@ -356,13 +376,20 @@ def test_overlaps_as_rfc_4791(date_start, date_end, component_type, overlaps):
 # ========== Tests for get_all_events_matching ==========
 
 
-def _matching(interface, component=None, start=None, end=None, timezone_ics=None, event_uids=None, calendar="personal"):
+def _matching(
+    interface, component=None, start=None, end=None, timezone_ics=None, object_names=None, calendar="personal"
+):
     calendar_filter = CalendarFilter(component=component, start=start, end=end)
-    return list(
-        interface.get_all_events_matching(
-            calendar_name=calendar, calendar_filter=calendar_filter, timezone_ics=timezone_ics, event_uids=event_uids
+    # The UIDs of the events selected, named after them
+    return [
+        object_name.removesuffix(".ics")
+        for object_name in interface.get_all_events_matching(
+            calendar_name=calendar,
+            calendar_filter=calendar_filter,
+            timezone_ics=timezone_ics,
+            object_names=object_names,
         )
-    )
+    ]
 
 
 def _at(day, hour=0):
@@ -385,12 +412,12 @@ def test_matching_unknown_calendar(interface):
     assert not _matching(interface, calendar="unknown")
 
 
-def test_matching_of_uids(interface):
-    assert _matching(interface, "VEVENT", event_uids=["task@example.org", "single@example.org"]) == [
+def test_matching_of_object_names(interface):
+    assert _matching(interface, "VEVENT", object_names=["task@example.org.ics", "single@example.org.ics"]) == [
         "single@example.org"
     ]
-    # The rows of the UIDs, of the type asked only
-    assert _reads(interface) == [(ComponentType.EVENT, False, None, ["single@example.org", "task@example.org"])]
+    # The rows of the objects named, of the type asked only
+    assert _reads(interface) == [(ComponentType.EVENT, False, ["single@example.org.ics", "task@example.org.ics"])]
 
 
 @pytest.mark.parametrize(
@@ -437,7 +464,14 @@ def test_matching_series_far_apart(interface):
     later = datetime(2038, 11, 2, 9, tzinfo=_UTC)
     interface.module.rows = [
         ROWS[1],
-        replace(ROWS[1], key="k-later", uid="later@example.org", date_start=later, date_end=later + timedelta(hours=1)),
+        replace(
+            ROWS[1],
+            key="k-later",
+            object_name="later@example.org.ics",
+            uid="later@example.org",
+            date_start=later,
+            date_end=later + timedelta(hours=1),
+        ),
     ]
     assert sorted(_matching(interface, "VEVENT", _at(1))) == ["later@example.org", "weekly@example.org"]
     # Without time range, every series without reading its occurrences
@@ -465,9 +499,9 @@ def test_matching_series_read_until_found(interface):
         "weekly@example.org",
     ]
     # The weekly meeting is found in the second slice, the third one is read for the other series only
-    assert [read[3] for read in _reads(interface) if read[1]][-2:] == [
-        ["december@example.org", "weekly@example.org"],
-        ["december@example.org"],
+    assert [read[2] for read in _reads(interface) if read[1]][-2:] == [
+        ["december@example.org.ics", "weekly@example.org.ics"],
+        ["december@example.org.ics"],
     ]
 
 
@@ -482,7 +516,8 @@ def test_matching_series_over(interface):
     assert interface.module.starts == [_at(11)]
     # A series that is over is kept for its moved occurrence, with all its rows
     assert _matching(interface, "VEVENT", _at(10), _at(11)) == ["weekly@example.org"]
-    assert interface.get_event_ics(calendar_name="personal", event_uid="weekly@example.org").count("BEGIN:VEVENT") == 2
+    ics = interface.get_event_ics(calendar_name="personal", object_name="weekly@example.org.ics")
+    assert ics.count("BEGIN:VEVENT") == 2
 
 
 ALL_DAY = replace(ROWS[2], all_day=True, date_start=_at(3), date_end=_at(4))
@@ -513,10 +548,10 @@ def test_matching_all_day_stored_by_the_web_front(interface):
 
 def test_instances_all_day_over_the_range_of_a_listing(interface):
     interface.module.rows = [ALL_DAY]
-    interface.get_event(calendar_name="personal", event_uid="single@example.org")
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
     end = _at(1) + timedelta(days=45)
     assert interface.get_event_instances_ics(
-        calendar_name="personal", event_uid="single@example.org", start=_at(1), end=end
+        calendar_name="personal", object_name="single@example.org.ics", start=_at(1), end=end
     )
 
 
@@ -546,9 +581,9 @@ def test_instances_of_the_matching_events_only(interface):
     assert _matching(interface, "VEVENT", _at(1), _at(4)) == ["weekly@example.org", "single@example.org"]
     interface.module.reads.clear()
     interface.get_event_instances_ics(
-        calendar_name="personal", event_uid="single@example.org", start=_at(1), end=_at(30)
+        calendar_name="personal", object_name="single@example.org.ics", start=_at(1), end=_at(30)
     )
-    assert interface.module.reads[0][5] == ["single@example.org", "weekly@example.org"]
+    assert interface.module.reads[0][4] == ["single@example.org.ics", "weekly@example.org.ics"]
 
 
 # ========== Tests for get_freebusy_ics ==========

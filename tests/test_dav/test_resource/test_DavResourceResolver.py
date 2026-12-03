@@ -26,8 +26,11 @@ CALENDARS = {
     "k-default": {"{DAV:}displayname": "Personal"},
     "k-work": {"{DAV:}displayname": "Work"},
 }
-# Objects found by the interface, by calendar and key
-OBJECTS = {("personal", "k-event"): {"{DAV:}getetag": '"v1"'}, ("k-default", "k-event"): {"{DAV:}getetag": '"v1"'}}
+# Objects found by the interface, by calendar and name
+OBJECTS = {
+    ("personal", "k-event.ics"): {"{DAV:}getetag": '"v1"'},
+    ("k-default", "k-event.ics"): {"{DAV:}getetag": '"v1"'},
+}
 
 
 class FakeCalendarInterface:
@@ -43,8 +46,8 @@ class FakeCalendarInterface:
     def get_calendar(self, name):
         return CALENDARS.get(name)
 
-    def get_event(self, calendar_name, event_uid):
-        return OBJECTS.get((calendar_name, event_uid))
+    def get_event(self, calendar_name, object_name):
+        return OBJECTS.get((calendar_name, object_name))
 
 
 @pytest.fixture(autouse=True)

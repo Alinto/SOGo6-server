@@ -3,6 +3,10 @@ from datetime import timedelta
 # Name given to the personal calendar provisioned for a user at first login.
 DEFAULT_CALENDAR_NAME: str = "Personal calendar"
 
+# Extension of the name of the object of an event in its calendar when the client that created it gave none: it
+# follows its UID, as for an iCalendar file (RFC 5545 section 8.1).
+CALENDAR_OBJECT_EXTENSION: str = ".ics"
+
 # Maximum number of days allowed for events fetch request.
 MAX_EVENT_FETCH_DAYS: int = 45
 

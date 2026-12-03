@@ -54,6 +54,7 @@ class CalEventDeserializerDict(CalEventDeserializer[dict]):
 
         return CalEvent(
             key=data.get("key"),
+            object_name=data.get("object_name"),
             calendar_key=data.get("calendar_key"),
             uid=data.get("uid"),
             title=data.get("title"),

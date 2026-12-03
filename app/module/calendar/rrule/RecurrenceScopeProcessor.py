@@ -231,6 +231,8 @@ class RecurrenceScopeProcessor:
             key=None,
             db_id=None,
             uid=generate_uuid(),
+            # A new UID is a new object, named after it when stored
+            object_name=None,
             date_start=new_start,
             date_end=new_end,
             recurrence_id=None,

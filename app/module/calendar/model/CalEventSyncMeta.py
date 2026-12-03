@@ -14,3 +14,4 @@ class CalEventSyncMeta:
     recurrence_id: datetime | None
     sequence: int
     updated_at: datetime | None
+    object_name: str | None = None

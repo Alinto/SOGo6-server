@@ -60,7 +60,7 @@ class FakeAttendanceSource(CalendarSource):
         self.updated = []
         self.partstat_propagated = []
 
-    def _fetch_events(self, start, end, search=None, event_keys=None, uids=None):
+    def _fetch_events(self, start, end, search=None, object_names=None):
         return list(self._events.values())
 
     def is_writable(self):

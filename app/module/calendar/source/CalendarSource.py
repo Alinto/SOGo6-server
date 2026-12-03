@@ -56,8 +56,7 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         end: datetime | None = None,
         search: str | None = None,
         expand: bool = True,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return events overlapping [start, end], sorted by date_start ASC.
 
@@ -70,10 +69,10 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         start defaults to 1970-01-01 UTC. end defaults to now UTC for an expanded query
         without search, or to 9999-12-31 for a search / raw query. Naive datetimes are UTC.
 
-        ``event_keys`` and ``uids`` restrict the rows read to the ones of these keys or UIDs: a
-        detached occurrence is read only when its own key, or its UID, is given.
+        ``object_names`` restricts the rows read to the ones of these objects, the master and the detached
+        occurrences of an object sharing its name.
         """
-        return self._collect(self._fetch_events, start, end, search, expand, event_keys, uids)
+        return self._collect(self._fetch_events, start, end, search, expand, object_names)
 
     @abstractmethod
     def _fetch_events(
@@ -81,10 +80,9 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         start: datetime,
         end: datetime,
         search: str | None = None,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
-        """Return raw CalEvent objects for the given date range, of the given keys or UIDs only.
+        """Return raw CalEvent objects for the given date range, of the given objects only.
 
         Receives non-None UTC-aware datetimes. DB-backed sources may push the search filter
         to SQL; other sources ignore it here and rely on the base class Python filter.
@@ -97,25 +95,23 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         end: datetime | None = None,
         search: str | None = None,
         expand: bool = True,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return tasks (VTODO) overlapping [start, end], sorted by date_start ASC.
 
         Same resolution and filtering pipeline as :meth:`get_all_events`, applied to VTODO
-        components. ``expand``, ``event_keys`` and ``uids`` have the same meaning.
+        components. ``expand`` and ``object_names`` have the same meaning.
         """
-        return self._collect(self._fetch_tasks, start, end, search, expand, event_keys, uids)
+        return self._collect(self._fetch_tasks, start, end, search, expand, object_names)
 
     def _collect(
         self,
-        fetch: Callable[[datetime, datetime, str | None, list[str] | None, list[str] | None], list[CalEvent]],
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None], list[CalEvent]],
         start: datetime | None,
         end: datetime | None,
         search: str | None,
         expand: bool,
-        event_keys: list[str] | None,
-        uids: list[str] | None,
+        object_names: list[str] | None,
     ) -> list[CalEvent]:
         """Shared pipeline for the listing getters: resolve bounds, fetch, optionally expand, filter, sort."""
         resolved_start: datetime = start if start is not None else _DEFAULT_START
@@ -129,7 +125,7 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         resolved_start = to_utc(resolved_start)
         resolved_end = to_utc(resolved_end)
 
-        raw: list[CalEvent] = fetch(resolved_start, resolved_end, search, event_keys, uids)
+        raw: list[CalEvent] = fetch(resolved_start, resolved_end, search, object_names)
         if expand:
             raw = self._expand_recurring(raw, resolved_start, resolved_end, fetch)
             raw = self._filter(raw, resolved_start, resolved_end, search)
@@ -142,8 +138,7 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         start: datetime,
         end: datetime,
         search: str | None = None,
-        event_keys: list[str] | None = None,
-        uids: list[str] | None = None,
+        object_names: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return raw VTODO CalEvent objects. Override in DB-backed sources."""
         return []
@@ -153,15 +148,15 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         events: list[CalEvent],
         start: datetime,
         end: datetime,
-        fetch: Callable[[datetime, datetime, str | None, list[str] | None, list[str] | None], list[CalEvent]],
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None], list[CalEvent]],
     ) -> list[CalEvent]:
         """Expand recurring master events into individual occurrences.
 
         A detached occurrence that the expansion of its master does not generate, moved into the range from a slot
         outside it, is kept while its slot still belongs to the series: a series shortened or made non-recurring
-        leaves its detached occurrences in the database. The masters not read with the range are read by UID with
-        ``fetch``. The detached occurrences without master (an invitation to some occurrences of a series only) are
-        kept. The date filter that follows keeps the ones in the range.
+        leaves its detached occurrences in the database. The masters not read with the range are read by the name of
+        their object with ``fetch``. The detached occurrences without master (an invitation to some occurrences of a
+        series only) are kept. The date filter that follows keeps the ones in the range.
         """
         singles: list[CalEvent] = []
         masters: list[CalEvent] = []
@@ -189,10 +184,10 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         self,
         overrides_by_uid: dict[str, list[CalEvent]],
         singles: list[CalEvent],
-        fetch: Callable[[datetime, datetime, str | None, list[str] | None, list[str] | None], list[CalEvent]],
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None], list[CalEvent]],
     ) -> list[CalEvent]:
         """Return the detached occurrences whose recurring master was not read with the range, reading the masters by
-        UID with ``fetch``: kept while their slot belongs to the series, or without master.
+        the name of their object with ``fetch``: kept while their slot belongs to the series, or without master.
 
         A single event with detached occurrences is a series made non-recurring: it keeps none of them.
         """
@@ -204,7 +199,12 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
             return []
         masters: dict[str, CalEvent] = {
             row.require_uid: row
-            for row in fetch(_DEFAULT_START, _DEFAULT_END_SEARCH, None, None, sorted(unread))
+            for row in fetch(
+                _DEFAULT_START,
+                _DEFAULT_END_SEARCH,
+                None,
+                sorted({override.require_object_name for overrides in unread.values() for override in overrides}),
+            )
             if row.recurrence_id is None
         }
         kept: list[CalEvent] = []

@@ -85,6 +85,7 @@ def _build_row(event: CalEvent, event_id: int = 1) -> tuple:
         "cal_event": blob,
         "created_at": event.created_at or datetime(2026, 1, 1, tzinfo=_UTC),
         "updated_at": event.updated_at or datetime(2026, 1, 1, tzinfo=_UTC),
+        "object_name": event.object_name,
     }
     return tuple(values[col] for col in _ALL_COLS_NAME)
 
@@ -186,6 +187,17 @@ def test_insert_cols_count_matches():
     repo.insert(event)
     row = db.inserted_rows[0]
     assert len(row["cols"]) == len(row["vals"][0])
+
+
+def test_insert_stores_the_object_name_in_its_column_and_the_blob():
+    db = FakeDB()
+    event = _make_event(calendar_key="cal-key-1", object_name="Abc.ics")
+    db.select_result = [_build_row(event)]
+    result = RepositoryEvent(db).insert(event)
+    vals = db.inserted_rows[0]["vals"][0]
+    assert vals[list(_INSERT_COLS).index("object_name")] == "Abc.ics"
+    assert vals[list(_INSERT_COLS).index("cal_event")]["object_name"] == "Abc.ics"
+    assert result.object_name == "Abc.ics"
 
 
 def test_insert_sets_is_deleted_false():
@@ -309,26 +321,26 @@ def test_find_by_calendar_no_search_has_no_fulltext():
     assert db.last_rank_by is None
 
 
-def test_find_by_calendar_of_keys_and_uids():
+def test_find_by_calendar_of_object_names():
     db = FakeDB()
     RepositoryEvent(db).find_by_calendar(
         "cal-key-1",
         datetime(1970, 1, 1, tzinfo=_UTC),
         datetime(9999, 12, 31, tzinfo=_UTC),
-        event_keys=["k1", "k2"],
-        uids=["e@x"],
+        object_names=["a.ics", "b.ics"],
     )
-    by_keys = db.last_select_condition.conditions[0].conditions[1]
-    by_uids = db.last_select_condition.conditions[1]
-    assert isinstance(by_keys, OrCondition)
-    assert [(c.param_name, c.param_value) for c in by_keys.conditions] == [("key", "k1"), ("key", "k2")]
-    assert (by_uids.param_name, by_uids.param_value) == ("uid", "e@x")
+    by_names = db.last_select_condition.conditions[1]
+    assert isinstance(by_names, OrCondition)
+    assert [(c.param_name, c.param_value) for c in by_names.conditions] == [
+        ("object_name", "a.ics"),
+        ("object_name", "b.ics"),
+    ]
 
 
-def test_find_by_calendar_without_key_reads_nothing():
+def test_find_by_calendar_without_object_name_reads_nothing():
     db = FakeDB()
     start, end = datetime(1970, 1, 1, tzinfo=_UTC), datetime(9999, 12, 31, tzinfo=_UTC)
-    assert RepositoryEvent(db).find_by_calendar("cal-key-1", start, end, event_keys=[]) == []
+    assert RepositoryEvent(db).find_by_calendar("cal-key-1", start, end, object_names=[]) == []
     assert not hasattr(db, "last_select_condition")
 
 
@@ -366,6 +378,21 @@ def test_update_persists_changed_fields():
     assert update["cond"].param_value == 42
     uid_idx = list(update["cols"]).index("uid")
     assert update["vals"][uid_idx] == "evt@example.com"
+
+
+def test_update_keeps_the_object_name():
+    db = FakeDB()
+    event = _make_event(calendar_key="cal-key-1", object_name="Abc.ics")
+    event.db_id = 42
+    RepositoryEvent(db).update(event)
+    update = db.updated_rows[0]
+    assert update["vals"][list(update["cols"]).index("object_name")] == "Abc.ics"
+
+
+def test_find_sync_metadata_reads_the_object_name():
+    db = FakeDB()
+    db.select_result = [(1, "k1", "e@x", None, 0, None, "Abc.ics")]
+    assert [meta.object_name for meta in RepositoryEvent(db).find_sync_metadata("cal-key-1")] == ["Abc.ics"]
 
 
 def test_update_requires_event_id():

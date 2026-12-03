@@ -41,6 +41,9 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
     db_id: int | None = None
     # Opaque public identifier exposed in the API (JSON field "key")
     key: str | None = None
+    # Name of the object of the event in its calendar, shared by all the rows of its UID: given by the client that
+    # created it, else set when the event is stored (see CalendarSourceDb.insert_event) - not exposed in the API
+    object_name: str | None = None
     # UUID key of the parent calendar - stored in DB and exposed in the API
     calendar_key: str | None = None
     # IANA timezone of the parent calendar - transient, not persisted, set by CalendarSource
@@ -295,6 +298,13 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         if self.uid is None:
             raise BugException("CalEvent.uid accessed before it was set")
         return self.uid
+
+    @property
+    def require_object_name(self) -> str:
+        """Name of the object of the event in its calendar, guaranteed once the event has been persisted/loaded."""
+        if self.object_name is None:
+            raise BugException("CalEvent.object_name accessed before the event was persisted")
+        return self.object_name
 
     @property
     def require_key(self) -> str:

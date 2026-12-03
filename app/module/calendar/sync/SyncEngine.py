@@ -180,6 +180,8 @@ class SyncEngine:
                 if self._is_modified_meta(local_meta, remote_evt):
                     remote_evt.key = local_meta.key
                     remote_evt.db_id = local_meta.db_id
+                    # The name of the object of the row is not in the text read
+                    remote_evt.object_name = local_meta.object_name
                     source.update_event(remote_evt)
                     updated += 1
 

@@ -38,6 +38,7 @@ class CalEventSerializerDict(CalEventSerializer[dict]):
         """Convert a CalEvent to its plain dict representation."""
         return {
             "key": data.key,
+            "object_name": data.object_name,
             "calendar_key": data.calendar_key,
             "uid": data.uid,
             "title": data.title,
