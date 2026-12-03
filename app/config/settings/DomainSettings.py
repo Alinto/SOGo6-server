@@ -669,6 +669,8 @@ class MailSettings(SogoSchema):
         "SOGO_D_SIEVE_FIRST_FILTER": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_VACATION_ENABLED": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
+        "SOGO_D_VACATION_TEMPLATE_SUBJECT": ("SOGO_D_VACATION_ENABLED", True),
+        "SOGO_D_VACATION_TEMPLATE_TEXT": ("SOGO_D_VACATION_ENABLED", True),
         "SOGO_D_FORWARD_ENABLED": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
         "SOGO_D_FORWARD_ALLOW_USER_DOMAIN": ("SOGO_D_FORWARD_ENABLED", True),
         "SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN": ("SOGO_D_FORWARD_ENABLED", True),
@@ -735,6 +737,10 @@ class MailSettings(SogoSchema):
     SOGO_D_SIEVE_FIRST_FILTER = fields.String() #Sieve script that will set for new users
     SOGO_D_VACATION_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Allow users to set autoreply sieve rule
     SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS = fields.Boolean(load_default=False, dump_default=False) #Allow users to set a zero day for vacation message (meaning it always auroreply)
+    # Pre-filled in the vacation form while the user has no subject / text of their own: a starting point the user
+    # edits freely, never added to the sent message. %{username} is replaced by the user's full name.
+    SOGO_D_VACATION_TEMPLATE_SUBJECT = fields.String() #Subject proposed to users for their auto-reply
+    SOGO_D_VACATION_TEMPLATE_TEXT = fields.String() #Text proposed to users for their auto-reply
     SOGO_D_FORWARD_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Allow users to set forward sieve rule
     SOGO_D_FORWARD_ALLOW_USER_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set forward sieve rule towards its own domain
     SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set forward sieve rule towards other sogo's domains
@@ -833,6 +839,8 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_SIEVE_FIRST_FILTER: str = ""
     SOGO_D_VACATION_ENABLED: bool = True
     SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS: bool = False
+    SOGO_D_VACATION_TEMPLATE_SUBJECT: str = ""
+    SOGO_D_VACATION_TEMPLATE_TEXT: str = ""
     SOGO_D_FORWARD_ENABLED: bool = True
     SOGO_D_FORWARD_ALLOW_USER_DOMAIN: bool = True
     SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN: bool = True

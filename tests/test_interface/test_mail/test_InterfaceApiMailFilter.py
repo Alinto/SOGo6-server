@@ -1,4 +1,5 @@
 # pylint: disable=invalid-sequence-index
+from app.config.settings.DomainSettings import MailSettingsObj
 from app.interface.mail.InterfaceApiMailFilter import InterfaceApiMailFilter
 from app.utils.exceptions import RequestException
 from app.utils import errors as err
@@ -13,7 +14,7 @@ from app.utils.constants import (
 class InterfaceApiMailFilterWithInjectedConf(InterfaceApiMailFilter):
     """Subclass of InterfaceApiMailFilter that allows injecting modules directly for testing."""
 
-    def __init__(self, filter_module, user_module=None):
+    def __init__(self, filter_module, user_module=None, mail_settings=None):
         """Initialize with injected modules for testing.
 
         Does not call the parent __init__ to avoid requiring all the parameters it needs.
@@ -21,6 +22,8 @@ class InterfaceApiMailFilterWithInjectedConf(InterfaceApiMailFilter):
         """
         self.filter_module = filter_module
         self.user_module = user_module
+        self.mail_settings = MailSettingsObj(mail_settings)
+        self.user = FakeUser()
 
 
 class FakeModuleFilter:
@@ -65,13 +68,20 @@ class FakeModuleUserProfile:
 
 
 class FakeUser:
-    """Minimal fake user carrying only the uid needed by _get_user_timezone."""
+    """Minimal fake user: uid for _get_user_timezone, cn for the vacation templates."""
     uid = "testuser"
+    cn = "Test User"
 
 
-def make_interface(fake_filter_module, fake_user_module=None):
+def make_interface(fake_filter_module, fake_user_module=None, mail_settings=None):
     """Create an InterfaceApiMailFilterWithInjectedConf with the given fake modules."""
-    return InterfaceApiMailFilterWithInjectedConf(fake_filter_module, fake_user_module)
+    return InterfaceApiMailFilterWithInjectedConf(fake_filter_module, fake_user_module, mail_settings)
+
+
+VACATION_TEMPLATES = {
+    "SOGO_D_VACATION_TEMPLATE_SUBJECT": "Out of office: %{username}",
+    "SOGO_D_VACATION_TEMPLATE_TEXT": "Hello,\n%{username} is away.\n-- ACME",
+}
 
 
 # ========== Tests for set_filters ==========
@@ -330,6 +340,41 @@ def test_get_vacation_returns_none_when_not_set():
 
     assert status_code == 200
     assert result["data"] == {"vacation": None}
+
+
+def test_get_vacation_proposes_templates_when_never_set():
+    """No vacation saved yet: the domain templates are proposed, with the user's name"""
+    fake_module = FakeModuleFilter()
+    interface = make_interface(fake_module, mail_settings=VACATION_TEMPLATES)
+
+    result, status_code = interface.get_vacation()
+
+    assert status_code == 200
+    assert result["data"] == {"vacation": {"custom_subject": "Out of office: Test User",
+                                           "auto_reply_text": "Hello,\nTest User is away.\n-- ACME"}}
+    assert fake_module.set_section_args is None  # proposed only, never stored
+
+
+def test_get_vacation_templates_fill_only_empty_fields():
+    """The user's own text is kept; only the empty subject gets the template"""
+    fake_module = FakeModuleFilter()
+    fake_module.get_section_result = {"enabled": True, "custom_subject": "", "auto_reply_text": "My own text"}
+    interface = make_interface(fake_module, mail_settings=VACATION_TEMPLATES)
+
+    result, _ = interface.get_vacation()
+
+    assert result["data"]["vacation"] == {"enabled": True, "custom_subject": "Out of office: Test User",
+                                          "auto_reply_text": "My own text"}
+
+
+def test_get_vacation_templates_use_uid_without_full_name():
+    fake_module = FakeModuleFilter()
+    interface = make_interface(fake_module, mail_settings={"SOGO_D_VACATION_TEMPLATE_TEXT": "%{username} is away"})
+    interface.user.cn = ""
+
+    result, _ = interface.get_vacation()
+
+    assert result["data"]["vacation"] == {"auto_reply_text": "testuser is away"}
 
 
 def test_get_vacation_module_exception():

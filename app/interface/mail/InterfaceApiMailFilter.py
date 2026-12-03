@@ -140,6 +140,10 @@ class InterfaceApiMailFilter:
     def get_vacation(self) -> tuple[dict[str, Any], int]:
         """Return the ``Vacation`` section for the current user.
 
+        While the user has no subject / text of their own, the domain templates
+        (SOGO_D_VACATION_TEMPLATE_SUBJECT / _TEXT) are proposed instead. Nothing is stored:
+        the user edits them freely and saves them as their own.
+
         :return: Tuple of (API response dict, HTTP status code).
         :rtype: tuple[dict[str, Any], int]
         """
@@ -148,7 +152,21 @@ class InterfaceApiMailFilter:
         except RequestException as ex:
             logger_api.error("Request exception in get_vacation: %s", str(ex))
             return create_api_base_response(None, ex.error)
-        return create_api_base_response({"vacation": value})
+        return create_api_base_response({"vacation": self._with_vacation_templates(value)})
+
+    def _with_vacation_templates(self, vacation: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Fill the empty subject / text of a vacation section with the domain templates."""
+        templates = {
+            "custom_subject": self.mail_settings.SOGO_D_VACATION_TEMPLATE_SUBJECT,
+            "auto_reply_text": self.mail_settings.SOGO_D_VACATION_TEMPLATE_TEXT,
+        }
+        missing = {key: template for key, template in templates.items()
+                   if template and not (vacation or {}).get(key)}
+        if not missing:
+            return vacation
+        full_name = self.user.cn or self.user.uid
+        return {**(vacation or {}),
+                **{key: template.replace("%{username}", full_name) for key, template in missing.items()}}
 
     def get_forward(self) -> tuple[dict[str, Any], int]:
         """Return the ``Forward`` section for the current user.
