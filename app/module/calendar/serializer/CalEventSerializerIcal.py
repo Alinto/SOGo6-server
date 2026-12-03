@@ -297,8 +297,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
     def _add_extra_properties(self, component: Component, event: CalEvent) -> None:
         """Add the properties kept in extra_properties (see CalEventDeserializerIcal._extra_properties): the name of the
         property, its parameters after the name in the key, its value in iCalendar, read again with the type of the
-        property. A property that cannot be written is left out, as a TZID: it would name a VTIMEZONE the calendar does
-        not write."""
+        property. A property that cannot be written is left out, and a TZID among the parameters too, as when
+        reading."""
         for key, value in event.extra_properties.items():
             name, _, params = key.partition(";")
             name = name.upper()

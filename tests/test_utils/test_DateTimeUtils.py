@@ -12,6 +12,7 @@ from app.utils.datetime.DateTimeUtils import (
     parse_ical_utc,
     partial_date_to_basic,
     resolve_tz,
+    to_tz,
 )
 
 _UTC = timezone.utc
@@ -99,6 +100,11 @@ def test_resolve_tz_fallback_to_utc():
 def test_resolve_tz_malformed_name_fallback_to_utc():
     assert resolve_tz("/UTC") == ZoneInfo("UTC")
     assert resolve_tz("a//b") == ZoneInfo("UTC")
+
+
+def test_to_tz_out_of_range_stays_in_utc():
+    end = datetime(9999, 12, 31, 23, tzinfo=_UTC)
+    assert to_tz(end, "Asia/Tokyo").tzinfo == _UTC
 
 
 def test_parse_ical_utc():

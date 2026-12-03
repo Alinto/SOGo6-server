@@ -98,6 +98,16 @@ def apply_tz(dt: datetime, tz_name: str) -> str | None:
         return None
 
 
+def to_tz(dt: datetime, tz_name: str) -> datetime:
+    """Convert dt to the given IANA timezone, UTC for an unknown or malformed name. A naive dt is taken as UTC. A
+    date whose local time would fall before year 1 or after year 9999 stays in UTC."""
+    utc: datetime = to_utc(dt)
+    try:
+        return utc.astimezone(resolve_tz(tz_name))
+    except OverflowError:
+        return utc
+
+
 def parse_iso(value: str | None) -> datetime | None:
     """Parse an ISO 8601 string into a tz-aware UTC datetime, or None when absent.
 

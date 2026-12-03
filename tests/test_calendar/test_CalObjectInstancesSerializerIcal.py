@@ -45,3 +45,19 @@ def test_occurrences_without_recurrence_rule():
     assert "RDATE" not in ics
     assert "EXDATE" not in ics
     assert occurrences[0].recurrence_rule is rule
+
+
+def test_instances_in_utc():
+    event = CalEvent(
+        uid="paris@example.org",
+        title="Paris",
+        date_start=datetime(2026, 11, 2, 9, tzinfo=_UTC),
+        date_end=datetime(2026, 11, 2, 10, tzinfo=_UTC),
+        timezone="Europe/Paris",
+    )
+    serializer = CalObjectInstancesSerializerIcal(
+        CalObjectSerializerIcal(CalEventsSerializerIcal(CalEventSerializerIcal()))
+    )
+    ics = serializer.serialize([event])
+    assert "DTSTART:20261102T090000Z" in ics
+    assert "TZID" not in ics

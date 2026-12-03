@@ -812,7 +812,8 @@ FULL=$(unfold < "$TMPFILE")
 FULL_ETAG=$(header ETag)
 check_equal "Content-Type" "$(header Content-Type)" "text/calendar; charset=utf-8"
 check_equal "Content-Length" "$(header Content-Length)" "$(wc -c < "$TMPFILE" | tr -d ' ')"
-for line in "BEGIN:VCALENDAR" "VERSION:2.0" "UID:$FULL_UID" "DTSTART:20370602T140000Z" "DTEND:20370602T153000Z" \
+for line in "BEGIN:VCALENDAR" "VERSION:2.0" "UID:$FULL_UID" "DTSTART;TZID=Europe/Paris:20370602T160000" \
+    "DTEND;TZID=Europe/Paris:20370602T173000" "BEGIN:VTIMEZONE" "TZID:Europe/Paris" \
     "SUMMARY:Full\\, with everything" "DESCRIPTION:First line\\nSecond line\\; with a semicolon" \
     "LOCATION:Room B\\, first floor" "STATUS:TENTATIVE" "CLASS:CONFIDENTIAL" "TRANSP:TRANSPARENT" \
     "URL:https://example.org/full" "CATEGORIES:Work,Meeting" "BEGIN:VALARM" "ACTION:DISPLAY" "TRIGGER:-PT15M"; do

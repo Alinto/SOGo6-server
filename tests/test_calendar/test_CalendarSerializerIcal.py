@@ -83,3 +83,13 @@ def test_extra_properties_emitted():
     cal = _calendar()
     cal.extra_properties = {"X-CUSTOM-FLAG": "yes"}
     assert "X-CUSTOM-FLAG:yes" in _serializer().serialize(cal)
+
+
+def test_events_in_utc():
+    cal = _calendar()
+    event = _event()
+    event.timezone = "Europe/Paris"
+    cal.events = [event]
+    out = _serializer().serialize(cal)
+    assert "DTSTART:20260101T000000Z" in out
+    assert "VTIMEZONE" not in out

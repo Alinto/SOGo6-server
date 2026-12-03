@@ -441,7 +441,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         The key is the name of the property, followed by its parameters when it has some
         ("X-ALT-DESC;FMTTYPE=text/html"), the value is its value in iCalendar: CalEventSerializerIcal writes them back
-        as received. A TZID is left out: it would name a VTIMEZONE the calendar does not write. A property repeated
+        as received. A TZID is left out: the value stays as written, without its time zone. A property repeated
         with the same parameters is kept once.
         """
         # The status of Outlook of an event, when _MS_BUSYSTATUS_MAP knows it, is its show_as, which the serializer

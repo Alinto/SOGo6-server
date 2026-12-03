@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+import pytest
+
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.ComponentType import ComponentType
@@ -92,3 +94,35 @@ def test_recurring_task_with_exception():
     assert ics.count("BEGIN:VTODO") == 2
     assert ics.count("RECURRENCE-ID") == 1
     assert "RECURRENCE-ID:20261109T090000Z" in ics
+
+
+@pytest.mark.parametrize("component_type, end", [(ComponentType.EVENT, "DTEND"), (ComponentType.TASK, "DUE")])
+def test_timezone_of_the_event(component_type, end):
+    event = CalEvent(
+        uid="paris@example.org",
+        title="Paris",
+        component_type=component_type,
+        date_start=datetime(2026, 11, 2, 9, tzinfo=_UTC),
+        date_end=datetime(2026, 11, 2, 10, tzinfo=_UTC),
+        timezone="Europe/Paris",
+    )
+    ics = _serialize([event])
+    assert "DTSTART;TZID=Europe/Paris:20261102T100000" in ics
+    assert f"{end};TZID=Europe/Paris:20261102T110000" in ics
+    assert ics.index("BEGIN:VTIMEZONE") < ics.index("UID:paris@example.org")
+    assert "TZID:Europe/Paris" in ics
+    assert not [line for line in ics.splitlines() if line.startswith("RDATE") and "," in line]
+
+
+def test_series_in_utc():
+    series = CalEvent(
+        uid="weekly@example.org",
+        title="Weekly",
+        date_start=datetime(2026, 11, 2, 9, tzinfo=_UTC),
+        date_end=datetime(2026, 11, 2, 10, tzinfo=_UTC),
+        timezone="Europe/Paris",
+        recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY),
+    )
+    ics = _serialize([series])
+    assert "DTSTART:20261102T090000Z" in ics
+    assert "VTIMEZONE" not in ics

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from icalendar import Calendar, Component
+from functools import lru_cache
+
+from icalendar import Calendar, Component, Timezone, vDDDLists
 
 from app.module.calendar.serializer.IcalConst import CALSCALE, ICAL_VERSION, PRODID
 from app.module.calendar.serializer.ParserIcal import ParserIcal
@@ -10,8 +12,8 @@ from app.utils.logger.logger import logger_calendar
 class EnvelopeIcal:
     """VCALENDAR envelope helpers, keeping the icalendar lib confined to a *Ical file.
 
-    Builds the RFC 5545 header shared by every serializer and reads the iTIP METHOD from a payload,
-    so no other module hand-parses raw iCalendar text.
+    Builds the RFC 5545 header shared by every serializer, adds the VTIMEZONE of the time zones named, and reads
+    the iTIP METHOD from a payload, so no other module hand-parses raw iCalendar text.
     """
 
     @staticmethod
@@ -28,6 +30,30 @@ class EnvelopeIcal:
         if method:
             cal.add("method", method)
         return cal
+
+    @staticmethod
+    def add_timezones(cal: Calendar) -> None:
+        """Add the VTIMEZONE of each time zone the components of cal name, before them, as add_missing_timezones of
+        icalendar does, but built once per name: it takes a few milliseconds, for each object of a report."""
+        for tzid in sorted(cal.get_missing_tzids()):
+            timezone: Timezone | None = EnvelopeIcal._timezone(tzid)
+            if timezone is not None:
+                cal.subcomponents.insert(len(cal.timezones), timezone)
+
+    @staticmethod
+    @lru_cache(maxsize=64)
+    def _timezone(tzid: str) -> Timezone | None:
+        """Return the VTIMEZONE of a time zone, None for an unknown one, with one RDATE per date: Thunderbird reads the
+        first date of an RDATE only. It is shared by the calendars written, which only read it."""
+        try:
+            timezone: Timezone = Timezone.from_tzid(tzid)
+        except ValueError:
+            return None
+        for observance in timezone.subcomponents:
+            rdates: vDDDLists | None = observance.pop("RDATE", None)
+            for rdate in rdates.dts if rdates is not None else []:
+                observance.add("rdate", rdate.dt)
+        return timezone
 
     @staticmethod
     def read_method(text: str) -> str | None:

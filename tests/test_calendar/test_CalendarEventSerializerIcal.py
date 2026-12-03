@@ -311,6 +311,22 @@ def test_tzid_datetime(serializer):
     assert _has_line(output, "DTEND;TZID=Europe/Paris:20240315T100000")
 
 
+@pytest.mark.parametrize("component_type, end", [(ComponentType.EVENT, "DTEND"), (ComponentType.TASK, "DUE")])
+def test_dates_in_utc_whatever_the_timezone(serializer, component_type, end):
+    event = CalEvent(
+        uid="tz@test.com",
+        title="Paris Meeting",
+        date_start=datetime(2024, 3, 15, 8, 0, 0, tzinfo=timezone.utc),
+        date_end=datetime(2024, 3, 15, 9, 0, 0, tzinfo=timezone.utc),
+        timezone="Europe/Paris",
+        component_type=component_type,
+    )
+    for output in (serializer.serialize(event), serializer.build_imip(event, "REQUEST")):
+        assert _has_line(output, "DTSTART:20240315T080000Z")
+        assert _has_line(output, f"{end}:20240315T090000Z")
+        assert "VTIMEZONE" not in output
+
+
 # ==========================================================================
 # ORGANIZER
 # ==========================================================================
