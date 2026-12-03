@@ -2,7 +2,7 @@
 Unit tests for CalEventDeserializerIcal.
 RFC 5545 Section 4 examples: https://icalendar.org/iCalendar-RFC-5545/4-icalendar-object-examples.html
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -277,6 +277,25 @@ def test_valarm_popup(deserializer):
     reminder = event.reminders[0]
     assert reminder.method == ReminderMethod.POPUP
     assert reminder.minutes_before == 15
+
+
+@pytest.mark.parametrize(
+    "trigger, minutes_before",
+    [
+        ("TRIGGER;VALUE=DATE-TIME:20240315T083000Z", 30),
+        ("TRIGGER;VALUE=TIME:090000", 0),
+        ("TRIGGER;VALUE=PERIOD:20240315T080000Z/PT1H", 0),
+    ],
+)
+def test_valarm_converted(deserializer, trigger, minutes_before):
+    event = deserializer.deserialize(ICAL_VALARM.replace("TRIGGER:-PT15M", trigger))
+    assert event.reminders[0].minutes_before == minutes_before
+
+
+def test_valarm_of_a_task_without_start(deserializer):
+    task = deserializer.deserialize(ICAL_EXAMPLE_4)
+    trigger = task.date_start - timedelta(minutes=task.reminders[0].minutes_before)
+    assert trigger == datetime(1998, 4, 3, 12, 0, tzinfo=timezone.utc)
 
 
 # ==========================================================================

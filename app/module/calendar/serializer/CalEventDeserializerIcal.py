@@ -159,12 +159,10 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         """Parse an iCalendar text and return the first VEVENT or VTODO found."""
         vevents = self.iter_vevents(text)
         if vevents:
-            alarms = self._parse_alarms(vevents[0])
-            return self._build_cal_event(vevents[0], alarms)
+            return self._build_cal_event(vevents[0])
         vtodos = self.iter_vtodos(text)
         if vtodos:
-            alarms = self._parse_alarms(vtodos[0])
-            return self._build_cal_todo(vtodos[0], alarms)
+            return self._build_cal_todo(vtodos[0])
         raise RequestException(error=ERROR_CALENDAR_ICS_PARSE_FAILED)
 
     def iter_vevents(self, text: str) -> list[Any]:
@@ -187,13 +185,11 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
     def deserialize_vevent(self, component: Any) -> CalEvent:
         """Deserialize a pre-parsed VEVENT component into a CalEvent."""
-        alarms = self._parse_alarms(component)
-        return self._build_cal_event(component, alarms)
+        return self._build_cal_event(component)
 
     def deserialize_vtodo(self, component: Any) -> CalEvent:
         """Deserialize a pre-parsed VTODO component into a CalEvent."""
-        alarms = self._parse_alarms(component)
-        return self._build_cal_todo(component, alarms)
+        return self._build_cal_todo(component)
 
     # Component navigation
 
@@ -571,22 +567,22 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             week_start=week_start,
         )
 
-    def _parse_alarms(self, vevent: Any) -> list[CalReminder]:
-        """Build CalReminder list from all VALARM sub-components."""
+    def _parse_alarms(self, vevent: Any, date_start: datetime) -> list[CalReminder]:
+        """Build CalReminder list from all VALARM sub-components, relative to the start of the event or the task."""
         reminders: list[CalReminder] = []
         for subcomp in vevent.subcomponents:
             if subcomp.name != COMP_VALARM:
                 continue
-            reminder = self._parse_valarm(subcomp)
+            reminder: CalReminder | None = self._parse_valarm(subcomp, date_start=date_start)
             if reminder is not None:
                 reminders.append(reminder)
         return reminders
 
-    def _parse_valarm(self, alarm: Any) -> CalReminder | None:
+    def _parse_valarm(self, alarm: Any, date_start: datetime) -> CalReminder | None:
         """
-        Build a CalReminder from a VALARM sub-component (RFC 5545 §3.6.6).
-        Duration-based TRIGGER values are converted to minutes_before.
-        Absolute DATE-TIME triggers are not supported and yield minutes_before=0.
+        Build a CalReminder from a VALARM sub-component (RFC 5545 §3.6.6): its TRIGGER as minutes before the start
+        (date_start). A TRIGGER at a date (VALUE=DATE-TIME) is converted, a CalReminder being relative to the start;
+        a TRIGGER of another type gives 0 minutes. RELATED=END is not read: the duration is taken from the start.
         """
         action = self._get_str(alarm, "action", "DISPLAY").upper()
         method = _ALARM_ACTION_MAP.get(action, ReminderMethod.POPUP)
@@ -598,19 +594,17 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         trigger_val = trigger_prop.dt
         if isinstance(trigger_val, timedelta):
             return CalReminder(method=method, minutes_before=int(-trigger_val.total_seconds() / 60))
-
-        # Absolute TRIGGER DATE-TIME (RFC 5545 §3.8.6.3 VALUE=DATE-TIME form) is not modelled
-        # in CalReminder, which only stores a relative offset. Falling back to 0 is correct
-        # enough for the no-Agent prototype; the caller logs a single summary when this
-        # happens repeatedly so it stays visible without spamming the per-alarm log.
-        return CalReminder(method=method, minutes_before=0)
+        if not isinstance(trigger_val, date):
+            return CalReminder(method=method, minutes_before=0)
+        return CalReminder(method=method, minutes_before=int((date_start - to_utc(trigger_val)).total_seconds() / 60))
 
     # CalEvent assembler
 
-    def _build_cal_event(self, vevent: Any, alarms: list[CalReminder]) -> CalEvent:  # pylint: disable=too-many-locals
-        """Assemble a CalEvent from a parsed VEVENT component and pre-built alarms."""
+    def _build_cal_event(self, vevent: Any) -> CalEvent:  # pylint: disable=too-many-locals
+        """Assemble a CalEvent from a parsed VEVENT component, with its alarms."""
         text = self._extract_text_fields(vevent)
         date_start, date_end, all_day, timezone_str = self._extract_dates(vevent)
+        alarms: list[CalReminder] = self._parse_alarms(vevent, date_start=date_start)
         status, visibility, show_as = self._extract_status_fields(vevent)
         recur = self._extract_recurrence(vevent)
         created_at, updated_at, dtstamp = self._extract_timestamps(vevent)
@@ -648,10 +642,11 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             component_type=ComponentType.EVENT,
         )
 
-    def _build_cal_todo(self, vtodo: Any, alarms: list[CalReminder]) -> CalEvent:  # pylint: disable=too-many-locals
-        """Assemble a CalEvent from a parsed VTODO component and pre-built alarms."""
+    def _build_cal_todo(self, vtodo: Any) -> CalEvent:  # pylint: disable=too-many-locals
+        """Assemble a CalEvent from a parsed VTODO component, with its alarms."""
         text = self._extract_text_fields(vtodo)
         date_start, date_end, all_day, timezone_str = self._extract_dates_todo(vtodo)
+        alarms: list[CalReminder] = self._parse_alarms(vtodo, date_start=date_start)
         status, visibility, show_as = self._extract_status_fields(vtodo, EventStatus.NEEDS_ACTION)
         recur = self._extract_recurrence(vtodo)
         created_at, updated_at, dtstamp = self._extract_timestamps(vtodo)
