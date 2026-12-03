@@ -7,7 +7,9 @@ from flask_smorest import Blueprint
 
 from app.interface.mail.InterfaceApiMailMailbox import InterfaceApiMailMailbox
 from app.utils.logger.logger import logger_api
-from app.utils.api.ApiBaseResponse import ApiBaseResponse
+from app.utils.api.ApiBaseResponse import ApiBaseResponse, create_api_base_response
+from app.utils.api.module_access import is_module_disabled
+from app.utils.errors import ERROR_MODULE_DISABLED
 from app.utils.api.paginate_sort_filter import collection_paginate, CustomPaginateResponse, DeletedFilterQueryArgsSchema
 from app.api.v1.mail.schemas.mailbox import (
     MailboxCreateSchema,
@@ -35,7 +37,7 @@ blp = Blueprint("Mail Account", __name__, url_prefix="/mailboxes")
 
 
 @blp.before_request
-def init_mail_config() -> None:
+def init_mail_config() -> ResponseReturnValue | None:
     """
     Initialize the mail interface and any other required configuration for the request.
 
@@ -43,6 +45,8 @@ def init_mail_config() -> None:
     falling back to the previous defaults otherwise.
     """
     logger_api.debug("Calling before_request for ApiMailAccount")
+    if is_module_disabled("mail"):
+        return create_api_base_response(None, ERROR_MODULE_DISABLED)
     process: ProcessSetting = g.process_settings
     user: User = g.user
     user_domain: dict = g.user_domain_settings
@@ -53,6 +57,7 @@ def init_mail_config() -> None:
         user_domain=user_domain,
     )
     g.inter = interface_api
+    return None
 
 
 @blp.route("")

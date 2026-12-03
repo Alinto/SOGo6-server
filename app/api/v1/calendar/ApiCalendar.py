@@ -12,8 +12,10 @@ from app.config.settings.DomainSettings import UserModuleSettings
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.api.is_async import async_endpoint
+from app.utils.api.module_access import is_module_disabled
 from app.utils.api.share import is_export_forbidden, is_export_request, is_share_any_auth_forbidden
 from app.utils.errors import (
+    ERROR_MODULE_DISABLED,
     ERROR_CALENDAR_EXPORT_DISABLED,
     ERROR_CALENDAR_IMPORT_NO_FILE,
     ERROR_CALENDAR_SHARING_DISABLED,
@@ -70,6 +72,9 @@ blp = Blueprint("Calendar", __name__, url_prefix="")
 
 @blp.before_request
 def init_calendar_config() -> ResponseReturnValue | None:  # pylint: disable=missing-function-docstring
+    if is_module_disabled("calendar"):
+        return create_api_base_response(None, ERROR_MODULE_DISABLED)
+
     if request.path.endswith("/share"):
         user_domain_settings: dict = g.user_domain_settings
         user_module_settings: dict = user_domain_settings.get(UserModuleSettings.subparent, {})

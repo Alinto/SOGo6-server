@@ -13,8 +13,10 @@ from app.module.contact.ContactConst import IMPORT_MAX_BYTES
 from app.module.contact.source.ContactSourceDb import LIST_SORTABLE_COLUMNS, SORTABLE_COLUMNS
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.api.paginate_sort_filter import collection_paginate, CustomPaginateResponse
+from app.utils.api.module_access import is_module_disabled
 from app.utils.api.share import is_export_forbidden, is_export_request, is_share_any_auth_forbidden
 from app.utils.errors import (
+    ERROR_MODULE_DISABLED,
     ERROR_CONTACT_EXPORT_DISABLED,
     ERROR_CONTACT_IMPORT_NO_FILE,
     ERROR_CONTACT_IMPORT_TOO_LARGE,
@@ -80,6 +82,9 @@ blp = Blueprint("Contact", __name__, url_prefix="")
 
 @blp.before_request
 def init_contact_config() -> ResponseReturnValue | None:  # pylint: disable=missing-function-docstring
+    if is_module_disabled("contact"):
+        return create_api_base_response(None, ERROR_MODULE_DISABLED)
+
     if request.path.endswith("/share"):
         user_domain_settings: dict = g.user_domain_settings
         user_module_settings: dict = user_domain_settings.get(UserModuleSettings.subparent, {})

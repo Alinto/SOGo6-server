@@ -12,7 +12,10 @@ from app.utils.api.is_async import async_endpoint, AsyncQueryArgsSchema
 from app.interface.mail.InterfaceApiMailFolder import InterfaceApiMailFolder
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.api.share import is_export_forbidden, is_export_request, is_share_any_auth_forbidden
-from app.utils.errors import ERROR_FOLDER_EXPORT_DISABLED, ERROR_FOLDER_SHARING_DISABLED, ERROR_SHARE_ANY_AUTH_DISABLED
+from app.utils.api.module_access import is_module_disabled
+from app.utils.errors import (
+    ERROR_FOLDER_EXPORT_DISABLED, ERROR_FOLDER_SHARING_DISABLED, ERROR_MODULE_DISABLED, ERROR_SHARE_ANY_AUTH_DISABLED,
+)
 from app.utils.logger.logger import logger_api
 from .schemas.folder import (
     FolderCreateSchema,
@@ -53,6 +56,8 @@ def init_mail_config() -> ResponseReturnValue | None:
     Here we provide a list: index 0 = primary, index 1 = secondary.
     """
     logger_api.debug("Calling before_request for ApiMailFolder")
+    if is_module_disabled("mail"):
+        return create_api_base_response(None, ERROR_MODULE_DISABLED)
     process: ProcessSetting = g.process_settings
     user_domain_settings: dict = g.user_domain_settings
     user: User = g.user
