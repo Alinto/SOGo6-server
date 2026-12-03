@@ -52,3 +52,30 @@ def test_strip_requires_on_several_lines():
     assert '"spamtest"' not in stripped
     assert stripped.lstrip().startswith("# Junk mails first")
     assert check_sieve_syntax(stripped) is None
+
+
+def test_require_inside_text_block_or_string_is_not_a_command():
+    """Only real commands count: a line starting with require in a text: block is message text"""
+    script = ('require ["vacation"];\n'
+              'vacation :days 7 text:\n'
+              'require "nothing";\n'
+              'This line belongs to the auto-reply.\n'
+              '.\n'
+              ';\n'
+              'if header :contains "Subject" "require \\"x\\";" { keep; }\n')
+    assert get_sieve_requires(script) == {"vacation"}
+    stripped = strip_sieve_requires(script)
+    assert stripped.startswith("vacation :days 7 text:\nrequire \"nothing\";\n")
+    assert '"require \\"x\\";"' in stripped
+
+
+def test_require_in_comment_is_ignored():
+    assert get_sieve_requires('# require "fileinto";\n/* require "x"; */\nkeep;') == set()
+
+
+def test_require_after_commands_and_escaped_names():
+    assert get_sieve_requires('require "a";\nkeep;\nrequire ["b", "c\\"d"];') == {"a", "b", 'c"d'}
+
+
+def test_unknown_character_reported_with_line():
+    assert check_sieve_syntax('keep;\nif true { @ }') == "line 2: unknown token @"

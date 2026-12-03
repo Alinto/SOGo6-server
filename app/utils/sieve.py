@@ -1,85 +1,140 @@
 """
-Sieve helpers usable outside the Sieve client (settings validation).
+Sieve helpers usable outside the Sieve client (settings validation, merging scripts).
+
+They work on the tokens of sievelib's lexer (RFC 5228 lexical rules: strings, comments,
+"text:" blocks...). The lexer does not know commands or extensions, so an admin script may
+use any extension the server supports (spamtest, include...): unlike sievelib's parser,
+which rejects the extensions it does not implement.
 """
-import re
+from dataclasses import dataclass
 
-_PAIRS = {"}": "{", "]": "[", ")": "("}
+from sievelib.parser import Lexer, ParseError, Parser
 
-# A whole "require" command: require "ext"; or require ["ext1", "ext2"]; possibly on several lines
-_REQUIRE_RE = re.compile(r'^[ \t]*require\s*(\[[^\]]*\]|"[^"]*")\s*;[ \t]*\r?\n?', re.IGNORECASE | re.MULTILINE)
+# Closing token -> its opening token
+_CLOSING_TO_OPENING = {
+    "right_bracket": "left_bracket",
+    "right_parenthesis": "left_parenthesis",
+    "right_cbracket": "left_cbracket",
+}
+_OPENING = frozenset(_CLOSING_TO_OPENING.values())
+_COMMENTS = frozenset({"hash_comment", "bracket_comment"})
+# Tokens after which a new command starts
+_COMMAND_BOUNDARIES = frozenset({"semicolon", "left_cbracket", "right_cbracket"})
 
-_TEXT_END_RE = re.compile(r"\r?\n\.(\r?\n|$)")
+
+@dataclass(frozen=True)
+class _Token:
+    """A lexer token, with its position in the (UTF-8) script."""
+    kind: str
+    value: bytes
+    start: int
+    line: int
+
+    @property
+    def end(self) -> int:
+        """Position just after the token"""
+        return self.start + len(self.value)
 
 
-def _skip_literal(script: str, i: int, line: int) -> tuple[int, int] | str | None:  # pylint: disable=too-many-return-statements  # one return per literal kind
+@dataclass(frozen=True)
+class _Require:
+    """A "require" command: its extensions and its position, to strip it."""
+    extensions: frozenset[str]
+    start: int
+    end: int
+
+
+def _tokenize(script: bytes) -> list[_Token]:
     """
-    If a comment, a string or a "text:" block starts at i, skip it.
+    Split a script into tokens.
 
-    :return: None if no literal starts at i, (index after it, line after it) when skipped,
-             or an error message when it is never closed
+    :raises ValueError: with "line <n>: <problem>" when the script cannot be split
+                        (unterminated string, comment or text: block...)
     """
-    if script[i] == "#":  # hash comment: up to the end of the line
-        end = script.find("\n", i)
-        return (len(script) if end == -1 else end), line
-    if script.startswith("/*", i):
-        end = script.find("*/", i + 2)
-        if end == -1:
-            return f"line {line}: comment /* is never closed"
-        return end + 2, line + script.count("\n", i, end)
-    if script[i] == '"':
-        j = i + 1
-        while j < len(script) and script[j] != '"':
-            j += 2 if script[j] == "\\" else 1
-        if j >= len(script):
-            return f"line {line}: string is never closed"
-        return j + 1, line + script.count("\n", i, j)
-    if script.startswith("text:", i):  # multi-line string: ends with a line holding only "."
-        match = _TEXT_END_RE.search(script, i)
-        if match is None:
-            return f"line {line}: text: block is never closed (a line with only '.')"
-        return match.start() + 1, line + script.count("\n", i, match.start() + 1)
-    return None
+    lexer = Lexer(Parser.lrules)
+    tokens: list[_Token] = []
+    try:
+        # scan() yields before moving past the token: lexer.pos is the token start
+        for kind, value in lexer.scan(script):
+            tokens.append(_Token(kind, value, lexer.pos, lexer.curlineno()))
+    except ParseError as e:
+        raise ValueError(f"line {lexer.curlineno()}: {_explain_lexer_error(script, lexer.pos, e)}") from e
+    return tokens
+
+
+def _explain_lexer_error(script: bytes, pos: int, error: ParseError) -> str:
+    """
+    sievelib reports any literal that is never closed as an "unknown token": say which one.
+    """
+    rest = script[pos:]
+    if rest.startswith(b'"'):
+        return "string is never closed"
+    if rest.startswith(b"/*"):
+        return "comment /* is never closed"
+    if rest.startswith(b":") and script[:pos].endswith(b"text"):
+        return "text: block is never closed (a line with only '.')"
+    return error.msg  # str(error) adds a "parsing error: " prefix
 
 
 def check_sieve_syntax(script: str) -> str | None:
     """
-    Light structural check of a Sieve script (RFC 5228 lexical rules), for admin scripts.
+    Structural check of a Sieve script, for admin scripts (SOGO_D_SIEVE_HEADER / _FOOTER).
 
-    It finds what breaks every script once merged: unterminated strings, multi-line "text:"
-    blocks or comments, and unbalanced { } [ ] ( ). It does NOT check commands or extensions:
-    an admin script may use any extension the server supports (spamtest, include...), which
-    no client-side parser fully knows. The Sieve server checks the rest when the script is
-    uploaded.
+    It finds what breaks every script once merged: unterminated strings, comments or
+    "text:" blocks, unknown characters, and unbalanced { } [ ] ( ). It does NOT check commands
+    or extensions: the Sieve server does it when the script is uploaded.
 
     :param script: the Sieve script
     :type script: str
     :return: None if no problem was found, otherwise a message with the line number
     :rtype: str | None
     """
-    stack: list[tuple[str, int]] = []
-    i, line = 0, 1
-    while i < len(script):
-        skipped = _skip_literal(script, i, line)
-        if isinstance(skipped, str):
-            return skipped
-        if skipped is not None:
-            i, line = skipped
-            continue
-        char = script[i]
-        if char == "\n":
-            line += 1
-        elif char in "{[(":
-            stack.append((char, line))
-        elif char in "}])":
-            if not stack or stack[-1][0] != _PAIRS[char]:
-                return f"line {line}: unexpected '{char}'"
-            stack.pop()
-        i += 1
+    try:
+        tokens = _tokenize(script.encode())
+    except ValueError as e:
+        return str(e)
 
-    if stack:
-        opening, opening_line = stack[-1]
-        return f"line {opening_line}: '{opening}' is never closed"
+    opened: list[_Token] = []
+    for token in tokens:
+        if token.kind in _OPENING:
+            opened.append(token)
+        elif token.kind in _CLOSING_TO_OPENING:
+            if not opened or opened[-1].kind != _CLOSING_TO_OPENING[token.kind]:
+                return f"line {token.line}: unexpected '{token.value.decode()}'"
+            opened.pop()
+    if opened:
+        return f"line {opened[-1].line}: '{opened[-1].value.decode()}' is never closed"
     return None
+
+
+def _unquote(string_token: bytes) -> str:
+    """Value of a quoted-string token: without the quotes, \\" and \\\\ unescaped (RFC 5228 2.4.2)"""
+    return string_token[1:-1].decode().replace('\\"', '"').replace("\\\\", "\\")
+
+
+def _find_requires(tokens: list[_Token]) -> list[_Require]:
+    """
+    The "require" commands of a script: a "require" identifier starting a command, its
+    string(s) up to the ";". A "require" inside a string or a text: block is a single
+    string token, so it is never taken for a command.
+    """
+    requires: list[_Require] = []
+    code = [token for token in tokens if token.kind not in _COMMENTS]
+    command_start = True
+    i = 0
+    while i < len(code):
+        token = code[i]
+        if command_start and token.kind == "identifier" and token.value.lower() == b"require":
+            end = i
+            while end < len(code) and code[end].kind != "semicolon":
+                end += 1
+            if end < len(code):  # a require without ";" is left to the Sieve server to report
+                extensions = frozenset(_unquote(t.value) for t in code[i:end] if t.kind == "string")
+                requires.append(_Require(extensions, token.start, code[end].end))
+                i = end
+        command_start = code[i].kind in _COMMAND_BOUNDARIES
+        i += 1
+    return requires
 
 
 def get_sieve_requires(script: str) -> set[str]:
@@ -91,20 +146,39 @@ def get_sieve_requires(script: str) -> set[str]:
     :return: the extension names, e.g. {"fileinto", "spamtest"}
     :rtype: set[str]
     """
-    requires: set[str] = set()
-    for match in _REQUIRE_RE.finditer(script):
-        requires.update(re.findall(r'"([^"]+)"', match.group(1)))
-    return requires
+    try:
+        tokens = _tokenize(script.encode())
+    except ValueError:
+        return set()
+    return {extension for require in _find_requires(tokens) for extension in require.extensions}
 
 
 def strip_sieve_requires(script: str) -> str:
     """
     Remove the "require" commands of a script (also when written on several lines),
     to merge them into a single require at the top of a merged script.
+    A script the lexer cannot split is returned as is (the Sieve server reports the problem).
 
     :param script: the Sieve script
     :type script: str
     :return: the script without its require commands
     :rtype: str
     """
-    return _REQUIRE_RE.sub("", script)
+    data = script.encode()
+    try:
+        requires = _find_requires(_tokenize(data))
+    except ValueError:
+        return script
+
+    kept: list[bytes] = []
+    position = 0
+    for require in requires:
+        kept.append(data[position:require.start])
+        position = require.end
+        # Also remove the rest of the require's line when it is empty
+        line_end = data.find(b"\n", position)
+        line_end = len(data) if line_end == -1 else line_end + 1
+        if not data[position:line_end].strip():
+            position = line_end
+    kept.append(data[position:])
+    return b"".join(kept).decode()
