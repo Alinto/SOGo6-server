@@ -69,6 +69,15 @@ class ModuleMail:
             self._db.connect()
         return self._db
 
+    def _get_aes_key(self) -> str:
+        """Return SOGO_AES_ENC_KEY, used to decrypt the external accounts' passwords.
+
+        :raises BugException: If the module was instantiated without a process_setting.
+        """
+        if self._process_setting is None:
+            raise BugException("ModuleMail was instantiated without a process_setting but a password must be decrypted")
+        return self._process_setting.SOGO_AES_ENC_KEY
+
     @staticmethod
     def _folder_acl_key(account_id: str, folder_path: str) -> str:
         """Build a stable sogo6_acl key for a folder from (account_id, folder_path).
@@ -106,7 +115,7 @@ class ModuleMail:
                 raise RequestException(err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND.m, error=err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND)
             ext_account_config: dict = self.user.profile.external_accounts[account_id]["mail_server"]
             user_mail_conf["username"] = ext_account_config["username"]
-            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], account_id=account_id)
+            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], self._get_aes_key(), account_id=account_id)
             user_mail_conf["type"] = ext_account_config["type"]
             user_mail_conf["args"] = {
                 "server": ext_account_config["server"],

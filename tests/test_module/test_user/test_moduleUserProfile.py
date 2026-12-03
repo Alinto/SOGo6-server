@@ -83,6 +83,7 @@ class FakeProcessSettings:
 
     def __init__(self):
         self.SOGO_P_DB_TYPE = "SQL"
+        self.SOGO_AES_ENC_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="  # 32 bytes, base64
 
     def get_db_settings(self):
         """Return fake database settings."""

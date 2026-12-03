@@ -13,6 +13,7 @@ from app.utils.exceptions import RequestException
 
 ACCOUNT_ID_DEFAULT = cs.DEFAULT_IDENTITY_KEY_VALUE  # "0"
 ACCOUNT_ID_EXTERNAL = "ext_account_123"
+FAKE_PROCESS_SETTING = MagicMock(SOGO_AES_ENC_KEY="process-aes-key")
 
 
 class FakeClientOutgoing:
@@ -68,7 +69,7 @@ def _make_module(monkeypatch, fake_client=None):
     mock_mail_settings.SOGO_D_SMTP_ENCRYPTION = "starttls"
     mock_mail_settings.SOGO_D_SMTP_AUTH_MECH = "plain"
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_mail_settings)
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_mail_settings, process_setting=FAKE_PROCESS_SETTING)
     monkeypatch.setattr(module, "_open_client_for", lambda account_id, do_login=True: fake_client)
     return module, fake_client
 
@@ -79,7 +80,7 @@ def test_module_init_success():
     """Test ModuleMailOutgoing initialization with valid mocked objects."""
     mock_user = MagicMock()
     mock_mail_settings = MagicMock()
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_mail_settings)
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_mail_settings, process_setting=FAKE_PROCESS_SETTING)
     assert module.user is mock_user
     assert module.mail_settings is mock_mail_settings
 
@@ -94,7 +95,7 @@ def test_module_init_without_args_raises():
 
 def test_get_outgoing_conf_default_smtp(monkeypatch):
     """Test _get_outgoing_conf for the main account with smtp type."""
-    monkeypatch.setattr("app.module.mail.ModuleMailOutgoing.decrypt_password", lambda p: p)
+    monkeypatch.setattr("app.module.mail.ModuleMailOutgoing.decrypt_password", lambda p, key: p)
 
     mock_user = MagicMock()
     mock_user.login_mail_outgoing = "user@example.com"
@@ -108,7 +109,7 @@ def test_get_outgoing_conf_default_smtp(monkeypatch):
     mock_settings.SOGO_D_SMTP_ENCRYPTION = "starttls"
     mock_settings.SOGO_D_SMTP_AUTH_MECH = "plain"
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings)
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings, process_setting=FAKE_PROCESS_SETTING)
     conf = module._get_outgoing_conf(ACCOUNT_ID_DEFAULT)
 
     assert conf["type"] == "smtp"
@@ -125,7 +126,7 @@ def test_get_outgoing_conf_default_smtp_master_enabled(monkeypatch):
     """Test _get_outgoing_conf uses master credentials when is_system=True and master is enabled."""
     monkeypatch.setattr(
         "app.module.mail.ModuleMailOutgoing.decrypt_password",
-        lambda p: f"decrypted:{p}"
+        lambda p, key: f"decrypted:{p}" if key == FAKE_PROCESS_SETTING.SOGO_AES_ENC_KEY else None
     )
 
     mock_user = MagicMock()
@@ -142,7 +143,7 @@ def test_get_outgoing_conf_default_smtp_master_enabled(monkeypatch):
     mock_settings.SOGO_D_SMTP_ENCRYPTION = "starttls"
     mock_settings.SOGO_D_SMTP_AUTH_MECH = "plain"
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings)
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings, process_setting=FAKE_PROCESS_SETTING)
     conf = module._get_outgoing_conf(ACCOUNT_ID_DEFAULT, is_system=True)
 
     assert conf["username"] == "master@example.com"
@@ -153,7 +154,7 @@ def test_get_outgoing_conf_default_smtp_master_enabled(monkeypatch):
 
 def test_get_outgoing_conf_default_smtp_master_disabled_is_system(monkeypatch):
     """Test _get_outgoing_conf uses user credentials when is_system=True but master is disabled."""
-    monkeypatch.setattr("app.module.mail.ModuleMailOutgoing.decrypt_password", lambda p: p)
+    monkeypatch.setattr("app.module.mail.ModuleMailOutgoing.decrypt_password", lambda p, key: p)
 
     mock_user = MagicMock()
     mock_user.login_mail_outgoing = "user@example.com"
@@ -167,7 +168,7 @@ def test_get_outgoing_conf_default_smtp_master_disabled_is_system(monkeypatch):
     mock_settings.SOGO_D_SMTP_ENCRYPTION = "ssl"
     mock_settings.SOGO_D_SMTP_AUTH_MECH = "login"
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings)
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings, process_setting=FAKE_PROCESS_SETTING)
     conf = module._get_outgoing_conf(ACCOUNT_ID_DEFAULT, is_system=True)
 
     assert conf["username"] == "user@example.com"
@@ -177,7 +178,7 @@ def test_get_outgoing_conf_default_smtp_master_disabled_is_system(monkeypatch):
 
 def test_get_outgoing_conf_default_sendmail(monkeypatch):
     """Test _get_outgoing_conf for the main account with sendmail type."""
-    monkeypatch.setattr("app.module.mail.ModuleMailOutgoing.decrypt_password", lambda p: p)
+    monkeypatch.setattr("app.module.mail.ModuleMailOutgoing.decrypt_password", lambda p, key: p)
 
     mock_user = MagicMock()
     mock_user.login_mail_outgoing = "user@example.com"
@@ -186,7 +187,7 @@ def test_get_outgoing_conf_default_sendmail(monkeypatch):
     mock_settings = MagicMock()
     mock_settings.SOGO_D_MAIL_OUTGOING_TYPE = "sendmail"
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings)
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=mock_settings, process_setting=FAKE_PROCESS_SETTING)
     conf = module._get_outgoing_conf(ACCOUNT_ID_DEFAULT)
 
     assert conf["type"] == "sendmail"
@@ -199,7 +200,7 @@ def test_get_outgoing_conf_external_account_found(monkeypatch):
     """Test _get_outgoing_conf for an external account that exists."""
     monkeypatch.setattr(
         "app.module.mail.ModuleMailOutgoing.decrypt_password",
-        lambda p: f"dec:{p}"
+        lambda p, key: f"dec:{p}" if key == FAKE_PROCESS_SETTING.SOGO_AES_ENC_KEY else None
     )
 
     mock_user = MagicMock()
@@ -217,7 +218,7 @@ def test_get_outgoing_conf_external_account_found(monkeypatch):
         }
     }
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock())
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock(), process_setting=FAKE_PROCESS_SETTING)
     conf = module._get_outgoing_conf(ACCOUNT_ID_EXTERNAL)
 
     assert conf["type"] == "smtp"
@@ -235,7 +236,7 @@ def test_get_outgoing_conf_external_account_not_found():
     mock_user = MagicMock()
     mock_user.profile.external_accounts = {"other_account": {}}
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock())
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock(), process_setting=FAKE_PROCESS_SETTING)
 
     with pytest.raises(RequestException):
         module._get_outgoing_conf("nonexistent_account")
@@ -246,7 +247,7 @@ def test_get_outgoing_conf_external_accounts_is_none():
     mock_user = MagicMock()
     mock_user.profile.external_accounts = None
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock())
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock(), process_setting=FAKE_PROCESS_SETTING)
 
     with pytest.raises(RequestException):
         module._get_outgoing_conf("any_external_account")
@@ -257,7 +258,7 @@ def test_get_outgoing_conf_external_accounts_is_empty():
     mock_user = MagicMock()
     mock_user.profile.external_accounts = {}
 
-    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock())
+    module = ModuleMailOutgoing(user=mock_user, mail_settings=MagicMock(), process_setting=FAKE_PROCESS_SETTING)
 
     with pytest.raises(RequestException):
         module._get_outgoing_conf("any_external_account")

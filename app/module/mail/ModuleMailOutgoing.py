@@ -16,6 +16,7 @@ from app.utils.strings import get_domain_from_mail
 if TYPE_CHECKING:
     from app.auth.User import User
     from app.config.settings.DomainSettings import MailSettingsObj
+    from app.config.settings.ProcessSetting import ProcessSetting
 
 
 REGISTRY_MANAGER: dict[str, str] = {
@@ -30,9 +31,10 @@ class ModuleMailOutgoing:
     (SMTP, Sendmail, ...).
     """
 
-    def __init__(self, user: User, mail_settings: MailSettingsObj) -> None:
+    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting) -> None:
         self.user = user
         self.mail_settings = mail_settings
+        self.process_setting = process_setting
 
     def _get_outgoing_conf(self, account_id: str, is_system:bool = False) -> dict:
         """Build the outgoing client configuration for the given account.
@@ -62,7 +64,7 @@ class ModuleMailOutgoing:
                 # Use master credentials if enabled
                 if is_system and self.mail_settings.SOGO_D_SMTP_MASTER_ENABLED:
                     conf["username"] = self.mail_settings.SOGO_D_SMTP_MASTER_LOGIN
-                    conf["password"] = decrypt_password(self.mail_settings.SOGO_D_SMTP_MASTER_PWD)
+                    conf["password"] = decrypt_password(self.mail_settings.SOGO_D_SMTP_MASTER_PWD, self.process_setting.SOGO_AES_ENC_KEY)
                     conf["authname"] = self.user.login_mail_outgoing
                 else:
                     conf["authname"] = ""
@@ -92,7 +94,7 @@ class ModuleMailOutgoing:
 
             conf["type"] = outgoing_conf["type"]
             conf["username"] = outgoing_conf["username"]
-            conf["password"] = decrypt_password(outgoing_conf["password"])
+            conf["password"] = decrypt_password(outgoing_conf["password"], self.process_setting.SOGO_AES_ENC_KEY)
             conf["authname"] = ""
             conf["args"] = {
                 "server": outgoing_conf["server"],
