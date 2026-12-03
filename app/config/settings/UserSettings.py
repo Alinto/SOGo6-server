@@ -29,6 +29,16 @@ DEFAULT_CALENDAR_CATEGORIES: list[dict] = [
     )
 ]
 
+# Built-in contact categories (SOGo 5 contacts_category_labels; SOGo 5 had no colors: UI palette colors).
+# Same key rule as the calendar ones, with the CONTACT_ prefix.
+DEFAULT_CONTACT_CATEGORIES: list[dict] = [
+    {"name": name, "color": color, "is_default": True} for name, color in (
+        ("CONTACT_COLLEAGUE", "#3b82f6"), ("CONTACT_COMPETITOR", "#ef4444"), ("CONTACT_CUSTOMER", "#22c55e"),
+        ("CONTACT_FRIEND", "#eab308"), ("CONTACT_FAMILY", "#8b5cf6"), ("CONTACT_BUSINESS_PARTNER", "#14b8a6"),
+        ("CONTACT_PROVIDER", "#f97316"), ("CONTACT_PRESS", "#6366f1"), ("CONTACT_VIP", "#ec4899"),
+    )
+]
+
 
 class UserGeneralSettings(SogoSchema):
     """
@@ -157,7 +167,10 @@ class UserContactCategorySettings(SogoSchema):
 
     subparent = "USER_CONTACT_CATEGORY"
 
-    SOGO_U_CONTACT_CATEGORIES = fields.List(fields.Nested(ContactCategorySchema))
+    # Built-in categories (is_default: name = UI translation key) + the user's own. Color: lowercase "#rrggbb".
+    SOGO_U_CONTACT_CATEGORIES = fields.List(fields.Nested(ContactCategorySchema),
+                                            load_default=lambda: deepcopy(DEFAULT_CONTACT_CATEGORIES),
+                                            dump_default=lambda: deepcopy(DEFAULT_CONTACT_CATEGORIES))
 
 
 class UserMailViewSettings(SogoSchema):
