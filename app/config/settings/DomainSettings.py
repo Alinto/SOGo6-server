@@ -686,6 +686,7 @@ class MailSettings(SogoSchema):
 
     }
     is_secret = {"SOGO_D_SMTP_MASTER_PWD",}
+    case_insensitive = {"SOGO_D_IMAP_AUTH_MECH", "SOGO_D_SIEVE_AUTH_MECH", "SOGO_D_SMTP_AUTH_MECH"}
     is_needed_by_ui = {"SOGO_D_MAIL_PURGE_ALLOW", "SOGO_D_MAIL_PURGE_MIN_DATE",
                        "SOGO_D_MAIL_FILTERING_ENABLED", "SOGO_D_VACATION_ENABLED",
                        "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS", "SOGO_D_FORWARD_ENABLED",

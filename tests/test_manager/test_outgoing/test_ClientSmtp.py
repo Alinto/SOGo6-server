@@ -106,7 +106,7 @@ class TestClientSmtpInit:
 
     def test_init_auth_mech_none(self):
         client = make_client(auth_mech="None")
-        assert client.auth_mech == "None"
+        assert client.auth_mech == "none"  # stored lower case: the setting is case-insensitive
 
     def test_init_auth_mech_xoauth2(self):
         client = make_client(auth_mech="xoauth2")
@@ -283,6 +283,30 @@ class TestLogin:
 
         client.login("user@example.com", "password")
 
+        assert client.authenticated is True
+
+    @pytest.mark.parametrize("auth_mech, expected_cmd", [
+        ("PLAIN", "PLAIN"), ("Plain", "PLAIN"), ("XOAuth2", "XOAUTH2"), ("OAUTHBEARER", "OAUTHBEARER"),
+    ])
+    def test_login_auth_mech_case_insensitive(self, auth_mech, expected_cmd):
+        """A domain override can be stored with any case: the client still picks the right mechanism"""
+        fake_conn = FakeSMTPConnection()
+        client = make_client(auth_mech=auth_mech)
+        client.connection = fake_conn
+        client.connected = True
+        with mock.patch.object(fake_conn, "docmd", wraps=fake_conn.docmd) as mock_docmd:
+            client.login("user@example.com", "password")
+        assert mock_docmd.call_args.args[1].startswith(f"{expected_cmd} ")
+
+    @pytest.mark.parametrize("auth_mech", ["none", "NONE"])
+    def test_login_auth_none_any_case(self, auth_mech):
+        fake_conn = FakeSMTPConnection()
+        client = make_client(auth_mech=auth_mech)
+        client.connection = fake_conn
+        client.connected = True
+        with mock.patch.object(fake_conn, "docmd", wraps=fake_conn.docmd) as mock_docmd:
+            client.login("user@example.com", "password")
+            mock_docmd.assert_not_called()
         assert client.authenticated is True
 
     def test_login_auth_none_does_not_call_docmd(self):

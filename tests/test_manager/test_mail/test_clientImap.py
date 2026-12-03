@@ -455,6 +455,20 @@ class TestLogin:
         assert fake_conn.logged_in is True
         assert client.authenticated is True
 
+    @pytest.mark.parametrize("auth_mech", ["LOGIN", "Login"])
+    def test_login_auth_mech_case_insensitive(self, auth_mech):
+        """A domain override can be stored with any case: LOGIN still uses the LOGIN command"""
+        fake_conn = FakeIMAPConnection()
+        fake_conn.state = "NONAUTH"
+        client = make_client(auth_mech=auth_mech)
+        client.connection = fake_conn
+
+        with mock.patch.object(client, "namespace"):
+            client.login("user@example.com", "password")
+
+        assert client.auth_mech == "login"
+        assert fake_conn.logged_in is True
+
     def test_login_invalid_credentials_raises(self):
         fake_conn = FakeIMAPConnection()
         fake_conn.state = "NONAUTH"

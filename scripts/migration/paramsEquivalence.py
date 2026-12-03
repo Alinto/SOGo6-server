@@ -462,7 +462,6 @@ users_default_526 = {
     #Web page
     "SOGoLoginModule": "SOGO_U_FIRST_MODULE", #Tell what module (mail, calendar, contacts, last one used) to show first after connection
                                               #TODO name changed (full lowercase)
-    "SOGoRememberLastModule": None, #TODO USeful? Was used to know what was the  last module
     "SOGoGravatarEnabled": "SOGO_U_EXT_AVATAR_ENABLED", #Allow to load gravatar pic if SOGO_D_ALLOW_EXT_AVATAR is enabled
     "SOGoAlternateAvatar": None, #TODO If gravatar nof found, use this pic instead among "none", "identicon", "monsterid", "wavatar", "retro"
     "SOGoRefreshViewCheck": "SOGO_U_REFRESH_MAIL_VIEW", #Tell if the mail view lust be refresh manually or for some interval.

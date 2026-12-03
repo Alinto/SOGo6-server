@@ -487,7 +487,7 @@ class ClientImap(ClientMailServer):
         self.server = server
         self.port   = port
         self.encryption = encryption
-        self.auth_mech  = auth_mech
+        self.auth_mech  = auth_mech.lower() # case-insensitive setting (SOGO_D_IMAP_AUTH_MECH)
         self.check_cert = check_cert
         self.ca_path = ca_path
         self.folders_map_type_to_name = folders_map

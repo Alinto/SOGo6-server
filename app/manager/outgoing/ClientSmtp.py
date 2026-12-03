@@ -36,7 +36,7 @@ class ClientSmtp(ClientOutgoing):
         self.server = server
         self.port = port
         self.encryption = encryption
-        self.auth_mech = auth_mech
+        self.auth_mech = auth_mech.lower() # case-insensitive setting (SOGO_D_SMTP_AUTH_MECH)
         self.check_cert = check_cert
         self.ca_path = ca_path
         self.connection: smtplib.SMTP | smtplib.SMTP_SSL | None = None
@@ -94,7 +94,7 @@ class ClientSmtp(ClientOutgoing):
         logger_mail_outgoing.info("Logging in as %s using auth_mech=%s", username, self.auth_mech)
 
         try:
-            if self.auth_mech == "None":
+            if self.auth_mech == "none":
                 # No authentication required
                 pass
 
