@@ -3,6 +3,7 @@
 """
 Defines all users parameters
 """
+from copy import deepcopy
 from typing import Type
 from marshmallow import fields, validate
 from app.config.settings.SogoSchema import SogoSchema
@@ -14,6 +15,18 @@ import zoneinfo
 from marshmallow import Schema, fields, validate, validates_schema, ValidationError
 
 TIMEZONES = zoneinfo.available_timezones()
+
+# Built-in calendar categories (SOGo 5 defaults). The name is a UI translation key (labels.<name>).
+DEFAULT_CALENDAR_CATEGORIES: list[dict] = [
+    {"name": name, "color": color, "is_default": True} for name, color in (
+        ("Customer", "#f8d800"), ("Calls", "#0396ff"), ("Favorites", "#ea5455"), ("Meeting", "#7367f0"),
+        ("Ideas", "#32ccbc"), ("Miscellaneous", "#f6416c"), ("Birthday", "#28c76f"), ("Anniversary", "#9f44d3"),
+        ("Vacation", "#623aa2"), ("Travel", "#f55555"), ("Projects", "#8c1bab"), ("Suppliers", "#9708cc"),
+        ("Gifts", "#736efe"), ("Clients", "#e96d71"), ("Issues", "#3677ff"), ("Business", "#fa016d"),
+        ("Holidays", "#0e197d"), ("Personal", "#de4313"), ("Status", "#002661"), ("Competition", "#6018dc"),
+        ("FollowUp", "#d939cd"), ("PublicHoliday", "#e80505"),
+    )
+]
 
 
 class UserGeneralSettings(SogoSchema):
@@ -112,8 +125,11 @@ class UserCalendarCategorySettings(SogoSchema):
 
     subparent = "USER_CALENDAR_CATEGORY"
 
-    #TODO tuple(name, color, is_default) color will HSL
-    SOGO_U_CALENDAR_CATEGORIES = fields.List(fields.Nested(CalendarCategorySchema))
+    # Built-in categories (is_default: their name is a translation key of the UI, labels.<name>) + the user's own.
+    # Color: CSS hex "#rrggbb", lowercase (the UI color picker compares it with its palette).
+    SOGO_U_CALENDAR_CATEGORIES = fields.List(fields.Nested(CalendarCategorySchema),
+                                             load_default=lambda: deepcopy(DEFAULT_CALENDAR_CATEGORIES),
+                                             dump_default=lambda: deepcopy(DEFAULT_CALENDAR_CATEGORIES))
 
 class UserContactGeneralSettings(SogoSchema):
     """
