@@ -49,34 +49,22 @@ class ModuleMail:
     Module to handle mail operations using different mail client implementations.
     """
 
-    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting | None = None):
+    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting):
         self.user = user
         self.mail_settings = mail_settings
         self.domain_mail_folder_name: dict = {}
-        self._process_setting: ProcessSetting | None = process_setting
+        self._process_setting: ProcessSetting = process_setting
         self._db: ClientSQL | None = None
 
     def _get_db(self) -> ClientSQL:
         """Return the DB client, lazily initialising it on first call.
 
-        :raises BugException: If the module was instantiated without a process_setting.
         :raises RequestException: If the DB connection fails.
         """
-        if self._process_setting is None:
-            raise BugException("ModuleMail was instantiated without a process_setting but a DB operation was requested")
         if self._db is None:
             self._db = get_sogo6_database(self._process_setting)
             self._db.connect()
         return self._db
-
-    def _get_aes_key(self) -> str:
-        """Return SOGO_AES_ENC_KEY, used to decrypt the external accounts' passwords.
-
-        :raises BugException: If the module was instantiated without a process_setting.
-        """
-        if self._process_setting is None:
-            raise BugException("ModuleMail was instantiated without a process_setting but a password must be decrypted")
-        return self._process_setting.SOGO_AES_ENC_KEY
 
     @staticmethod
     def _folder_acl_key(account_id: str, folder_path: str) -> str:
@@ -115,7 +103,7 @@ class ModuleMail:
                 raise RequestException(err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND.m, error=err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND)
             ext_account_config: dict = self.user.profile.external_accounts[account_id]["mail_server"]
             user_mail_conf["username"] = ext_account_config["username"]
-            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], self._get_aes_key(), account_id=account_id)
+            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], self._process_setting.SOGO_AES_ENC_KEY, account_id=account_id)
             user_mail_conf["type"] = ext_account_config["type"]
             user_mail_conf["args"] = {
                 "server": ext_account_config["server"],

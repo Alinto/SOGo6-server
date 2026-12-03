@@ -751,7 +751,7 @@ class FakeMailClient:
 def make_interface_with_real_module(monkeypatch):
     """Create an interface using the real ModuleMail wired to a FakeMailClient."""
     client = FakeMailClient()
-    module = ModuleMail(FakeUser(), mail_settings=None)
+    module = ModuleMail(FakeUser(), mail_settings=None, process_setting=None)
     monkeypatch.setattr(module, "_open_client_for", lambda account_id, do_login=True: client)
     interface = make_interface(monkeypatch, module)
     return interface, client

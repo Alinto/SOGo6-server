@@ -363,7 +363,7 @@ def test_module_init_success():
     """Test ModuleMail initialization with valid mocked objects."""
     mock_user = MagicMock()
     mock_mail_settings = MagicMock()
-    module = ModuleMail(user=mock_user, mail_settings=mock_mail_settings)
+    module = ModuleMail(user=mock_user, mail_settings=mock_mail_settings, process_setting=MagicMock())
     assert module.user is mock_user
     assert module.mail_settings is mock_mail_settings
 
