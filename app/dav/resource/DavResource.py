@@ -17,6 +17,7 @@ from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
+from app.utils.exceptions import BugException
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
@@ -127,6 +128,10 @@ class DavResource(ABC):
     def content(self) -> DavContent | None:
         """Return the content of the resource, answered by GET, or None for a collection, which has none."""
         return None
+
+    def delete(self) -> None:
+        """Delete the resource, for a resource whose methods() hold DELETE."""
+        raise BugException(f"DELETE of {self.path}, which does not serve it")
 
     def _own_properties(self) -> dict[str, DavPropValue]:
         """Return the properties specific to the resource, by name in Clark notation: properties() adds them to the

@@ -320,6 +320,7 @@ ERROR_DAV_REPORT_NOT_SUPPORTED    = E("S001207", "Report Not Supported", HTTPSta
 ERROR_DAV_FILTER_NOT_SUPPORTED    = E("S001208", "Filter Of A Report Not Supported", HTTPStatus.FORBIDDEN)
 ERROR_DAV_FILTER_INVALID          = E("S001209", "Filter Of A Report Invalid", HTTPStatus.FORBIDDEN)
 ERROR_DAV_TIMEZONE_INVALID        = E("S001210", "Time Zone Of A Report Invalid", HTTPStatus.FORBIDDEN)
+ERROR_DAV_PRECONDITION_FAILED     = E("S001211", "Condition Of The Request Not Met", HTTPStatus.PRECONDITION_FAILED)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

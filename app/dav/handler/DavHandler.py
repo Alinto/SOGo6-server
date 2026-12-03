@@ -6,6 +6,8 @@ from http import HTTPStatus
 
 from app.dav.model.DavResponse import DavResponse
 from app.service import sogo_cache
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 if TYPE_CHECKING:
     from app.dav.DavAuthenticator import DavAuthenticator
@@ -53,3 +55,30 @@ class DavHandler(ABC):
         return DavResponse(
             status=HTTPStatus.METHOD_NOT_ALLOWED, headers={"Allow": ", ".join(sorted(resource.methods()))}
         )
+
+    @staticmethod
+    def _check_conditions(request: DavRequest, etag: str | None) -> None:
+        """Refuse a write whose If-Match or If-None-Match header fails against the entity tag of the resource, None
+        when it does not exist (RFC 9110 sections 13.1.1 and 13.1.2): a client changes only the version it read.
+
+        :raises RequestException: ERROR_DAV_PRECONDITION_FAILED, answered 412
+        """
+        if_match: str | None = request.headers.get("if-match")
+        if if_match is not None and not DavHandler._matches(header=if_match, etag=etag, weak=False):
+            raise RequestException(error=err.ERROR_DAV_PRECONDITION_FAILED)
+        if_none_match: str | None = request.headers.get("if-none-match")
+        if if_none_match is not None and DavHandler._matches(header=if_none_match, etag=etag, weak=True):
+            raise RequestException(error=err.ERROR_DAV_PRECONDITION_FAILED)
+
+    @staticmethod
+    def _matches(header: str, etag: str | None, weak: bool) -> bool:
+        """Return whether the entity tags of a condition header, or "*", name the resource. A weak tag ("W/" prefix)
+        matches only in a weak comparison, the one of If-None-Match (RFC 9110 section 8.8.3.2)."""
+        if etag is None:
+            return False
+        tags: list[str] = [tag.strip() for tag in header.split(",")]
+        if "*" in tags:
+            return True
+        if weak:
+            tags = [tag.removeprefix("W/") for tag in tags]
+        return etag in tags

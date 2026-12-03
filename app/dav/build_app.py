@@ -7,6 +7,7 @@ from app.dav.DavApp import DavApp
 from app.dav.DavAuthenticator import DavAuthenticator
 from app.dav.DavDispatcher import DavDispatcher
 from app.dav.handler.DavAclHandler import DavAclHandler
+from app.dav.handler.DavDeleteHandler import DavDeleteHandler
 from app.dav.handler.DavGetHandler import DavGetHandler
 from app.dav.handler.DavHeadHandler import DavHeadHandler
 from app.dav.handler.DavNotAllowedHandler import DavNotAllowedHandler
@@ -41,6 +42,7 @@ def build_app(require_secure: bool = True) -> Flask:
     authenticator: DavAuthenticator = DavAuthenticator(process_config, require_secure=require_secure)
     handlers: list[DavHandler] = [
         DavAclHandler(authenticator=authenticator),
+        DavDeleteHandler(authenticator=authenticator),
         DavGetHandler(authenticator=authenticator),
         DavHeadHandler(authenticator=authenticator),
         DavOptionsHandler(authenticator=authenticator),

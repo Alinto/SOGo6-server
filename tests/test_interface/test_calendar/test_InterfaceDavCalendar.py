@@ -20,7 +20,7 @@ from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
 from app.utils import errors as err
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import BugException, RequestException
 
 _UTC = timezone.utc
 DISPLAYNAME = "{DAV:}displayname"
@@ -76,6 +76,7 @@ class FakeModuleCalendar:
         self.rows = None
         self.ended = set()
         self.free_busy = []
+        self.deleted = []
 
     def get_all_owned_calendars(self, user):
         self.users.append(user)
@@ -90,6 +91,12 @@ class FakeModuleCalendar:
 
     def get_all_tasks(self, calendar_user, start, end, search, calendar_key=None, expand=True, object_names=None):
         return self._list(ComponentType.TASK, calendar_user, start, end, calendar_key, expand, object_names)
+
+    def delete_event(self, calendar_user, event_key):
+        self.deleted.append(("event", calendar_user.user, event_key))
+
+    def delete_task(self, calendar_user, task_key):
+        self.deleted.append(("task", calendar_user.user, task_key))
 
     def _list(self, component_type, calendar_user, start, end, calendar_key, expand, object_names):
         self.reads.append((component_type, calendar_user, calendar_key, expand, object_names))
@@ -609,3 +616,47 @@ def test_get_freebusy_ics_of_an_open_range(interface, start, end):
         interface.get_freebusy_ics(calendar_name="personal", start=start, end=end, objects=True)
     assert ex.value.error is err.ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE
     assert not interface.module.free_busy
+
+
+# ========== Tests for delete_event ==========
+
+
+@pytest.mark.parametrize(
+    "object_name, deleted",
+    [
+        # The master takes its detached occurrences along
+        ("weekly@example.org.ics", [("event", USER, "k-master")]),
+        ("single@example.org.ics", [("event", USER, "k-single")]),
+        ("task@example.org.ics", [("task", USER, "k-task")]),
+    ],
+)
+def test_delete_event(interface, object_name, deleted):
+    interface.get_event(calendar_name="personal", object_name=object_name)
+    interface.delete_event(calendar_name="personal", object_name=object_name)
+    assert interface.module.deleted == deleted
+    with pytest.raises(BugException):
+        interface.get_event_ics(calendar_name="personal", object_name=object_name)
+
+
+def test_delete_event_occurrences_without_series(interface):
+    second = _row("k-second", "invited@example.org", 6, recurrence_id=datetime(2026, 11, 6, 9, tzinfo=_UTC))
+    interface.module.rows = [ROWS[3], second]
+    interface.get_event(calendar_name="personal", object_name="invited@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="invited@example.org.ics")
+    assert interface.module.deleted == [("event", USER, "k-invited"), ("event", USER, "k-second")]
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda interface: interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics"),
+        lambda interface: interface.get_event_instances_ics(
+            calendar_name="personal", object_name="single@example.org.ics", start=_at(1, 0), end=_at(30, 0)
+        ),
+        lambda interface: interface.delete_event(calendar_name="personal", object_name="single@example.org.ics"),
+    ],
+)
+def test_event_read_before_being_found(interface, read):
+    with pytest.raises(BugException):
+        read(interface)
+    assert not interface.module.deleted

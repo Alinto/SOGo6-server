@@ -39,7 +39,7 @@ DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
 DAV_CALENDAR_CONTENT_TYPE: str = "text/calendar; charset=utf-8"
 
 # Methods served by the DAV server, each one by its own handler.
-DAV_SERVED_METHODS: frozenset[str] = frozenset({"ACL", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+DAV_SERVED_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
 
 # Methods of HTTP, WebDAV and its extensions that a DAV client may send, all routed to the dispatcher. One served on
 # no resource, as PUT on read only calendars, is answered 405 with the methods of the resource of the path; a method
@@ -47,7 +47,6 @@ DAV_SERVED_METHODS: frozenset[str] = frozenset({"ACL", "GET", "HEAD", "OPTIONS",
 DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
     {
         "COPY",
-        "DELETE",
         "LOCK",
         "MKCALENDAR",
         "MKCOL",
@@ -62,10 +61,10 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
 )
 
 # Methods served on a collection and on a calendar object, listed in the Allow header of OPTIONS and of a 405: a
-# collection has no content to GET. ACL is answered on every resource, always refused, and REPORT with the reports of
-# the resource.
+# collection has no content to GET and is not deleted. ACL is answered on every resource, always refused, and REPORT
+# with the reports of the resource.
 DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"ACL", "OPTIONS", "PROPFIND", "REPORT"})
-DAV_OBJECT_METHODS: frozenset[str] = frozenset({"ACL", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+DAV_OBJECT_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
 
 # Reports served on every resource, on a calendar object, for itself, and on a calendar, listed in their
 # supported-report-set (RFC 3253 section 3.1.5, RFC 4791 section 7). free-busy-query runs on a collection only (RFC
@@ -79,9 +78,10 @@ DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"
 
 # Compliance classes announced in the DAV header of OPTIONS responses (RFC 4918 section 18). "calendar-access" (RFC
 # 4791 section 5.1) is required by the Apple clients to add an account. It promises every MUST of CalDAV, of which a
-# gap is accepted until the calendars are written over DAV: they are read only. The properties of WebDAV ACL but the
-# privileges (acl, owner, acl-restrictions, inherited-acl-set, principal-collection-set) and their reports, the
-# collations of text-match and limit-recurrence-set are not served either.
+# gap is accepted until the calendar objects are written over DAV: they are only deleted. The properties of WebDAV
+# ACL but the privileges (acl, owner, acl-restrictions, inherited-acl-set, principal-collection-set) and their
+# reports, the collations of text-match and limit-recurrence-set are not served either. The If header of WebDAV (RFC
+# 4918 section 10.4) is not evaluated: a write is conditioned by If-Match and If-None-Match only.
 DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access")
 
 # Protection space announced in the Basic challenge (RFC 7617 section 2).

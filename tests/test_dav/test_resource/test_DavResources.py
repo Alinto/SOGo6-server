@@ -27,7 +27,7 @@ from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupported
 from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.utils import errors as err
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import BugException, RequestException
 
 PRINCIPAL = "/dav/alice@example.org/"
 ALIAS_PRINCIPAL = "/dav/alice@example.org!work/"
@@ -63,6 +63,7 @@ class FakeCalendarInterface:
         self.named = []
         self.queries = []
         self.read = []
+        self.deleted = []
 
     def get_all_calendars(self):
         return self.calendars
@@ -87,6 +88,9 @@ class FakeCalendarInterface:
 
     def get_freebusy_ics(self, calendar_name, start, end, objects):
         return f"VFREEBUSY {calendar_name} {start.year}-{end.year} {objects}"
+
+    def delete_event(self, calendar_name, object_name):
+        self.deleted.append((calendar_name, object_name))
 
 
 def _user():
@@ -247,7 +251,7 @@ def test_calendar_object():
         SUPPORTED_REPORT_SET: OBJECT_REPORTS,
         "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event.ics")),
     }
-    assert calendar_object.methods() == frozenset({"ACL", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+    assert calendar_object.methods() == frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
     assert not calendar_object.children()
     assert calendar_object.content() == DavContent(
         body=b"VCALENDAR personal k-event.ics", content_type="text/calendar; charset=utf-8", etag='"v1"'
@@ -289,6 +293,19 @@ def test_calendar_object_matching_itself():
     assert interface.queries == [("personal", CalendarFilter(component="VEVENT"), "BEGIN:VCALENDAR", ["k-event.ics"])]
     interface.objects = {}
     assert not calendar_object.resources_matching(QUERY)
+
+
+def test_calendar_object_deleted():
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
+    _calendar_object(interface).delete()
+    assert interface.deleted == [("personal", "k-event.ics")]
+
+
+def test_collection_never_deleted():
+    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=None)
+    assert "DELETE" not in calendar.methods()
+    with pytest.raises(BugException):
+        calendar.delete()
 
 
 def test_home_matches_nothing():

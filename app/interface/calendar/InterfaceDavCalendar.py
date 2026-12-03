@@ -231,7 +231,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
     def get_event_ics(self, calendar_name: str, object_name: str) -> str:
         """Return an event found by get_all_events or get_event in the request, as a VCALENDAR holding its
         components, from the rows already read."""
-        return self._ics_serializer.serialize(self._events_by_name[(calendar_name, object_name)])
+        return self._ics_serializer.serialize(self._found_rows(calendar_name=calendar_name, object_name=object_name))
 
     def get_event_instances_ics(
         self, calendar_name: str, object_name: str, start: datetime, end: datetime
@@ -254,12 +254,13 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :param end: The end of the time range
         :type end: datetime
         :raises RequestException: ERROR_CALENDAR_DATE_RANGE_TOO_LARGE for a range longer than the one of a listing
+        :raises BugException: for an event not found in the request
         :return: The VCALENDAR of the instances, or None
         :rtype: str | None
         """
         if end - start > timedelta(days=MAX_EVENT_FETCH_DAYS):
             raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
-        first_row: CalEvent = self._events_by_name[(calendar_name, object_name)][0]
+        first_row: CalEvent = self._found_rows(calendar_name=calendar_name, object_name=object_name)[0]
         read: tuple[frozenset[str], dict[str, list[CalEvent]]] | None = self._instances.get((calendar_name, start, end))
         if read is None or object_name not in read[0]:
             read = self._instances_of_request(calendar_name=calendar_name, start=start, end=end)
@@ -273,6 +274,39 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             CalObjectSerializerIcal(CalEventsSerializerIcal(CalEventSerializerIcal(), series_all_day=series_all_day))
         )
         return serializer.serialize(instances)
+
+    def delete_event(self, calendar_name: str, object_name: str) -> None:
+        """
+        Delete an event found in the request (see get_event), with all its rows: the master of a series, which
+        takes its detached occurrences along, a task, or each occurrence of an invitation to some occurrences only.
+        The calendar module propagates the deletion to the copies of the attendees when the user organizes the
+        event. No iMIP message is sent: a DAV client schedules by itself.
+
+        :param calendar_name: The name of the calendar in the path
+        :type calendar_name: str
+        :param object_name: The name of the event in the path
+        :type object_name: str
+        :raises RequestException: the error of the calendar module, as ERROR_CALENDAR_ACCESS_DENIED
+        :raises BugException: for an event not found in the request
+        """
+        rows: list[CalEvent] = self._found_rows(calendar_name=calendar_name, object_name=object_name)
+        # The rows of a task are all deleted with its first one; the master of an event comes first
+        if rows[0].component_type == ComponentType.TASK:
+            self.module.delete_task(self._calendar_user, rows[0].require_key)
+        else:
+            for row in rows[:1] if rows[0].recurrence_id is None else rows:
+                self.module.delete_event(self._calendar_user, row.require_key)
+        del self._events_by_name[(calendar_name, object_name)]
+
+    def _found_rows(self, calendar_name: str, object_name: str) -> list[CalEvent]:
+        """Return the rows of an event found by get_all_events or get_event in the request.
+
+        :raises BugException: for an event the request has not found: its path is resolved before it is read
+        """
+        rows: list[CalEvent] | None = self._events_by_name.get((calendar_name, object_name))
+        if not rows:
+            raise BugException(f"Event {object_name} of {calendar_name} read before being found")
+        return rows
 
     def _owned_calendars(self) -> list[CalCalendar]:
         """Return the calendars owned by the user, read once."""

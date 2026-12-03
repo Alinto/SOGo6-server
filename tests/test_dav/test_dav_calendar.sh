@@ -50,6 +50,7 @@ TEST COVERAGE:
    8  Content of a calendar object: properties, escaping, folding, reminders, tags, GET and HEAD
    9  Tasks
   10  Changes: what a client syncs after a change, a deletion and a creation
+  11  Deletion over DAV: conditions of the request, an event, a series with a moved occurrence, a task
 EOF
     exit 0
 }
@@ -525,7 +526,7 @@ check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' '
 check_equal "DAV" "$(header DAV)" "1, calendar-access"
 
 step "7. Methods - refused and unknown"
-info "The calendars are read only: the writing methods are answered 405 with Allow, ACL 403, an unknown one 501."
+info "Only DELETE writes, on a calendar object: the other writing methods, and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501."
 
 for method in PUT DELETE MKCALENDAR PROPPATCH MOVE COPY POST; do
     CODE=$(dav "$method" "${CAL_PATH}new.ics" -d "")
@@ -859,7 +860,7 @@ CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I -u "$USER:$PASS" 
 check_code "HEAD of the object" "$CODE" "200"
 check_equal "ETag" "$(header ETag)" "$FULL_ETAG"
 CODE=$(dav OPTIONS "$FULL_PATH")
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL GET HEAD OPTIONS PROPFIND REPORT "
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE GET HEAD OPTIONS PROPFIND REPORT "
 
 step "22. Calendar object - Thunderbird"
 info "What a user sees in the event."
@@ -881,7 +882,7 @@ step "23. Tasks"
 info "The tasks of the calendar, as VTODO in the objects and as Thunderbird lists them."
 
 create "with a due date" '{"title": "Due", "date_start": "2037-06-10T08:00:00Z", "date_due": "2037-06-12T16:00:00Z", "status": "in_process", "percent_complete": 40}' tasks
-DUE_UID=$EVT_UID
+DUE_KEY=$EVT_KEY; DUE_UID=$EVT_UID
 create "without due date" '{"title": "No due date", "date_start": "2037-06-10T08:00:00Z"}' tasks
 NO_DUE_UID=$EVT_UID
 create "completed" '{"title": "Done", "date_start": "2037-06-10T08:00:00Z", "date_due": "2037-06-11T08:00:00Z", "status": "completed", "percent_complete": 100, "completed_at": "2037-06-10T18:00:00Z"}' tasks
@@ -928,6 +929,7 @@ check_code "PATCH /events moved" "$CODE" "200"
 CODE=$(req -X DELETE "$BASE/events/$LONG_KEY" -H "$H_AUTH")
 check_code "DELETE /events" "$CODE" "200"
 create "created after the first sync" '{"title": "Late", "date_start": "2037-06-19T09:00:00Z", "date_end": "2037-06-19T10:00:00Z"}'
+LATE_KEY=$EVT_KEY; LATE_UID=$EVT_UID
 
 CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
 check_code "PROPFIND of the calendar" "$CODE" "207"
@@ -939,13 +941,82 @@ CODE=$(dav GET "$CAL_PATH$LONG_UID.ics")
 check_code "GET of the deleted object" "$CODE" "404"
 
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
-check_events "events after the changes" <<< "$(printf '%s\n' "$SIMPLE_EVENTS" | grep -v -e '^Timed|' -e '^Long title')
+CHANGED_EVENTS="$(printf '%s\n' "$SIMPLE_EVENTS" | grep -v -e '^Timed|' -e '^Long title')
 Timed, moved|20370611T150000Z|20370611T160000Z
 Late|20370619T090000Z|20370619T100000Z"
+check_events "events after the changes" <<< "$CHANGED_EVENTS"
+
+# -- 11. DELETION --------------------------------------------------------------
+
+step "26. Deletion - conditions of the request"
+info "A client deletes only the version it read: an If-Match naming another entity tag, or If-None-Match: * on an object that exists, is answered 412 and deletes nothing."
+
+LATE_PATH="$CAL_PATH$LATE_UID.ics"
+CODE=$(dav GET "$LATE_PATH")
+check_code "GET of the object" "$CODE" "200"
+LATE_ETAG=$(header ETag)
+CODE=$(dav DELETE "$LATE_PATH" -H 'If-Match: "another version"')
+check_code "DELETE with If-Match of another version" "$CODE" "412"
+CODE=$(dav DELETE "$LATE_PATH" -H "If-None-Match: *")
+check_code "DELETE with If-None-Match: *" "$CODE" "412"
+CODE=$(dav GET "$LATE_PATH")
+check_code "GET of the object kept" "$CODE" "200"
+check_equal "ETag" "$(header ETag)" "$LATE_ETAG"
+
+CODE=$(propfind "$CAL_PATH" 0 CS:getctag)
+check_code "PROPFIND of the calendar" "$CODE" "207"
+CTAG_BEFORE=$(prop "$CAL_PATH" getctag)
+CODE=$(dav DELETE "$LATE_PATH" -H "If-Match: $LATE_ETAG")
+check_code "DELETE with If-Match of the version read" "$CODE" "204"
+CODE=$(dav GET "$LATE_PATH")
+check_code "GET of the deleted object" "$CODE" "404"
+CODE=$(req "$BASE/events/$LATE_KEY" -H "$H_AUTH")
+check_code "GET /events of the deleted object" "$CODE" "404"
+CODE=$(dav DELETE "$LATE_PATH")
+check_code "DELETE of the deleted object" "$CODE" "404"
+CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
+check_code "PROPFIND of the calendar" "$CODE" "207"
+[ "$(prop "$CAL_PATH" getctag)" != "$CTAG_BEFORE" ] && ok "getctag changed" || fail "getctag did not change"
+check_not_contains "members" "$(hrefs)" "$LATE_UID"
+KEPT_EVENTS=$(printf '%s\n' "$CHANGED_EVENTS" | grep -v '^Late|')
+
+step "27. Deletion - a series and a task"
+info "The master of a series takes its moved occurrence along. A task is deleted as an event."
+
+create "weekly series" '{"title": "Weekly", "date_start": "2037-06-01T07:00:00Z", "date_end": "2037-06-01T08:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "weekly", "count": 3, "interval": 1}}'
+SERIES_KEY=$EVT_KEY; SERIES_UID=$EVT_UID
+CODE=$(req -X PATCH "$BASE/events/$SERIES_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"title": "Weekly, moved", "recurrence_id": "2037-06-08T07:00:00Z", "date_start": "2037-06-09T07:00:00Z", "date_end": "2037-06-09T08:00:00Z"}')
+check_code "PATCH /events one occurrence moved" "$CODE" "200"
+MOVED_KEY=$(extract '.data.key')
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "series and its moved occurrence" <<< "$KEPT_EVENTS
+Weekly|20370601T070000Z|20370601T080000Z
+Weekly, moved|20370609T070000Z|20370609T080000Z
+Weekly|20370615T070000Z|20370615T080000Z"
+
+CODE=$(dav DELETE "$CAL_PATH$SERIES_UID.ics")
+check_code "DELETE of the series" "$CODE" "204"
+CODE=$(dav GET "$CAL_PATH$SERIES_UID.ics")
+check_code "GET of the deleted series" "$CODE" "404"
+CODE=$(req "$BASE/events/$SERIES_KEY" -H "$H_AUTH")
+check_code "GET /events of the master" "$CODE" "404"
+CODE=$(req "$BASE/events/$MOVED_KEY" -H "$H_AUTH")
+check_code "GET /events of the moved occurrence" "$CODE" "404"
+
+CODE=$(dav DELETE "$CAL_PATH$DUE_UID.ics")
+check_code "DELETE of a task" "$CODE" "204"
+CODE=$(req "$BASE/tasks/$DUE_KEY" -H "$H_AUTH")
+check_code "GET /tasks of the deleted task" "$CODE" "404"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "events after the deletions" <<< "$KEPT_EVENTS"
+tb_check "tasks after the deletion - Thunderbird" "No due date|20370610T080000Z||NEEDS-ACTION|0
+Done|20370610T080000Z|20370611T080000Z|COMPLETED|100" tasks "$DAV$CAL_PATH"
 
 # -- END -----------------------------------------------------------------------
 
-step "26. Delete - test calendar"
+step "28. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then
