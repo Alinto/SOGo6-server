@@ -82,9 +82,11 @@ class UserCalendarGeneralSettings(SogoSchema):
     SOGO_U_EVENT_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))
     SOGO_U_TASK_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))
     SOGO_U_JOURNAL_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))
-    SOGO_U_EVENT_DEFAULT_REMINDER = fields.String(load_default="15", dump_default="15") #TODO was fixed choices of values in SOGO in icalendar format like '-PT5M' or '-PT1W'
-    SOGO_U_TASK_DEFAULT_REMINDER = fields.String(load_default="15", dump_default="15") #TODO same as above
-    SOGO_U_JOURNAL_DEFAULT_REMINDER = fields.String(load_default="15", dump_default="15") #TODO don't know if journal can have reminder?
+    # Default reminder of new items, in minutes before the start like the stored reminders (CalReminder.minutes_before).
+    # None: no reminder.
+    SOGO_U_EVENT_DEFAULT_REMINDER = fields.Integer(load_default=15, dump_default=15, allow_none=True, validate=validate.Range(min=0))
+    SOGO_U_TASK_DEFAULT_REMINDER = fields.Integer(load_default=15, dump_default=15, allow_none=True, validate=validate.Range(min=0))
+    SOGO_U_JOURNAL_DEFAULT_REMINDER = fields.Integer(load_default=15, dump_default=15, allow_none=True, validate=validate.Range(min=0))
 
     #Invitation
     SOGO_U_NO_INVITATION = fields.Boolean(load_default=False, dump_default=False) #Prevent user to be add as attendees by others users
