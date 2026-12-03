@@ -3,7 +3,7 @@ Tests for app.utils.sieve (admin Sieve scripts: SOGO_D_SIEVE_HEADER / _FOOTER)
 """
 import pytest
 
-from app.utils.sieve import check_sieve_syntax, get_sieve_requires, strip_sieve_requires
+from app.utils.sieve import check_sieve_syntax, get_sieve_requires, sieve_quote, strip_sieve_requires
 
 SPAM_HEADER = '''require ["fileinto",
          "spamtest", "relational", "comparator-i;ascii-numeric"];
@@ -79,3 +79,21 @@ def test_require_after_commands_and_escaped_names():
 
 def test_unknown_character_reported_with_line():
     assert check_sieve_syntax('keep;\nif true { @ }') == "line 2: unknown token @"
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("plain", '"plain"'),
+    ('the "Paris" office', '"the \\"Paris\\" office"'),
+    ("C:\\temp", '"C:\\\\temp"'),
+    ("line 1\nline 2", '"line 1\nline 2"'),
+    ("", '""'),
+])
+def test_sieve_quote(value, expected):
+    assert sieve_quote(value) == expected
+
+
+@pytest.mark.parametrize("value", ['a "quote"', "a \\ backslash", 'tricky \\" end\\', "two\nlines"])
+def test_sieve_quote_round_trip(value):
+    """The lexer reads the quoted value back as one string, equal to the original"""
+    assert check_sieve_syntax(f"keep {sieve_quote(value)};") is None
+    assert get_sieve_requires(f"require {sieve_quote(value)};") == {value}

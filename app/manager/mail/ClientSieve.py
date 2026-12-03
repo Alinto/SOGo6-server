@@ -18,7 +18,7 @@ from app.utils import errors as err
 from app.utils import constants as cs
 from app.utils.datetime.DateTimeUtils import parse_vacation_datetime
 from app.utils.tls import create_ssl_context
-from app.utils.sieve import get_sieve_requires, strip_sieve_requires
+from app.utils.sieve import get_sieve_requires, sieve_quote, strip_sieve_requires
 
 
 P = ParamSpec("P")
@@ -1563,8 +1563,8 @@ class ClientSieve(ClientFiltering):
             parse_datetime_func=self._parse_vacation_datetime,
         )
 
-        # Escape message for Sieve
-        message_escaped = message.replace('"', '\\"').replace('\\', '\\\\').replace('\n', '\\n')
+        # Quoted for Sieve: \ and " escaped, line breaks kept
+        message_quoted = sieve_quote(message)
 
         # Build requires clause
         requires = ['vacation']
@@ -1592,12 +1592,12 @@ class ClientSieve(ClientFiltering):
 
         # Add custom subject if enabled
         if custom_subject_enabled and subject:
-            subject_escaped = subject.replace('"', '\\"').replace('\\', '\\\\')
+            subject_quoted = sieve_quote(subject)
             vacation_params.append(':subject')
-            vacation_params.append(f'"{subject_escaped}"')
+            vacation_params.append(subject_quoted)
 
         # Add the message (always the last element)
-        vacation_params.append(f'"{message_escaped}"')
+        vacation_params.append(message_quoted)
 
         if conditions:
             # Wrap vacation in conditional block
@@ -1761,7 +1761,7 @@ class ClientSieve(ClientFiltering):
 
         # Forward to each address using simple redirect
         for address in forward_addresses:
-            script += f'redirect "{address}";\n'
+            script += f'redirect {sieve_quote(address)};\n'
             logger_sieve.debug("Added forward to: %s", address)
 
         # After redirect, specify the final action:
@@ -1797,13 +1797,13 @@ class ClientSieve(ClientFiltering):
         if not notify_message:
             notify_message = "A mail event has been triggered."
 
-        # Escape message for Sieve
-        message_escaped = notify_message.replace('"', '\\"').replace('\\', '\\\\').replace('\n', '\\n')
+        # Quoted for Sieve: \ and " escaped, line breaks kept
+        message_quoted = sieve_quote(notify_message)
 
         script = 'require ["enotify"];\n\n'
 
         for address in notify_addresses:
-            script += f'notify :message "{message_escaped}" "mailto:{address}";\n'
+            script += f'notify :message {message_quoted} {sieve_quote("mailto:" + address)};\n'
             logger_sieve.debug("Added notification to: %s", address)
 
         logger_sieve.debug("Generated notification script:\n%s", script)

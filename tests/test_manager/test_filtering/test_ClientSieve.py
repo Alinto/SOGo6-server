@@ -10,6 +10,7 @@ from sievelib.managesieve import Client, Error as SieveError
 from app.manager.mail.ClientSieve import ClientSieve, SIEVE_MASTER_SCRIPT, _TlsSieveClient
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
+from app.utils.sieve import check_sieve_syntax
 from app.utils.constants import (
     FILTER_SECTION_FILTERS,
     FILTER_SECTION_VACATION,
@@ -895,6 +896,13 @@ class TestBuildNotificationScript:
         assert "a@example.com" in script
         assert "b@example.com" in script
 
+    def test_message_quoted_with_line_breaks(self):
+        client = make_client()
+        config = {"notify_addresses": ["a@example.com"], "notify_message": 'New "urgent" mail\nfrom \\\\server'}
+        script = client._build_notification_script(config)
+        assert 'notify :message "New \\"urgent\\" mail\nfrom \\\\\\\\server" "mailto:a@example.com";' in script
+        assert check_sieve_syntax(script) is None
+
 
 # ===========================================================================
 # Tests: _build_vacation_script
@@ -986,6 +994,22 @@ class TestBuildVacationScript:
         script = client._build_vacation_script(config)
         assert 'require' in script
         assert '"vacation"' in script
+
+    def test_vacation_quotes_backslashes_and_keeps_line_breaks(self):
+        client = make_client()
+        config = {
+            "enabled": 1,
+            "custom_subject": 'Away from "C:\\office"',
+            "custom_subject_enabled": True,
+            "auto_reply_text": 'I am at the "Paris" office.\nBack on Monday.',
+            "start_date": None, "end_date": None, "timezone": "UTC",
+            "start_time": None, "end_time": None, "weekdays_enabled": False,
+            "weekday": [], "days": None,
+        }
+        script = client._build_vacation_script(config)
+        assert ':subject "Away from \\"C:\\\\office\\""' in script
+        assert '"I am at the \\"Paris\\" office.\nBack on Monday."' in script
+        assert check_sieve_syntax(script) is None
 
 
 # ===========================================================================

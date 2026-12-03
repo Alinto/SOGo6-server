@@ -107,6 +107,20 @@ def check_sieve_syntax(script: str) -> str | None:
     return None
 
 
+def sieve_quote(value: str) -> str:
+    """
+    Return value as a Sieve quoted string (RFC 5228 2.4.2): backslashes then double quotes are
+    escaped. Line breaks are kept as they are: a quoted string may span several lines, and
+    "\\n" is not an escape sequence in Sieve.
+
+    :param value: text to put in a script (vacation message, subject, address...)
+    :type value: str
+    :return: the quoted string, quotes included, e.g. "I'm at the \\"Paris\\" office"
+    :rtype: str
+    """
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _unquote(string_token: bytes) -> str:
     """Value of a quoted-string token: without the quotes, \\" and \\\\ unescaped (RFC 5228 2.4.2)"""
     return string_token[1:-1].decode().replace('\\"', '"').replace("\\\\", "\\")
