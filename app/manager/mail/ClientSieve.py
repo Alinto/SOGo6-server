@@ -18,6 +18,7 @@ from app.utils import errors as err
 from app.utils import constants as cs
 from app.utils.datetime.DateTimeUtils import parse_vacation_datetime
 from app.utils.tls import create_ssl_context
+from app.utils.sieve import get_sieve_requires, strip_sieve_requires
 
 
 P = ParamSpec("P")
@@ -159,7 +160,8 @@ class ClientSieve(ClientFiltering):
     BUILTIN_SIEVE_COMMANDS = {"redirect", "keep", "discard", "stop"}
 
     def __init__(self, server: str, port: int, encryption: str, auth_mech: str,
-                 check_cert: str = cs.CERT_TRUSTED, ca_path: str = "") -> None:
+                 check_cert: str = cs.CERT_TRUSTED, ca_path: str = "",
+                 admin_header: str = "", admin_footer: str = "") -> None:
         """
         Initialize the Sieve client.
 
@@ -175,6 +177,10 @@ class ClientSieve(ClientFiltering):
         :type check_cert: str
         :param ca_path: CA bundle used with cs.CERT_TRUSTED instead of the system CAs (SOGO_D_SIEVE_CA_PATH)
         :type ca_path: str
+        :param admin_header: Raw Sieve script put before the user rules (SOGO_D_SIEVE_HEADER)
+        :type admin_header: str
+        :param admin_footer: Raw Sieve script put after the user rules (SOGO_D_SIEVE_FOOTER)
+        :type admin_footer: str
         """
         super().__init__()
         self.server    = server
@@ -183,6 +189,8 @@ class ClientSieve(ClientFiltering):
         self.auth_mech  = auth_mech
         self.check_cert = check_cert
         self.ca_path = ca_path
+        self.admin_header = admin_header.strip()
+        self.admin_footer = admin_footer.strip()
 
         self.connection: Client | None = None
 
@@ -681,6 +689,19 @@ class ClientSieve(ClientFiltering):
 
         skipped_sections = set()
 
+        # The admin scripts are never dropped: if they need the missing extension, fail loudly
+        if missing_capability and script_parts is not None:
+            for section_name, section_content in script_parts:
+                if (section_name in (cs.FILTER_SECTION_ADMIN_HEADER, cs.FILTER_SECTION_ADMIN_FOOTER)
+                        and missing_capability in get_sieve_requires(section_content)):
+                    setting = "SOGO_D_SIEVE_HEADER" if section_name == cs.FILTER_SECTION_ADMIN_HEADER else "SOGO_D_SIEVE_FOOTER"
+                    logger_sieve.error("%s needs the Sieve extension '%s', not enabled on the server", setting, missing_capability)
+                    raise RequestException(
+                        f"{setting} needs the Sieve extension '{missing_capability}', which is not enabled on the "
+                        f"Sieve server. Contact your administrator.",
+                        err.ERROR_SIEVE_SCRIPT_INVALID,
+                    )
+
         # If a capability is missing and we have the original parts, try to recompile without it
         if missing_capability and requires_set is not None and script_parts is not None:
             logger_sieve.info(
@@ -837,6 +858,13 @@ class ClientSieve(ClientFiltering):
         # Process notification settings
         self._process_notification_section(filters_config.get(cs.FILTER_SECTION_NOTIFICATION), merged_script_parts, requires_set, activated_sections)
 
+        # Admin scripts (SOGO_D_SIEVE_HEADER / _FOOTER) around the user sections, like SOGo 5.
+        # Their "require" lines are merged by _compile_merged_script. Present even if the user has no rule.
+        if self.admin_header:
+            merged_script_parts.insert(0, (cs.FILTER_SECTION_ADMIN_HEADER, self.admin_header))
+        if self.admin_footer:
+            merged_script_parts.append((cs.FILTER_SECTION_ADMIN_FOOTER, self.admin_footer))
+
         # If nothing is enabled, deactivate then delete the master script.
         if not merged_script_parts:
             logger_sieve.info("No filter sections are enabled; deactivating and deleting master script")
@@ -851,11 +879,18 @@ class ClientSieve(ClientFiltering):
         # Compile final merged script with all requirements
         master_script = self._compile_merged_script(requires_set, merged_script_parts)
         # Upload and activate the master script with automatic retry for unsupported extensions
-        skipped_sections = self._store_and_activate_script(SIEVE_MASTER_SCRIPT, master_script, requires_set, merged_script_parts)
+        try:
+            skipped_sections = self._store_and_activate_script(SIEVE_MASTER_SCRIPT, master_script, requires_set, merged_script_parts)
+        except RequestException as e:
+            if (self.admin_header or self.admin_footer) and "SOGO_D_SIEVE_" not in str(e):
+                # The server message may be about the admin scripts: say they are part of the script
+                raise RequestException(f"{e} (the script includes SOGO_D_SIEVE_HEADER / SOGO_D_SIEVE_FOOTER, "
+                                       "check them if the error is about their lines)", e.error) from e
+            raise
 
-        # Mark sections as activated based on what was included and not skipped
+        # Mark user sections as activated based on what was included and not skipped
         for section_name, _ in merged_script_parts:
-            if section_name not in skipped_sections:
+            if section_name in activated_sections and section_name not in skipped_sections:
                 activated_sections[section_name] = True
 
         logger_sieve.info("Activated sections: %s", activated_sections)
@@ -1037,10 +1072,7 @@ class ClientSieve(ClientFiltering):
             # "mailbox" when fileinto :create is used) before stripping them so
             # nothing is lost in the merged require statement.
             for _section_name, section_content in script_parts:
-                for line in section_content.split('\n'):
-                    stripped = line.strip()
-                    if stripped.startswith('require'):
-                        requires_set.update(re.findall(r'"([^"]+)"', stripped))
+                requires_set.update(get_sieve_requires(section_content))
 
             # Filter out builtin Sieve commands that should not be in require
             requires_list = sorted(requires_set - self.BUILTIN_SIEVE_COMMANDS)
@@ -1056,13 +1088,8 @@ class ClientSieve(ClientFiltering):
             for section_name, section_content in script_parts:
                 merged_script += f'# ---- {section_name.upper()} SECTION ----\n'
 
-                # Strip require lines – they are already in the merged header above
-                section_lines = section_content.split('\n')
-                filtered_lines = [
-                    line for line in section_lines
-                    if not line.strip().startswith('require')
-                ]
-                section_content_filtered = '\n'.join(filtered_lines).strip()
+                # Strip require commands (even on several lines): they are already in the merged header above
+                section_content_filtered = strip_sieve_requires(section_content).strip()
 
                 merged_script += section_content_filtered + '\n\n'
 

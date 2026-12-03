@@ -172,6 +172,11 @@ FILTER_SECTIONS: tuple[str, ...] = (
     FILTER_SECTION_NOTIFICATION,
 )
 
+# Admin Sieve scripts (SOGO_D_SIEVE_HEADER / _FOOTER) put first / last in every user's merged script.
+# Not user sections: not in FILTER_SECTIONS, never stored in the user profile.
+FILTER_SECTION_ADMIN_HEADER: str = "admin_header"
+FILTER_SECTION_ADMIN_FOOTER: str = "admin_footer"
+
 FILTER_FIELD_SUBJECT  = "subject"
 FILTER_FIELD_FROM     = "from"
 FILTER_FIELD_TO       = "to"

@@ -1592,3 +1592,78 @@ class TestTlsSieveClient:
         sieve_client.sock = mock.MagicMock()
         with pytest.raises(SieveError, match="SSL error"):
             sieve_client._Client__enable_ssl()
+
+
+# ===========================================================================
+# Tests: admin scripts (SOGO_D_SIEVE_HEADER / SOGO_D_SIEVE_FOOTER)
+# ===========================================================================
+
+ADMIN_HEADER = '''require ["fileinto",
+         "spamtest", "relational", "comparator-i;ascii-numeric"];
+if spamtest :value "ge" :comparator "i;ascii-numeric" "6" {
+    fileinto "Junk";
+    stop;
+}'''
+ADMIN_FOOTER = 'require "fileinto";\nif header :contains "List-Id" "announce" { fileinto "Announces"; }'
+USER_FILTERS = {
+    FILTER_SECTION_FILTERS: [{
+        "name": "spam-filter", "enabled": 1,
+        "actions": [{"method": "discard", "arguments": {}}],
+        "rules": {"field": "subject", "operator": "contains", "value": "spam"},
+    }]
+}
+
+
+def admin_client(fake_conn, header=ADMIN_HEADER, footer=ADMIN_FOOTER) -> ClientSieve:
+    client = ClientSieve(server="sieve.example.com", port=4190, encryption=cs.SOCKET_ENC_PLAIN,
+                         auth_mech="plain", admin_header=header, admin_footer=footer)
+    client.connection = fake_conn
+    client.connected = True
+    client.authenticated = True
+    return client
+
+
+class TestAdminScripts:
+    def test_header_first_footer_last_requires_merged(self):
+        fake_conn = FakeSieveConnection()
+        result = admin_client(fake_conn).set_merged_filters(USER_FILTERS)
+
+        script = fake_conn.scripts[SIEVE_MASTER_SCRIPT]
+        assert script.index("spamtest :value") < script.index('"spam"') < script.index('"List-Id"')
+        # One require at the top, with the extensions of every section (multi-line require included)
+        assert script.count("require") == 1
+        first_line = script.split("\n")[0]
+        for ext in ("fileinto", "spamtest", "relational", "comparator-i;ascii-numeric"):
+            assert f'"{ext}"' in first_line
+        assert '"spamtest", "relational"' not in script.split("\n", 1)[1]  # no tail of the multi-line require
+        # Only user sections are reported
+        assert result[FILTER_SECTION_FILTERS] is True
+        assert cs.FILTER_SECTION_ADMIN_HEADER not in result
+
+    def test_admin_scripts_uploaded_without_user_rules(self):
+        """SOGo 5 wrote the header/footer even for a user without rules; SOGo 6 used to delete the script"""
+        fake_conn = FakeSieveConnection()
+        admin_client(fake_conn, footer="").set_merged_filters({})
+        assert "spamtest :value" in fake_conn.scripts[SIEVE_MASTER_SCRIPT]
+        assert fake_conn.active_script == SIEVE_MASTER_SCRIPT
+
+    def test_no_admin_scripts_unchanged_behaviour(self):
+        fake_conn = FakeSieveConnection()
+        client = admin_client(fake_conn, header="", footer="")
+        with mock.patch.object(client, "_cleanup_scripts") as mock_cleanup:
+            client.set_merged_filters({})
+        mock_cleanup.assert_called_once_with([SIEVE_MASTER_SCRIPT])
+
+    def test_missing_extension_of_admin_script_fails_loudly(self):
+        """Never silently drop the admin header: say which setting needs which extension"""
+        fake_conn = FakeSieveConnection()
+        fake_conn.putscript_error_msg = b"unknown Sieve capability `spamtest'"
+        with pytest.raises(RequestException, match="SOGO_D_SIEVE_HEADER needs the Sieve extension 'spamtest'"):
+            admin_client(fake_conn).set_merged_filters(USER_FILTERS)
+        assert SIEVE_MASTER_SCRIPT not in fake_conn.scripts
+
+    def test_server_error_mentions_admin_scripts(self):
+        fake_conn = FakeSieveConnection()
+        fake_conn.putscript_error_msg = b"line 3: syntax error"
+        with pytest.raises(RequestException, match="SOGO_D_SIEVE_HEADER / SOGO_D_SIEVE_FOOTER"):
+            admin_client(fake_conn).set_merged_filters(USER_FILTERS)

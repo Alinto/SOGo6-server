@@ -12,6 +12,7 @@ from app.utils.db.Condition import string_filter_to_conditions
 from app.utils.exceptions import AggravatedException
 from app.utils.logger.logger import logger
 from app.utils.maths.crypto_common import PWD_ALGO_CHOICES, get_pwd_algo_weakness
+from app.utils.sieve import check_sieve_syntax
 
 if TYPE_CHECKING:
     from app.utils.db.Condition import Condition
@@ -726,8 +727,11 @@ class MailSettings(SogoSchema):
     SOGO_D_SIEVE_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check cert and hostname, legacy/none -> no check
     SOGO_D_SIEVE_CA_PATH = fields.String() #path to the ca cert in case of trusted (replaces the system CAs)
     SOGO_D_SIEVE_FOLDER_ENCODING = fields.String(load_default="utf-7", dump_default="utf-7", validate=validate.OneOf(('utf-7', 'utf-8')))
-    SOGO_D_SIEVE_HEADER = fields.String() #Sieve script that will be set for each user sieve script at the top level
-    SOGO_D_SIEVE_FOOTER = fields.String() #Sieve script that will be set for each user sieve script at the bottom level
+    # Raw Sieve scripts put before / after the rules of every user (spam rules, global includes...).
+    # Their "require" lines are merged into the user script. Only checked structurally on save (check_sieve_syntax),
+    # the Sieve server checks commands and extensions on upload. A "stop" in the header skips the user rules.
+    SOGO_D_SIEVE_HEADER = fields.String() #Sieve script put before the rules of every user
+    SOGO_D_SIEVE_FOOTER = fields.String() #Sieve script put after the rules of every user
     SOGO_D_SIEVE_FIRST_FILTER = fields.String() #Sieve script that will set for new users
     SOGO_D_VACATION_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Allow users to set autoreply sieve rule
     SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS = fields.Boolean(load_default=False, dump_default=False) #Allow users to set a zero day for vacation message (meaning it always auroreply)
@@ -777,6 +781,14 @@ class MailSettings(SogoSchema):
         If ca path is provided, check this is a readable file.
         """
         check_ca_file(value, data_key)
+
+    @validates("SOGO_D_SIEVE_HEADER", "SOGO_D_SIEVE_FOOTER")
+    def validate_sieve_script(self, value: str, data_key: str) -> None:
+        """
+        Structural check of the admin Sieve scripts: a broken one would break the script of every user.
+        """
+        if value and (problem := check_sieve_syntax(value)):
+            raise ValidationError(f"{data_key} is not a valid Sieve script: {problem}")
 
     @post_load
     def normalize_path(self, data: dict, **kwargs: Any) -> dict:
@@ -894,6 +906,8 @@ class MailSettingsObj(SettingsObj):
                 "auth_mech": self.SOGO_D_SIEVE_AUTH_MECH,
                 "check_cert": self.SOGO_D_SIEVE_CHECK_CERT,
                 "ca_path": self.SOGO_D_SIEVE_CA_PATH,
+                "admin_header": self.SOGO_D_SIEVE_HEADER,
+                "admin_footer": self.SOGO_D_SIEVE_FOOTER,
             }
         raise AggravatedException(err.ERROR_CONFIG_WRONG_MAIL_FILTERING.m, err.ERROR_CONFIG_WRONG_MAIL_FILTERING)
 

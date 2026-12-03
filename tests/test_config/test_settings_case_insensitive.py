@@ -6,7 +6,7 @@ import logging
 import pytest
 from marshmallow import ValidationError
 
-from app.config.settings.DomainSettings import MailSettings, UserSourceSettings, UserSourceSettingsObj
+from app.config.settings.DomainSettings import MailSettings, MailSettingsObj, UserSourceSettings, UserSourceSettingsObj
 
 
 @pytest.mark.parametrize("field, given, stored", [
@@ -85,3 +85,26 @@ def test_sim_key_passed_to_sql_client():
                                  "US_SIM_KEY_TYPE": "path", "US_SIM_KEY_VALUE": "/etc/sogo/key"})
     args = obj.get_user_source_settings("db")
     assert (args["db_sim_key_type"], args["db_sim_key_value"]) == ("path", "/etc/sogo/key")
+
+
+# --------------------------------------------------------------------------- #
+# SOGO_D_SIEVE_HEADER / SOGO_D_SIEVE_FOOTER (structural check only)
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("field", ["SOGO_D_SIEVE_HEADER", "SOGO_D_SIEVE_FOOTER"])
+def test_admin_sieve_script_any_extension_accepted(field):
+    script = 'require "include";\ninclude :global "spam";'
+    assert MailSettings().load({field: script})[field] == script
+
+
+@pytest.mark.parametrize("field", ["SOGO_D_SIEVE_HEADER", "SOGO_D_SIEVE_FOOTER"])
+def test_admin_sieve_script_broken_rejected(field):
+    with pytest.raises(ValidationError) as e:
+        MailSettings().load({field: 'if true { fileinto "Junk";'})
+    assert "is not a valid Sieve script: line 1: '{' is never closed" in str(e.value.messages[field])
+
+
+def test_admin_sieve_scripts_passed_to_client():
+    args = MailSettingsObj({"SOGO_D_SIEVE_HEADER": "keep;", "SOGO_D_SIEVE_FOOTER": "stop;"}) \
+        .get_mail_filtering_settings_for_type("sieve")
+    assert (args["admin_header"], args["admin_footer"]) == ("keep;", "stop;")
