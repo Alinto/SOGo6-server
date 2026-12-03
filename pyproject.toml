@@ -27,7 +27,7 @@ dependencies = [
     "icalendar",
     "marshmallow",
     "mysql-connector-python",
-    "passlib",
+    "passlib[bcrypt] (>=1.9.6,<2.0.0)",
     "psycopg",
     "pydantic",
     "pydantic-settings",

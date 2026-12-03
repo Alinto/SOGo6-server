@@ -1,10 +1,12 @@
 """
-Tests of SogoSchema.case_insensitive (auth mechanisms of MailSettings)
+Tests of SogoSchema.case_insensitive (auth mechanisms of MailSettings, US_PWD_ALGO of the user sources)
 """
+import logging
+
 import pytest
 from marshmallow import ValidationError
 
-from app.config.settings.DomainSettings import MailSettings
+from app.config.settings.DomainSettings import MailSettings, UserSourceSettings, UserSourceSettingsObj
 
 
 @pytest.mark.parametrize("field, given, stored", [
@@ -38,3 +40,48 @@ def test_other_fields_stay_case_sensitive():
     """Only the listed fields are normalized: SOGO_D_SIEVE_FOLDER_ENCODING keeps its strict check"""
     with pytest.raises(ValidationError):
         MailSettings().load({"SOGO_D_SIEVE_FOLDER_ENCODING": "UTF-8"})
+
+
+# --------------------------------------------------------------------------- #
+# US_PWD_ALGO (user sources)
+# --------------------------------------------------------------------------- #
+
+DB_SOURCE = {
+    "US_UID": "db1", "US_NAME": "DB", "US_TYPE": "db",
+    "US_CAN_AUTH": True, "US_IS_ADDRESSBOOK": False, "US_HAS_RESOURCE": False, "US_MAIL": ["mail"],
+    "US_DB_TYPE": "postgresql", "US_DB_NAME": "sogo", "US_DB_TABLE": "users", "US_DB_USER": "sogo",
+    "US_DB_PASS": "sogo", "US_DB_HOST": "db.example.org",
+}
+
+
+@pytest.mark.parametrize("given, stored", [
+    ("SHA256.HEX", "sha256.hex"), ("PBKDF2", "pbkdf2"), ("Argon2id", "argon2id"), ("SSHA", "ssha"),
+])
+def test_pwd_algo_case_insensitive(given, stored):
+    data = UserSourceSettings().load({**DB_SOURCE, "US_PWD_ALGO": given})
+    assert data["US_PWD_ALGO"] == stored
+
+
+@pytest.mark.parametrize("given", ["plain-md5", "md4", "sha.hexsha256"])
+def test_pwd_algo_rejected(given):
+    with pytest.raises(ValidationError):
+        UserSourceSettings().load({**DB_SOURCE, "US_PWD_ALGO": given})
+
+
+def test_unsafe_pwd_algo_logs_warning(caplog):
+    with caplog.at_level(logging.WARNING):
+        UserSourceSettings().load({**DB_SOURCE, "US_PWD_ALGO": "plain"})
+    assert "US_PWD_ALGO plain is not safe" in caplog.text
+
+
+def test_safe_pwd_algo_no_warning(caplog):
+    with caplog.at_level(logging.WARNING):
+        UserSourceSettings().load({**DB_SOURCE, "US_PWD_ALGO": "argon2id"})
+    assert "is not safe" not in caplog.text
+
+
+def test_sim_key_passed_to_sql_client():
+    obj = UserSourceSettingsObj({**DB_SOURCE, "US_PWD_ALGO": "sym-aes-128-cbc",
+                                 "US_SIM_KEY_TYPE": "path", "US_SIM_KEY_VALUE": "/etc/sogo/key"})
+    args = obj.get_user_source_settings("db")
+    assert (args["db_sim_key_type"], args["db_sim_key_value"]) == ("path", "/etc/sogo/key")

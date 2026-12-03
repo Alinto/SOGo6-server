@@ -10,6 +10,8 @@ from app.utils import constants as cs
 from app.utils.config.generateObjFromSchema import SettingsObj
 from app.utils.db.Condition import string_filter_to_conditions
 from app.utils.exceptions import AggravatedException
+from app.utils.logger.logger import logger
+from app.utils.maths.crypto_common import PWD_ALGO_CHOICES, get_pwd_algo_weakness
 
 if TYPE_CHECKING:
     from app.utils.db.Condition import Condition
@@ -261,18 +263,10 @@ class UserSourceSettings(SogoSchema):
                     "US_DB_PWD_SPECIAL_MIN", "US_DB_PWD_SPECIAL_ALLOWED",
                     "US_AUTO_SEARCH"}
 
-    PWD_ALGO = ('none', 'plain',
-               'crypt',
-               'md5','md5-crypt',
-               'smd5', 'cram-md5', 'ldap-md5',
-               'sha', 'sha.hex'
-               'sha256', 'sha256-crypt', 'ssha256', 'sha256.hex',
-               'sha512', 'sha512-crypt', 'ssha512', 'sha512.hex',
-               'blf-crypt',
-               'PBKDF2',
-               #'sym-aes-128-cbc',
-               'argon2i', 'argon2id'
-    ) #not used because missing the encodage HEX, B64 or base64
+    # Every algo check_password knows, plus "<algo>.hex" variants. Case-insensitive (see case_insensitive).
+    # Prefer SAFE_PWD_ALGOS: the others are only for legacy databases (a warning is logged).
+    PWD_ALGO = PWD_ALGO_CHOICES
+    case_insensitive = {"US_PWD_ALGO"}
 
 
 
@@ -394,6 +388,17 @@ class UserSourceSettings(SogoSchema):
         Convert path value to absolute path
         """
         return normalize_ca_paths(data, self.CA_PATH_FIELDS)
+
+    @post_load
+    def warn_unsafe_pwd_algo(self, data: dict, **kwargs: Any) -> dict:
+        """
+        Log a warning when the password algorithm is only acceptable for a legacy database.
+        """
+        if weakness := get_pwd_algo_weakness(data.get("US_PWD_ALGO", "")):
+            logger.warning("User source %s: US_PWD_ALGO %s is not safe (%s). Keep it only for an existing "
+                           "database; for new passwords prefer argon2id, blf-crypt or sha512-crypt.",
+                           data.get("US_UID", "?"), data["US_PWD_ALGO"], weakness)
+        return data
 
 class UserSourceSettingsObj(SettingsObj):
     """
@@ -539,6 +544,8 @@ class UserSourceSettingsObj(SettingsObj):
                 "db_pwd": self.US_DB_FIELD_PWD,
                 "db_ou": self.US_UNIT_FIELD,
                 "db_pwd_algo":  self.US_PWD_ALGO,
+                "db_sim_key_type": self.US_SIM_KEY_TYPE,
+                "db_sim_key_value": self.US_SIM_KEY_VALUE,
                 "db_filter": us_filter,
                 "db_search": self.US_SEARCH_FIELD
             }
