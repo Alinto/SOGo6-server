@@ -16,15 +16,16 @@ from marshmallow import Schema, fields, validate, validates_schema, ValidationEr
 
 TIMEZONES = zoneinfo.available_timezones()
 
-# Built-in calendar categories (SOGo 5 defaults). The name is a UI translation key (labels.<name>).
+# Built-in calendar categories (SOGo 5 defaults). The name is a UI translation key (labels.<name>),
+# uppercase with the CAL_ prefix so it cannot be mistaken for a user category or another translation key.
 DEFAULT_CALENDAR_CATEGORIES: list[dict] = [
     {"name": name, "color": color, "is_default": True} for name, color in (
-        ("Customer", "#f8d800"), ("Calls", "#0396ff"), ("Favorites", "#ea5455"), ("Meeting", "#7367f0"),
-        ("Ideas", "#32ccbc"), ("Miscellaneous", "#f6416c"), ("Birthday", "#28c76f"), ("Anniversary", "#9f44d3"),
-        ("Vacation", "#623aa2"), ("Travel", "#f55555"), ("Projects", "#8c1bab"), ("Suppliers", "#9708cc"),
-        ("Gifts", "#736efe"), ("Clients", "#e96d71"), ("Issues", "#3677ff"), ("Business", "#fa016d"),
-        ("Holidays", "#0e197d"), ("Personal", "#de4313"), ("Status", "#002661"), ("Competition", "#6018dc"),
-        ("FollowUp", "#d939cd"), ("PublicHoliday", "#e80505"),
+        ("CAL_CUSTOMER", "#f8d800"), ("CAL_CALLS", "#0396ff"), ("CAL_FAVORITES", "#ea5455"), ("CAL_MEETING", "#7367f0"),
+        ("CAL_IDEAS", "#32ccbc"), ("CAL_MISCELLANEOUS", "#f6416c"), ("CAL_BIRTHDAY", "#28c76f"), ("CAL_ANNIVERSARY", "#9f44d3"),
+        ("CAL_VACATION", "#623aa2"), ("CAL_TRAVEL", "#f55555"), ("CAL_PROJECTS", "#8c1bab"), ("CAL_SUPPLIERS", "#9708cc"),
+        ("CAL_GIFTS", "#736efe"), ("CAL_CLIENTS", "#e96d71"), ("CAL_ISSUES", "#3677ff"), ("CAL_BUSINESS", "#fa016d"),
+        ("CAL_HOLIDAYS", "#0e197d"), ("CAL_PERSONAL", "#de4313"), ("CAL_STATUS", "#002661"), ("CAL_COMPETITION", "#6018dc"),
+        ("CAL_FOLLOW_UP", "#d939cd"), ("CAL_PUBLIC_HOLIDAY", "#e80505"),
     )
 ]
 

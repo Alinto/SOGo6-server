@@ -10,7 +10,8 @@ def test_built_in_categories_when_not_set():
     loaded = UserCalendarCategorySettings().load({})
     categories = loaded["SOGO_U_CALENDAR_CATEGORIES"]
     assert len(categories) == 22
-    assert categories[0] == {"name": "Customer", "color": "#f8d800", "is_default": True}
+    assert categories[0] == {"name": "CAL_CUSTOMER", "color": "#f8d800", "is_default": True}
+    assert all(re.fullmatch(r"CAL_[A-Z_]+", c["name"]) for c in categories)
     assert all(c["is_default"] and re.fullmatch(r"#[0-9a-f]{6}", c["color"]) for c in categories)
 
 
