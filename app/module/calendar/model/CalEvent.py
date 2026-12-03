@@ -197,15 +197,21 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
                 reminder.minutes_before = fallback
 
     def validate(self) -> None:
-        """Run business validations. Raises RequestException on failure."""
+        """Run business validations. Raises RequestException on failure.
+
+        The end of an event, or the due date of a task, is never before the start (RFC 5545 §3.8.2.2, §3.8.2.3); an
+        end at the start is accepted, an event without duration. A task has no duration limit: its due date may be far
+        from its start.
+        """
         if self.component_type == ComponentType.EVENT and self.date_end is None:
             raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED)
-        if not self.all_day and self.date_start is not None and self.date_end is not None:
-            if (self.date_end - self.date_start) > timedelta(hours=MAX_EVENT_DURATION_HOURS):
-                raise RequestException(error=err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG)
-        if self.all_day and self.date_start is not None and self.date_end is not None:
-            if (self.date_end - self.date_start) > timedelta(hours=MAX_EVENT_ALL_DAY_DURATION_HOURS):
-                raise RequestException(error=err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG)
+        if self.date_start is not None and self.date_end is not None:
+            if self.date_end < self.date_start:
+                raise RequestException(error=err.ERROR_CALENDAR_END_BEFORE_START)
+            if self.component_type != ComponentType.TASK:
+                hours: int = MAX_EVENT_ALL_DAY_DURATION_HOURS if self.all_day else MAX_EVENT_DURATION_HOURS
+                if self.date_end - self.date_start > timedelta(hours=hours):
+                    raise RequestException(error=err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG)
         if self.title and len(self.title) > MAX_EVENT_TITLE_LENGTH:
             raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED)
         if self.description and len(self.description) > MAX_EVENT_DESCRIPTION_LENGTH:

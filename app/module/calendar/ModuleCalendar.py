@@ -514,6 +514,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         task.calendar_key = source.calendar.key
         if not task.uid:
             task.uid = generate_uuid()
+        task.validate()
         try:
             created: CalEvent = source.insert_event(task)
             return created
@@ -539,6 +540,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.MODIFY,
             event=task, calendar_user=calendar_user,
         )
+        task_update.validate()
         try:
             source.update_event(task_update)
             return task_update

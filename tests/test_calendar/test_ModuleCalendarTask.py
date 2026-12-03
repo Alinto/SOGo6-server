@@ -185,6 +185,13 @@ def test_create_task_sets_calendar_key():
     assert result.calendar_key == source.calendar.key
 
 
+def test_create_task_due_before_start_raises():
+    module = _build_module({"cal-key": _make_source()})
+    with pytest.raises(RequestException) as exc_info:
+        module.create_task(_fake_user(), "cal-key", _make_task(date_end=_dt(2026, 2, 1)))
+    assert exc_info.value.error == err.ERROR_CALENDAR_END_BEFORE_START
+
+
 # ========== get_task ==========
 
 def test_get_task_found():
@@ -252,6 +259,14 @@ def test_update_task_rejects_event_key():
     with pytest.raises(RequestException) as exc_info:
         module.update_task(_fake_user(), "evt-key", {"title": "X"})
     assert exc_info.value.error == err.ERROR_CALENDAR_TASK_NOT_FOUND
+
+
+def test_update_task_due_before_start_raises():
+    source = _make_source(tasks=[_make_task(key="task-key")])
+    module = _build_module({"cal-key": source})
+    with pytest.raises(RequestException) as exc_info:
+        module.update_task(_fake_user(), "task-key", _make_task(date_end=_dt(2026, 2, 1)))
+    assert exc_info.value.error == err.ERROR_CALENDAR_END_BEFORE_START
 
 
 # ========== delete_task ==========

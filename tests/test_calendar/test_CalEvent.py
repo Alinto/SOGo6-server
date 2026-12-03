@@ -13,6 +13,7 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
@@ -100,6 +101,21 @@ def test_validate_all_day_exceeds_uses_all_day_cap_not_default():
 def test_validate_no_dates():
     event = _make_event(date_start=None, date_end=None)
     event.validate()
+
+
+def test_validate_end_before_start():
+    event = _make_event(date_end=_dt(2026, 6, 1, 8))
+    with pytest.raises(RequestException) as exc_info:
+        event.validate()
+    assert exc_info.value.error == err.ERROR_CALENDAR_END_BEFORE_START
+
+
+def test_validate_end_at_start():
+    _make_event(date_end=_dt(2026, 6, 1, 9)).validate()
+
+
+def test_validate_task_without_duration_limit():
+    _make_event(component_type=ComponentType.TASK, date_end=_dt(2026, 6, 4, 9)).validate()
 
 
 # ========== is_organized_by ==========
