@@ -55,7 +55,7 @@ class FakeCalendarInterface:
     def get_calendar(self, name):
         return {DISPLAYNAME: "Personal"} if name == "personal" else None
 
-    def get_all_events(self, calendar_name, event_keys=None):
+    def get_all_events(self, calendar_name, event_uids=None):
         return {"k-event": {GETETAG: '"v1"'}}
 
 

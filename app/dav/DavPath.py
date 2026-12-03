@@ -1,5 +1,6 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from urllib.parse import unquote
 
 from app.dav.DavConst import (
     DAV_ACCOUNT_ALIAS_SEPARATOR,
@@ -20,13 +21,14 @@ class DavPath:
     <root><account>/                            principal
     <root><account>/Calendar/                   home of the calendars
     <root><account>/Calendar/<name>/            calendar
-    <root><account>/Calendar/<name>/<key>.ics   object of a calendar
+    <root><account>/Calendar/<name>/<uid>.ics   object of a calendar
     <root><account>/Contacts/                   home of the address books
 
     <root> is the DAV root the request went through: "/dav/", or "/SOGo/dav/" for the clients set up on SOGo 5.
     <account> is the login of the user, followed by "!<alias>" for an account signed in with an alias. <name> is
-    "personal" for the default calendar, as on SOGo 5, and the key of the calendar for the other ones. <key> is the key
-    of the object, the one of its master for a recurring event.
+    "personal" for the default calendar, as on SOGo 5, and the key of the calendar for the other ones. <uid> is the UID
+    of the object, with "%" and "/" written "%25" and "%2F": a path reaches the server percent-decoded, and a
+    "/" of a UID would read as a new segment.
     """
 
     @staticmethod
@@ -72,17 +74,18 @@ class DavPath:
         return f"{DavPath.calendar_home(account)}{name}/"
 
     @staticmethod
-    def calendar_object_key(account: DavAccount, calendar_name: str, path: str) -> str | None:
-        """Return the key of the object of a calendar a path names, the path being built as calendar_object builds
+    def calendar_object_uid(account: DavAccount, calendar_name: str, path: str) -> str | None:
+        """Return the UID of the object of a calendar a path names, the path being built as calendar_object builds
         it, or None for another path."""
         calendar: str = DavPath.calendar(account=account, name=calendar_name)
         name: str = path.removeprefix(calendar)
         if not path.startswith(calendar) or "/" in name or not name.endswith(DAV_CALENDAR_OBJECT_EXTENSION):
             return None
-        return name.removesuffix(DAV_CALENDAR_OBJECT_EXTENSION) or None
+        return unquote(name.removesuffix(DAV_CALENDAR_OBJECT_EXTENSION)) or None
 
     @staticmethod
-    def calendar_object(account: DavAccount, calendar_name: str, event_key: str) -> str:
+    def calendar_object(account: DavAccount, calendar_name: str, event_uid: str) -> str:
         """Return the path of an object of a calendar of an account, from the name of the calendar in the path and the
-        key of the object."""
-        return f"{DavPath.calendar(account=account, name=calendar_name)}{event_key}{DAV_CALENDAR_OBJECT_EXTENSION}"
+        UID of the object."""
+        name: str = event_uid.replace("%", "%25").replace("/", "%2F")
+        return f"{DavPath.calendar(account=account, name=calendar_name)}{name}{DAV_CALENDAR_OBJECT_EXTENSION}"

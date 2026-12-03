@@ -680,7 +680,7 @@ step "15. Simple events - creation"
 info "One event for each kind of date the REST API accepts."
 
 create "timed" '{"title": "Timed", "date_start": "2037-06-10T09:00:00Z", "date_end": "2037-06-10T10:00:00Z", "timezone": "Europe/Paris"}'
-TIMED_KEY=$EVT_KEY
+TIMED_KEY=$EVT_KEY; TIMED_UID=$EVT_UID
 create "in New York" '{"title": "New York evening", "date_start": "2037-06-11T00:30:00Z", "date_end": "2037-06-11T01:30:00Z", "timezone": "America/New_York"}'
 create "in Tokyo" '{"title": "Tokyo morning", "date_start": "2037-06-11T23:00:00Z", "date_end": "2037-06-12T00:30:00Z", "timezone": "Asia/Tokyo"}'
 create "across midnight" '{"title": "Across midnight", "date_start": "2037-06-12T21:00:00Z", "date_end": "2037-06-13T02:00:00Z", "timezone": "Europe/Paris"}'
@@ -688,7 +688,7 @@ create "of 24 hours" '{"title": "24 hours", "date_start": "2037-06-15T08:00:00Z"
 create "with an offset" '{"title": "Offset", "date_start": "2037-06-17T09:00:00+02:00", "date_end": "2037-06-17T10:00:00+02:00", "timezone": "Europe/Paris"}'
 create "with seconds" '{"title": "Seconds", "date_start": "2037-06-18T09:00:01Z", "date_end": "2037-06-18T09:59:59Z", "timezone": "Europe/Paris"}'
 create "all-day, one day" '{"title": "Day", "date_start": "2037-06-20T00:00:00Z", "date_end": "2037-06-21T00:00:00Z", "all_day": true}'
-DAY_KEY=$EVT_KEY
+DAY_UID=$EVT_UID
 create "all-day, three days" '{"title": "Three days", "date_start": "2037-06-22T00:00:00Z", "date_end": "2037-06-25T00:00:00Z", "all_day": true}'
 create "all-day, over the end of a month" '{"title": "Two months", "date_start": "2037-06-29T00:00:00Z", "date_end": "2037-07-03T00:00:00Z", "all_day": true}'
 create "all-day, ending at the last second" '{"title": "Last second", "date_start": "2037-07-14T00:00:00Z", "date_end": "2037-07-14T23:59:59Z", "all_day": true}'
@@ -699,7 +699,7 @@ create "with a special title" '{"title": "Comma, semicolon; backslash \\ quote \
 create "with accents" '{"title": "R\u00e9union d\u0027\u00e9t\u00e9 \u2615 \u65e5\u672c", "date_start": "2037-07-07T09:00:00Z", "date_end": "2037-07-07T10:00:00Z"}'
 LONG_TITLE=$(printf 'Long title %.0s' $(seq 1 20))
 create "with a long title" "{\"title\": \"$LONG_TITLE\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\", \"date_start\": \"2037-07-08T09:00:00Z\", \"date_end\": \"2037-07-08T10:00:00Z\"}"
-LONG_KEY=$EVT_KEY
+LONG_KEY=$EVT_KEY; LONG_UID=$EVT_UID
 
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
 
@@ -745,10 +745,10 @@ check_equal "busy time" "$(grep '^FREEBUSY' "$TMPFILE" | tr -d '\r')" "FREEBUSY;
 CODE=$(free_busy "$CAL_PATH" 20370610T000000Z 20370611T000000Z 0)
 check_code "REPORT free-busy-query with Depth 0" "$CODE" "200"
 check_equal "busy time of the calendar alone" "$(grep -c '^FREEBUSY' "$TMPFILE" || true)" "0"
-CODE=$(free_busy "$CAL_PATH$TIMED_KEY.ics" 20370610T000000Z 20370611T000000Z)
+CODE=$(free_busy "$CAL_PATH$TIMED_UID.ics" 20370610T000000Z 20370611T000000Z)
 check_code "REPORT free-busy-query of an object" "$CODE" "403"
 
-# Arguments: label, start and end of the range or empty, key of the event, expected number of answers for it, and
+# Arguments: label, start and end of the range or empty, UID of the event, expected number of answers for it, and
 # optionally the timezone element of the report.
 in_range() {
     local bounds=""
@@ -758,21 +758,21 @@ in_range() {
     check_code "REPORT calendar-query $1" "$CODE" "207"
     check_equal "answers of the event" "$(hrefs | grep -c "/$4.ics" || true)" "$5"
 }
-in_range "over the event"            20370610T093000Z 20370610T094500Z "$TIMED_KEY" 1
-in_range "ending when it starts"     20370610T080000Z 20370610T090000Z "$TIMED_KEY" 0
-in_range "starting when it ends"     20370610T100000Z 20370610T110000Z "$TIMED_KEY" 0
-in_range "without end"               20370610T093000Z ""               "$TIMED_KEY" 1
-in_range "without start"             ""               20370610T093000Z "$TIMED_KEY" 1
-in_range "over the all-day event"    20370620T100000Z 20370620T110000Z "$DAY_KEY"   1
-in_range "before it in UTC, in Paris" 20370619T230000Z 20370619T233000Z "$DAY_KEY"   0 \
+in_range "over the event"            20370610T093000Z 20370610T094500Z "$TIMED_UID" 1
+in_range "ending when it starts"     20370610T080000Z 20370610T090000Z "$TIMED_UID" 0
+in_range "starting when it ends"     20370610T100000Z 20370610T110000Z "$TIMED_UID" 0
+in_range "without end"               20370610T093000Z ""               "$TIMED_UID" 1
+in_range "without start"             ""               20370610T093000Z "$TIMED_UID" 1
+in_range "over the all-day event"    20370620T100000Z 20370620T110000Z "$DAY_UID"   1
+in_range "before it in UTC, in Paris" 20370619T230000Z 20370619T233000Z "$DAY_UID"   0 \
     "<C:timezone>$(printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Paris\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n')</C:timezone>"
 
 step "18. Simple events - refused"
 info "The ranges the DAV server refuses, and what the REST API refuses, which never reaches the clients."
 
-CODE=$(multiget "$CAL_PATH" '<C:expand start="20370601T000000Z" end="20381231T000000Z"/>' "$CAL_PATH$TIMED_KEY.ics")
+CODE=$(multiget "$CAL_PATH" '<C:expand start="20370601T000000Z" end="20381231T000000Z"/>' "$CAL_PATH$TIMED_UID.ics")
 check_code "REPORT with an expand longer than a listing" "$CODE" "400"
-CODE=$(multiget "$CAL_PATH" '<C:expand start="20370602T000000Z" end="20370601T000000Z"/>' "$CAL_PATH$TIMED_KEY.ics")
+CODE=$(multiget "$CAL_PATH" '<C:expand start="20370602T000000Z" end="20370601T000000Z"/>' "$CAL_PATH$TIMED_UID.ics")
 check_code "REPORT with an expand ending before its start" "$CODE" "400"
 
 CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
@@ -802,8 +802,8 @@ create "full" '{
     "categories": ["Work", "Meeting"],
     "reminders": [{"method": "popup", "minutes_before": 15}]
 }'
-FULL_KEY=$EVT_KEY; FULL_UID=$EVT_UID
-FULL_PATH="$CAL_PATH$FULL_KEY.ics"
+FULL_UID=$EVT_UID
+FULL_PATH="$CAL_PATH$FULL_UID.ics"
 
 CODE=$(dav GET "$FULL_PATH")
 check_code "GET of the object" "$CODE" "200"
@@ -823,12 +823,20 @@ check_equal "components" "$(printf '%s\n' "$FULL" | grep -c '^BEGIN:VEVENT')" "1
 check_not_contains "object" "$FULL" "METHOD:"
 
 step "20. Calendar object - format"
-info "Lines of 75 bytes at most, ended by CRLF (RFC 5545 section 3.1)."
+info "Lines of 75 bytes at most, ended by CRLF (RFC 5545 section 3.1). An object is named after its UID, a \"/\" and a \"%\" escaped."
 
-CODE=$(dav GET "$CAL_PATH$LONG_KEY.ics")
+CODE=$(dav GET "$CAL_PATH$LONG_UID.ics")
 check_code "GET of the object with a long title" "$CODE" "200"
 check_equal "lines of more than 75 bytes" "$(LC_ALL=C grep -cE $'^[^\r]{76}' "$TMPFILE" || true)" "0"
 check_equal "lines without CRLF" "$(LC_ALL=C grep -vc $'\r$' "$TMPFILE" || true)" "0"
+create "with a slash and a percent in its UID" '{"title": "Slash", "uid": "a/b%c@example.org", "date_start": "2037-08-01T09:00:00Z", "date_end": "2037-08-01T10:00:00Z"}'
+SLASH_PATH="${CAL_PATH}a%252Fb%2525c@example.org.ics"
+CODE=$(propfind "$CAL_PATH" 1 D:getetag)
+check_code "PROPFIND of the calendar" "$CODE" "207"
+check_contains "members" "$(hrefs)" "$SLASH_PATH"
+CODE=$(dav GET "$SLASH_PATH")
+check_code "GET of the object with a slash and a percent in its UID" "$CODE" "200"
+check_contains "object" "$(unfold < "$TMPFILE")" "UID:a/b%c@example.org"
 
 step "21. Calendar object - tags"
 info "The entity tag is the same everywhere, and the content does not change between two readings."
@@ -873,18 +881,18 @@ step "23. Tasks"
 info "The tasks of the calendar, as VTODO in the objects and as Thunderbird lists them."
 
 create "with a due date" '{"title": "Due", "date_start": "2037-06-10T08:00:00Z", "date_due": "2037-06-12T16:00:00Z", "status": "in_process", "percent_complete": 40}' tasks
-DUE_KEY=$EVT_KEY
+DUE_UID=$EVT_UID
 create "without due date" '{"title": "No due date", "date_start": "2037-06-10T08:00:00Z"}' tasks
-NO_DUE_KEY=$EVT_KEY
+NO_DUE_UID=$EVT_UID
 create "completed" '{"title": "Done", "date_start": "2037-06-10T08:00:00Z", "date_due": "2037-06-11T08:00:00Z", "status": "completed", "percent_complete": 100, "completed_at": "2037-06-10T18:00:00Z"}' tasks
 
-CODE=$(dav GET "$CAL_PATH$DUE_KEY.ics")
+CODE=$(dav GET "$CAL_PATH$DUE_UID.ics")
 check_code "GET of the task" "$CODE" "200"
 DUE=$(unfold < "$TMPFILE")
 for line in "BEGIN:VTODO" "SUMMARY:Due" "DTSTART:20370610T080000Z" "DUE:20370612T160000Z" "PERCENT-COMPLETE:40" "STATUS:IN-PROCESS"; do
     if printf '%s\n' "$DUE" | grep -qxF -- "$line"; then ok "$line"; else fail "$line - not found in the task"; fi
 done
-CODE=$(dav GET "$CAL_PATH$NO_DUE_KEY.ics")
+CODE=$(dav GET "$CAL_PATH$NO_DUE_UID.ics")
 check_code "GET of the task without due date" "$CODE" "200"
 check_not_contains "task without due date" "$(unfold < "$TMPFILE")" "DUE"
 
@@ -904,8 +912,8 @@ info "A sync without change only reads the change tag of the calendar."
 CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
 check_code "PROPFIND of the calendar" "$CODE" "207"
 CTAG_BEFORE=$(prop "$CAL_PATH" getctag)
-TIMED_ETAG=$(prop "$CAL_PATH$TIMED_KEY.ics" getetag)
-DAY_ETAG=$(prop "$CAL_PATH$DAY_KEY.ics" getetag)
+TIMED_ETAG=$(prop "$CAL_PATH$TIMED_UID.ics" getetag)
+DAY_ETAG=$(prop "$CAL_PATH$DAY_UID.ics" getetag)
 [ "$CTAG_BEFORE" != "$CTAG_EMPTY" ] && ok "getctag changed since the calendar was empty" || fail "getctag did not change"
 if $USE_THUNDERBIRD; then tb requests || true; fi
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
@@ -924,10 +932,10 @@ create "created after the first sync" '{"title": "Late", "date_start": "2037-06-
 CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
 check_code "PROPFIND of the calendar" "$CODE" "207"
 [ "$(prop "$CAL_PATH" getctag)" != "$CTAG_BEFORE" ] && ok "getctag changed" || fail "getctag did not change"
-[ "$(prop "$CAL_PATH$TIMED_KEY.ics" getetag)" != "$TIMED_ETAG" ] && ok "getetag of the moved event changed" || fail "getetag of the moved event did not change"
-check_equal "getetag of another event" "$(prop "$CAL_PATH$DAY_KEY.ics" getetag)" "$DAY_ETAG"
-check_not_contains "members" "$(hrefs)" "$LONG_KEY"
-CODE=$(dav GET "$CAL_PATH$LONG_KEY.ics")
+[ "$(prop "$CAL_PATH$TIMED_UID.ics" getetag)" != "$TIMED_ETAG" ] && ok "getetag of the moved event changed" || fail "getetag of the moved event did not change"
+check_equal "getetag of another event" "$(prop "$CAL_PATH$DAY_UID.ics" getetag)" "$DAY_ETAG"
+check_not_contains "members" "$(hrefs)" "$LONG_UID"
+CODE=$(dav GET "$CAL_PATH$LONG_UID.ics")
 check_code "GET of the deleted object" "$CODE" "404"
 
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"

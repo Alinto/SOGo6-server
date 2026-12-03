@@ -67,23 +67,23 @@ class FakeCalendarInterface:
     def get_all_calendars(self):
         return self.calendars
 
-    def get_all_events(self, calendar_name, event_keys=None):
-        if event_keys is None:
+    def get_all_events(self, calendar_name, event_uids=None):
+        if event_uids is None:
             self.listed.append(calendar_name)
             return self.objects
-        self.named.append(event_keys)
-        return {key: self.objects[key] for key in event_keys if key in self.objects}
+        self.named.append(event_uids)
+        return {uid: self.objects[uid] for uid in event_uids if uid in self.objects}
 
-    def get_all_events_matching(self, calendar_name, calendar_filter, timezone_ics, event_keys=None):
-        self.queries.append((calendar_name, calendar_filter, timezone_ics, event_keys))
+    def get_all_events_matching(self, calendar_name, calendar_filter, timezone_ics, event_uids=None):
+        self.queries.append((calendar_name, calendar_filter, timezone_ics, event_uids))
         return self.objects
 
-    def get_event_instances_ics(self, calendar_name, event_key, start, end):
-        return f"INSTANCES {event_key} {start.year}-{end.year}"
+    def get_event_instances_ics(self, calendar_name, event_uid, start, end):
+        return f"INSTANCES {event_uid} {start.year}-{end.year}"
 
-    def get_event_ics(self, calendar_name, event_key):
-        self.read.append(event_key)
-        return f"VCALENDAR {calendar_name} {event_key}"
+    def get_event_ics(self, calendar_name, event_uid):
+        self.read.append(event_uid)
+        return f"VCALENDAR {calendar_name} {event_uid}"
 
     def get_freebusy_ics(self, calendar_name, start, end, objects):
         return f"VFREEBUSY {calendar_name} {start.year}-{end.year} {objects}"
@@ -207,7 +207,7 @@ def test_calendar_lists_objects():
     assert interface.listed == ["personal"]
 
 
-def test_calendar_resources_named_read_for_their_keys():
+def test_calendar_resources_named_read_for_their_uids():
     interface = FakeCalendarInterface(objects={"k-event": EVENT, "k-task": EVENT})
     calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
     named = calendar.resources_named(
@@ -229,7 +229,7 @@ def test_calendar_resources_named_read_for_their_keys():
 
 def _calendar_object(interface):
     return DavCalendarObjectResource(
-        account=ACCOUNT, calendar_name="personal", event_key="k-event", properties=EVENT, calendar_interface=interface
+        account=ACCOUNT, calendar_name="personal", event_uid="k-event", properties=EVENT, calendar_interface=interface
     )
 
 

@@ -43,8 +43,8 @@ class FakeCalendarInterface:
     def get_calendar(self, name):
         return CALENDARS.get(name)
 
-    def get_event(self, calendar_name, event_key):
-        return OBJECTS.get((calendar_name, event_key))
+    def get_event(self, calendar_name, event_uid):
+        return OBJECTS.get((calendar_name, event_uid))
 
 
 @pytest.fixture(autouse=True)

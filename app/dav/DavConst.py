@@ -34,7 +34,7 @@ DAV_DEFAULT_COLLECTION: str = "personal"
 # Components a calendar holds (RFC 4791 section 5.2.3).
 DAV_CALENDAR_COMPONENTS: tuple[str, ...] = CALDAV_COMPONENTS
 
-# Extension of the name of a calendar object in the paths, appended to its key, and type of its content.
+# Extension of the name of a calendar object in the paths, appended to its UID, and type of its content.
 DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
 DAV_CALENDAR_CONTENT_TYPE: str = "text/calendar; charset=utf-8"
 

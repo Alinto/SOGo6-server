@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 class DavCalendarObjectResource(DavResource):
     """Object of a calendar (RFC 4791 section 4.1), read only: the events and tasks of one UID.
 
-    ``calendar_name`` is the segment of its calendar in the path, ``event_key`` the key of the object. ``properties``
+    ``calendar_name`` is the segment of its calendar in the path, ``event_uid`` the UID of the object. ``properties``
     are the ones of the object, as InterfaceDavCalendar gives them, its entity tag included. It keeps the calendar
     interface to read its content.
     """
@@ -30,22 +30,22 @@ class DavCalendarObjectResource(DavResource):
         self,
         account: DavAccount,
         calendar_name: str,
-        event_key: str,
+        event_uid: str,
         properties: dict[str, DavPropValue],
         calendar_interface: InterfaceDavCalendar,
     ) -> None:
         super().__init__(
-            path=DavPath.calendar_object(account=account, calendar_name=calendar_name, event_key=event_key),
+            path=DavPath.calendar_object(account=account, calendar_name=calendar_name, event_uid=event_uid),
             account=account,
         )
         self._calendar_name: str = calendar_name
-        self._event_key: str = event_key
+        self._event_uid: str = event_uid
         self._properties: dict[str, DavPropValue] = properties
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def content(self) -> DavContent:
         """Return the object as a VCALENDAR, with the entity tag of its properties."""
-        ics: str = self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, event_key=self._event_key)
+        ics: str = self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, event_uid=self._event_uid)
         return DavContent(
             body=ics.encode("utf-8"), content_type=DAV_CALENDAR_CONTENT_TYPE, etag=str(self._properties[DAV_GETETAG])
         )
@@ -54,9 +54,9 @@ class DavCalendarObjectResource(DavResource):
         """Return the VCALENDAR of the object, or of its instances over the time range of an expand, None without
         instance in that range."""
         if expand is None:
-            return self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, event_key=self._event_key)
+            return self._calendar_interface.get_event_ics(calendar_name=self._calendar_name, event_uid=self._event_uid)
         return self._calendar_interface.get_event_instances_ics(
-            calendar_name=self._calendar_name, event_key=self._event_key, start=expand.start, end=expand.end
+            calendar_name=self._calendar_name, event_uid=self._event_uid, start=expand.start, end=expand.end
         )
 
     def resources_matching(self, query: DavQueryRequest) -> list[DavResource]:
@@ -71,9 +71,9 @@ class DavCalendarObjectResource(DavResource):
             calendar_name=self._calendar_name,
             calendar_filter=query.calendar_filter,
             timezone_ics=query.timezone,
-            event_keys=[self._event_key],
+            event_uids=[self._event_uid],
         )
-        return [self] if self._event_key in matching else []
+        return [self] if self._event_uid in matching else []
 
     def has_content(self) -> bool:
         return True

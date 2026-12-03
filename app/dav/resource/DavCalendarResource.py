@@ -66,23 +66,23 @@ class DavCalendarResource(DavResource):
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def children(self) -> list[DavResource]:
-        """Return the objects of the calendar, each one under its key."""
+        """Return the objects of the calendar, each one under its UID."""
         return [
-            self._calendar_object(event_key=key, properties=properties)
-            for key, properties in self._calendar_interface.get_all_events(self._name).items()
+            self._calendar_object(event_uid=uid, properties=properties)
+            for uid, properties in self._calendar_interface.get_all_events(self._name).items()
         ]
 
     def resources_named(self, paths: tuple[str, ...]) -> dict[str, DavResource]:
-        """Return, by path, the objects of the calendar named by the paths, read for their keys only."""
-        event_keys: list[str] = []
+        """Return, by path, the objects of the calendar named by the paths, read for their UIDs only."""
+        event_uids: list[str] = []
         for path in paths:
-            key: str | None = DavPath.calendar_object_key(account=self._account, calendar_name=self._name, path=path)
-            if key is not None:
-                event_keys.append(key)
+            uid: str | None = DavPath.calendar_object_uid(account=self._account, calendar_name=self._name, path=path)
+            if uid is not None:
+                event_uids.append(uid)
         objects: list[DavCalendarObjectResource] = [
-            self._calendar_object(event_key=key, properties=properties)
-            for key, properties in self._calendar_interface.get_all_events(
-                calendar_name=self._name, event_keys=event_keys
+            self._calendar_object(event_uid=uid, properties=properties)
+            for uid, properties in self._calendar_interface.get_all_events(
+                calendar_name=self._name, event_uids=event_uids
             ).items()
         ]
         return {calendar_object.path: calendar_object for calendar_object in objects}
@@ -96,8 +96,8 @@ class DavCalendarResource(DavResource):
         if not isinstance(query, CalendarQueryRequest):
             raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)
         return [
-            self._calendar_object(event_key=key, properties=properties)
-            for key, properties in self._calendar_interface.get_all_events_matching(
+            self._calendar_object(event_uid=uid, properties=properties)
+            for uid, properties in self._calendar_interface.get_all_events_matching(
                 calendar_name=self._name, calendar_filter=query.calendar_filter, timezone_ics=query.timezone
             ).items()
         ]
@@ -109,12 +109,12 @@ class DavCalendarResource(DavResource):
             calendar_name=self._name, start=start, end=end, objects=objects
         )
 
-    def _calendar_object(self, event_key: str, properties: dict[str, DavPropValue]) -> DavCalendarObjectResource:
-        """Return an object of the calendar, from its key and its properties."""
+    def _calendar_object(self, event_uid: str, properties: dict[str, DavPropValue]) -> DavCalendarObjectResource:
+        """Return an object of the calendar, from its UID and its properties."""
         return DavCalendarObjectResource(
             account=self._account,
             calendar_name=self._name,
-            event_key=event_key,
+            event_uid=event_uid,
             properties=properties,
             calendar_interface=self._calendar_interface,
         )
