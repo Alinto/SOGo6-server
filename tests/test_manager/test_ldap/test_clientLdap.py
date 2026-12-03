@@ -20,6 +20,7 @@ import pytest
 import app.manager.ldap.ClientLdap as mod
 from app.manager.ldap.ClientLdap import (
     ClientLdap,
+    build_ldap_uri,
     condition_to_filter,
     ldap_escape,
     parse_python_ldap_record,
@@ -231,7 +232,29 @@ class TestInit:
 # connect
 # --------------------------------------------------------------------------- #
 
+class TestBuildLdapUri:
+    @pytest.mark.parametrize("hosts, enc, expected", [
+        ("ldap1", "None", "ldap://ldap1:389"),
+        ("ldap1", cs.SOCKET_ENC_EXPLICIT_TLS, "ldap://ldap1:389"),
+        ("ldap1", cs.SOCKET_ENC_IMPLICIT_TLS, "ldaps://ldap1:389"),
+        ("ldap1 ldap2", "None", "ldap://ldap1:389 ldap://ldap2:389"),
+        ("ldap1,ldap2", cs.SOCKET_ENC_IMPLICIT_TLS, "ldaps://ldap1:389 ldaps://ldap2:389"),
+        (" ldap1 , ldap2,,  ldap3 ", "None", "ldap://ldap1:389 ldap://ldap2:389 ldap://ldap3:389"),
+    ])
+    def test_build(self, hosts, enc, expected):
+        """One or several hosts, separated by spaces and/or commas, order kept (failover order)"""
+        assert build_ldap_uri(hosts, 389, enc) == expected
+
+
 class TestConnect:
+    def test_several_hosts_give_a_uri_list(self, monkeypatch):
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_host="ldap1.example.org, ldap2.example.org", ldap_port=636,
+                        ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS)
+        c.connect()
+        assert init.call_args.args[0] == "ldaps://ldap1.example.org:636 ldaps://ldap2.example.org:636"
+
     def test_plain_connection(self, monkeypatch):
         init = MagicMock()
         monkeypatch.setattr(mod.ldap, "initialize", init)

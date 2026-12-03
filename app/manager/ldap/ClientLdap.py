@@ -31,6 +31,28 @@ scope_map = {
 }
 
 
+def build_ldap_uri(hosts: str, port: int, enc: str) -> str:
+    """
+    Build the libldap URI for one or several LDAP hosts.
+
+    Several hosts (replicas) are separated by spaces or commas in US_LDAP_HOSTNAME.
+    libldap tries them in order and uses the first that answers (failover).
+    The port, encryption and certificate settings apply to every host.
+
+    :param hosts: one or several hostnames/IPs, separated by spaces or commas
+    :type hosts: str
+    :param port: port of the LDAP servers
+    :type port: int
+    :param enc: one of cs.SOCK_ENC_LIST, SSL/TLS gives ldaps:// URIs
+    :type enc: str
+    :return: space-separated list of URIs, e.g. "ldap://ldap1:389 ldap://ldap2:389"
+    :rtype: str
+    """
+    scheme = "ldaps" if enc == cs.SOCKET_ENC_IMPLICIT_TLS else "ldap"
+    host_list = [host for host in hosts.replace(",", " ").split() if host]
+    return " ".join(f"{scheme}://{host}:{port}" for host in host_list)
+
+
 def ldap_escape(og_value:str|int|datetime, with_wildcard:bool = False) -> str|int:
     """
     Ldap escape to avoid injection but that allow wildcard char '*'
@@ -220,10 +242,7 @@ class ClientLdap(ClientUserSource):
         if logger_ldap.level < WARNING:
             trace_level = 2
 
-        if self.enc == cs.SOCKET_ENC_IMPLICIT_TLS:
-            uri_with_scheme = f"ldaps://{self.host}:{self.port}"
-        else:
-            uri_with_scheme = f"ldap://{self.host}:{self.port}"
+        uri_with_scheme = build_ldap_uri(self.host, self.port, self.enc)
 
         try:
             self.ldap_conn = ldap.initialize(uri_with_scheme, trace_level=trace_level)

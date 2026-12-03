@@ -293,7 +293,7 @@ class UserSourceSettings(SogoSchema):
     US_TYPE = fields.String(required=True, validate=validate.OneOf(('ldap', 'db'))) #Type of the user source
 
     #LDAP params
-    US_LDAP_HOSTNAME = fields.String() #Hostname or ip of the ldap server
+    US_LDAP_HOSTNAME = fields.String() #Hostname or ip of the ldap server. Several (replicas, failover in this order): separated by spaces or commas
     US_LDAP_PORT = fields.Integer(load_default=390, dump_default=390, validate=validate.Range(min=1, max=65535))
     US_LDAP_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
     US_LDAP_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check, legacy -> do not set option (libldap/ldap.conf default), none -> no check
