@@ -24,6 +24,21 @@ class ClientSQL(metaclass=ABCMeta):
         logger.error("Method 'connect' of clientSQL must be implemented by the children %s", type(self).__name__)
         raise NotImplementedError
 
+    def is_connected(self) -> bool:
+        """
+        Tell if the client holds an open connection. Children override it; the default
+        answer False makes connect_if_needed always connect.
+        """
+        return False
+
+    def connect_if_needed(self) -> None:
+        """
+        Connect only if there is no open connection: reuse the connection for several queries
+        of the same request instead of opening one per query.
+        """
+        if not self.is_connected():
+            self.connect()
+
     @abstractmethod
     def get_table_info(self, table_name: str) -> dict[str,str] | None:
         """

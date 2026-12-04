@@ -254,6 +254,12 @@ class ClientPostgreSQL(ClientSQL):
             logger.error("Cannot connect to %s reason: %s", self.safe_conn_string, repr(e))
             raise RequestException("Postgresql database connection error") from e
 
+    def is_connected(self) -> bool:
+        """
+        Tell if the client holds an open connection
+        """
+        return self.db_conn is not None and not self.db_conn.closed
+
 
     def get_table_info(self, table_name: str) -> OrderedDict | None:
         """
