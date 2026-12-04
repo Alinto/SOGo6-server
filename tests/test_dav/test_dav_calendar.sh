@@ -51,6 +51,7 @@ TEST COVERAGE:
    9  Tasks
   10  Changes: what a client syncs after a change, a deletion and a creation
   11  Deletion over DAV: conditions of the request, an event, a series with a moved occurrence, a task
+  12  Writing over DAV: creation and replacement of an event, guests, tasks, refused objects, the default calendar
 EOF
     exit 0
 }
@@ -188,6 +189,20 @@ multiget() {
     for href in "$@"; do hrefs="$hrefs<D:href>$href</D:href>"; done
     dav REPORT "$path" -H "Depth: 1" -H "Content-Type: application/xml" \
         -d "<C:calendar-multiget $XMLNS><D:prop><D:getetag/><C:calendar-data>$expand</C:calendar-data></D:prop>$hrefs</C:calendar-multiget>"
+}
+
+# Same as dav, with a PUT of the VCALENDAR holding some components. Arguments: path, lines of the components, arguments
+# of curl.
+put() {
+    local path="$1" components="$2"
+    shift 2
+    printf 'BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Tests//EN\n%s\nEND:VCALENDAR\n' "$components" > "$WORKDIR/object.ics"
+    put_file "$path" "$WORKDIR/object.ics" "$@"
+}
+put_file() {
+    local path="$1" file="$2"
+    shift 2
+    dav PUT "$path" -H "Content-Type: text/calendar; charset=utf-8" --data-binary "@$file" "$@"
 }
 
 # Same as dav, with a calendar-query of the entity tags. Arguments: path, elements of the filter on VCALENDAR, other
@@ -526,11 +541,13 @@ check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' '
 check_equal "DAV" "$(header DAV)" "1, calendar-access"
 
 step "7. Methods - refused and unknown"
-info "Only DELETE writes, on a calendar object: the other writing methods, and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501."
+info "Only PUT and DELETE write, on a calendar object: the other writing methods, and PUT and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501."
 
 for method in PUT DELETE MKCALENDAR PROPPATCH MOVE COPY POST; do
-    CODE=$(dav "$method" "${CAL_PATH}new.ics" -d "")
-    check_code "$method of an unknown object" "$CODE" "404"
+    if [ "$method" != "PUT" ]; then
+        CODE=$(dav "$method" "${CAL_PATH}new.ics" -d "")
+        check_code "$method of an unknown object" "$CODE" "404"
+    fi
     CODE=$(dav "$method" "$CAL_PATH" -d "")
     check_code "$method of a calendar" "$CODE" "405"
     check_contains "Allow" "$(header Allow)" "PROPFIND"
@@ -860,7 +877,7 @@ CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I -u "$USER:$PASS" 
 check_code "HEAD of the object" "$CODE" "200"
 check_equal "ETag" "$(header ETag)" "$FULL_ETAG"
 CODE=$(dav OPTIONS "$FULL_PATH")
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE GET HEAD OPTIONS PROPFIND REPORT "
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE GET HEAD OPTIONS PROPFIND PUT REPORT "
 
 step "22. Calendar object - Thunderbird"
 info "What a user sees in the event."
@@ -1014,9 +1031,244 @@ check_events "events after the deletions" <<< "$KEPT_EVENTS"
 tb_check "tasks after the deletion - Thunderbird" "No due date|20370610T080000Z||NEEDS-ACTION|0
 Done|20370610T080000Z|20370611T080000Z|COMPLETED|100" tasks "$DAV$CAL_PATH"
 
+# -- 12. WRITING ---------------------------------------------------------------
+
+step "28. Writing - events created"
+info "The client names the object. A date without time zone is in the one of the calendar, Europe/Paris."
+
+WRITTEN_PATH="${CAL_PATH}client-name.ics"
+WRITTEN="BEGIN:VEVENT
+UID:written-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Written
+DTSTART:20370622T100000
+DTEND:20370622T110000
+END:VEVENT"
+CODE=$(put "$WRITTEN_PATH" "$WRITTEN" -H "If-Match: *")
+check_code "PUT of an unknown object with If-Match: *" "$CODE" "412"
+CODE=$(put "$WRITTEN_PATH" "$WRITTEN" -H "If-None-Match: *")
+check_code "PUT of a new object" "$CODE" "201"
+check_equal "ETag, the object stored being another one" "$(header ETag)" ""
+CODE=$(put "$WRITTEN_PATH" "$WRITTEN" -H "If-None-Match: *")
+check_code "PUT with If-None-Match: * of an object that exists" "$CODE" "412"
+CODE=$(put "${CAL_PATH}other-name.ics" "$WRITTEN")
+check_code "PUT of the same UID under another name" "$CODE" "409"
+check_contains "condition" "$(body)" "no-uid-conflict"
+CODE=$(dav GET "$WRITTEN_PATH")
+check_code "GET of the object" "$CODE" "200"
+check_contains "object" "$(unfold < "$TMPFILE")" "DTSTART;TZID=Europe/Paris:20370622T100000"
+
+CODE=$(put "${CAL_PATH}series.ics" "BEGIN:VEVENT
+UID:series-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Evening
+DTSTART;TZID=Europe/Paris:20370602T180000
+DTEND;TZID=Europe/Paris:20370602T190000
+RRULE:FREQ=WEEKLY;COUNT=3
+EXDATE;TZID=Europe/Paris:20370609T180000
+END:VEVENT")
+check_code "PUT of a series" "$CODE" "201"
+CODE=$(put "${CAL_PATH}day.ics" "BEGIN:VEVENT
+UID:day-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Day off
+DTSTART;VALUE=DATE:20370625
+DTEND;VALUE=DATE:20370626
+END:VEVENT")
+check_code "PUT of an all-day event" "$CODE" "201"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+OTHER_WRITTEN="$KEPT_EVENTS
+Evening|20370602T160000Z|20370602T170000Z
+Evening|20370616T160000Z|20370616T170000Z
+Day off|20370625|20370626"
+check_events "events created" <<< "$OTHER_WRITTEN
+Written|20370622T080000Z|20370622T090000Z"
+
+step "29. Writing - an event replaced"
+info "A client replaces only the version it read. The answers of the guests are kept when the dates do not change."
+
+CODE=$(dav GET "$WRITTEN_PATH")
+check_code "GET of the object" "$CODE" "200"
+WRITTEN_ETAG=$(header ETag)
+sed -e 's/^SUMMARY:.*/SUMMARY:Renamed/' -e 's/20370622T110000/20370622T120000/' "$TMPFILE" > "$WORKDIR/renamed.ics"
+CODE=$(put_file "$WRITTEN_PATH" "$WORKDIR/renamed.ics" -H 'If-Match: "another version"')
+check_code "PUT with If-Match of another version" "$CODE" "412"
+CODE=$(put_file "$WRITTEN_PATH" "$WORKDIR/renamed.ics" -H "If-Match: $WRITTEN_ETAG")
+check_code "PUT with If-Match of the version read" "$CODE" "204"
+CODE=$(put_file "$WRITTEN_PATH" "$WORKDIR/renamed.ics" -H "If-Match: $WRITTEN_ETAG")
+check_code "PUT with If-Match of the version replaced" "$CODE" "412"
+CODE=$(put "$WRITTEN_PATH" "${WRITTEN/written-/another-}")
+check_code "PUT of another UID" "$CODE" "409"
+check_contains "condition" "$(body)" "no-uid-conflict"
+
+MEETING_PATH="${CAL_PATH}meeting.ics"
+CODE=$(put "$MEETING_PATH" "BEGIN:VEVENT
+UID:meeting-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Meeting
+DTSTART;TZID=America/New_York:20370623T100000
+DTEND;TZID=America/New_York:20370623T110000
+RRULE:FREQ=DAILY;COUNT=2
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.net
+END:VEVENT")
+check_code "PUT of a meeting" "$CODE" "201"
+CODE=$(dav GET "$MEETING_PATH")
+check_code "GET of the meeting" "$CODE" "200"
+cp "$TMPFILE" "$WORKDIR/meeting.ics"
+CODE=$(put_file "$MEETING_PATH" "$WORKDIR/meeting.ics")
+check_code "PUT of the meeting as it was read" "$CODE" "204"
+CODE=$(dav GET "$MEETING_PATH")
+check_code "GET of the meeting" "$CODE" "200"
+check_contains "answer of the guest" "$(unfold < "$TMPFILE" | grep '^ATTENDEE')" "PARTSTAT=ACCEPTED"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+WRITTEN_EVENTS="$OTHER_WRITTEN
+Renamed|20370622T080000Z|20370622T100000Z
+Meeting|20370623T140000Z|20370623T150000Z
+Meeting|20370624T140000Z|20370624T150000Z"
+check_events "events replaced" <<< "$WRITTEN_EVENTS"
+
+step "30. Writing - tasks"
+info "A task without start nor due date starts at its creation. A due date alone is kept on its day."
+
+CODE=$(put "${CAL_PATH}someday.ics" "BEGIN:VTODO
+UID:someday-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Someday
+END:VTODO")
+check_code "PUT of a task without date" "$CODE" "201"
+CODE=$(put "${CAL_PATH}rent.ics" "BEGIN:VTODO
+UID:rent-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Rent
+DUE;VALUE=DATE:20370612
+END:VTODO")
+check_code "PUT of a task due on a day" "$CODE" "201"
+CODE=$(dav GET "${CAL_PATH}rent.ics")
+check_code "GET of the task" "$CODE" "200"
+check_contains "task" "$(unfold < "$TMPFILE")" "DUE;VALUE=DATE:20370612"
+sed -e 's/^STATUS:.*/STATUS:COMPLETED/' "$TMPFILE" > "$WORKDIR/rent.ics"
+CODE=$(put_file "${CAL_PATH}rent.ics" "$WORKDIR/rent.ics")
+check_code "PUT of the task completed" "$CODE" "204"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+tb_check "tasks written - Thunderbird" "No due date|20370610T080000Z||NEEDS-ACTION|0
+Done|20370610T080000Z|20370611T080000Z|COMPLETED|100
+Someday|20370601T000000Z||NEEDS-ACTION|0
+Rent||20370612|COMPLETED|0" tasks "$DAV$CAL_PATH"
+
+step "31. Writing - refused"
+info "The body names the condition the object fails. Nothing is written."
+
+CODE=$(dav PUT "${CAL_PATH}new.ics" -H "Content-Type: text/vcard" -d "BEGIN:VCARD")
+check_code "PUT of a card" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-calendar-data"
+CODE=$(dav PUT "${CAL_PATH}new.ics" -H "Content-Type: text/calendar" -d "not a calendar")
+check_code "PUT of a text that is not iCalendar" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-calendar-data"
+printf 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nSUMMARY:\351\nEND:VEVENT\nEND:VCALENDAR\n' > "$WORKDIR/latin1.ics"
+CODE=$(put_file "${CAL_PATH}new.ics" "$WORKDIR/latin1.ics")
+check_code "PUT of a text that is not in UTF-8" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-calendar-data"
+CODE=$(dav PUT "${CAL_PATH}new.ics" -H "Content-Type: text/calendar; charset=iso-8859-1" \
+    --data-binary "@$WORKDIR/latin1.ics")
+check_code "PUT in another charset" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-calendar-data"
+printf 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:nul-%s\nDTSTAMP:20370601T000000Z\nSUMMARY:a\000b\nDTSTART:20370622T100000Z\nDTEND:20370622T110000Z\nEND:VEVENT\nEND:VCALENDAR\n' \
+    "$CAL_KEY" > "$WORKDIR/control.ics"
+CODE=$(put_file "${CAL_PATH}new.ics" "$WORKDIR/control.ics")
+check_code "PUT of a control character" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-calendar-data"
+{ printf 'BEGIN:VCALENDAR\n'; head -c 1048576 /dev/zero | tr '\0' 'a'; printf '\nEND:VCALENDAR\n'; } > "$WORKDIR/large.ics"
+CODE=$(put_file "${CAL_PATH}new.ics" "$WORKDIR/large.ics")
+check_code "PUT of more than 1 MiB" "$CODE" "403"
+check_contains "condition" "$(body)" "max-resource-size"
+CODE=$(put "${CAL_PATH}new.ics" "$WRITTEN
+${WRITTEN/written-/another-}")
+check_code "PUT of two UIDs" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-calendar-object-resource"
+CODE=$(put "${CAL_PATH}new.ics" "${WRITTEN/DTSTAMP/RECURRENCE-ID:20370622T080000Z
+DTSTAMP}")
+check_code "PUT of an occurrence" "$CODE" "403"
+REVERSED="${WRITTEN/written-/reversed-}"
+CODE=$(put "${CAL_PATH}new.ics" "${REVERSED/20370622T110000/20370622T090000}")
+check_code "PUT of an end before the start" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-calendar-data"
+LONG="${WRITTEN/written-/long-}"
+CODE=$(put "${CAL_PATH}new.ics" "${LONG/20370622T110000/20370624T110000}")
+check_code "PUT of an event longer than the limit of the calendar module" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-calendar-data"
+CODE=$(put "${HOME_PATH}unknown/new.ics" "$WRITTEN")
+check_code "PUT in an unknown calendar" "$CODE" "409"
+CODE=$(put "${CAL_PATH}new" "$WRITTEN")
+check_code "PUT under a name without .ics" "$CODE" "404"
+
+create "weekly series" '{"title": "Moved series", "date_start": "2037-06-04T07:00:00Z", "date_end": "2037-06-04T08:00:00Z", "recurrence_rule": {"frequency": "weekly", "count": 2, "interval": 1}}'
+CODE=$(req -X PATCH "$BASE/events/$EVT_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"recurrence_id": "2037-06-11T07:00:00Z", "date_start": "2037-06-12T07:00:00Z", "date_end": "2037-06-12T08:00:00Z"}')
+check_code "PATCH /events one occurrence moved" "$CODE" "200"
+CODE=$(put "$CAL_PATH$EVT_UID.ics" "${WRITTEN/written-$CAL_KEY/$EVT_UID}")
+check_code "PUT of a series with a moved occurrence" "$CODE" "403"
+CODE=$(dav DELETE "$CAL_PATH$EVT_UID.ics")
+check_code "DELETE of the series" "$CODE" "204"
+
+INVITATION="BEGIN:VEVENT
+UID:invitation-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Invitation
+DTSTART:20370626T100000Z
+DTEND:20370626T110000Z
+ORGANIZER:mailto:organizer@example.net
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.net
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:$USER
+END:VEVENT"
+CODE=$(put "${CAL_PATH}invitation.ics" "$INVITATION")
+check_code "PUT of an event organized by someone else" "$CODE" "201"
+CODE=$(dav GET "${HOME_PATH}personal/invitation-$CAL_KEY.ics")
+check_code "no copy of the invitation in the default calendar of the user, an attendee" "$CODE" "404"
+CODE=$(put "${CAL_PATH}invitation.ics" "${INVITATION/SUMMARY:Invitation/SUMMARY:Changed}")
+check_code "PUT of this event changed" "$CODE" "403"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "events after the refusals" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z"
+
+step "32. Writing - the default calendar"
+info "It is named personal, under the DAV root as under the root of SOGo 5, where migrated clients write."
+
+CODE=$(req "$BASE/calendars" -H "$H_AUTH")
+check_code "GET /calendars" "$CODE" "200"
+DEFAULT_KEY=$(extract '[.data.calendars[] | select(.is_default)][0].key')
+PERSONAL_DAY="20370629"
+for roots in "/dav/ /SOGo/dav/" "/SOGo/dav/ /dav/"; do
+    read -r root other <<< "$roots"
+    name="personal/${root//\//}-$CAL_KEY.ics"
+    CODE=$(put "$root$USER/Calendar/$name" "BEGIN:VEVENT
+UID:${root//\//}-$CAL_KEY
+DTSTAMP:20370601T000000Z
+SUMMARY:Personal under $root
+DTSTART:${PERSONAL_DAY}T100000Z
+DTEND:${PERSONAL_DAY}T110000Z
+END:VEVENT" -H "If-None-Match: *")
+    check_code "PUT in personal under $root" "$CODE" "201"
+    CODE=$(dav GET "$other$USER/Calendar/$name")
+    check_code "GET under $other" "$CODE" "200"
+    check_contains "object" "$(unfold < "$TMPFILE")" "SUMMARY:Personal under $root"
+    CODE=$(req "$BASE/calendars/$DEFAULT_KEY/events?start_date_time=$(iso "$PERSONAL_DAY")&end_date_time=$(iso 20370630)" \
+        -H "$H_AUTH")
+    check_code "GET /events of the default calendar" "$CODE" "200"
+    check_contains "events" "$(extract '[.data.events[].title] | join(",")')" "Personal under $root"
+    CODE=$(dav DELETE "$other$USER/Calendar/$name")
+    check_code "DELETE under $other" "$CODE" "204"
+    CODE=$(dav GET "$root$USER/Calendar/$name")
+    check_code "GET of the deleted object under $root" "$CODE" "404"
+done
+
 # -- END -----------------------------------------------------------------------
 
-step "28. Delete - test calendar"
+step "33. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

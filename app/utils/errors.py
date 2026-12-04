@@ -321,6 +321,12 @@ ERROR_DAV_FILTER_NOT_SUPPORTED    = E("S001208", "Filter Of A Report Not Support
 ERROR_DAV_FILTER_INVALID          = E("S001209", "Filter Of A Report Invalid", HTTPStatus.FORBIDDEN)
 ERROR_DAV_TIMEZONE_INVALID        = E("S001210", "Time Zone Of A Report Invalid", HTTPStatus.FORBIDDEN)
 ERROR_DAV_PRECONDITION_FAILED     = E("S001211", "Condition Of The Request Not Met", HTTPStatus.PRECONDITION_FAILED)
+ERROR_DAV_PARENT_NOT_FOUND        = E("S001212", "Parent Collection Of The DAV Resource Not Found", HTTPStatus.CONFLICT)
+ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED = E("S001213", "Calendar Object Is Not Sent As iCalendar", HTTPStatus.FORBIDDEN)
+ERROR_DAV_CALENDAR_DATA_INVALID       = E("S001214", "Calendar Object Is Not Valid iCalendar", HTTPStatus.FORBIDDEN)
+ERROR_DAV_CALENDAR_OBJECT_INVALID     = E("S001215", "Calendar Object Must Hold Components Of One UID And One Type", HTTPStatus.FORBIDDEN)
+ERROR_DAV_OCCURRENCES_NOT_SUPPORTED   = E("S001216", "Writing The Modified Occurrences Of A Series Is Not Supported", HTTPStatus.FORBIDDEN)
+ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE   = E("S001217", "Calendar Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

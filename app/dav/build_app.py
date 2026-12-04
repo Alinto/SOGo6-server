@@ -13,6 +13,7 @@ from app.dav.handler.DavHeadHandler import DavHeadHandler
 from app.dav.handler.DavNotAllowedHandler import DavNotAllowedHandler
 from app.dav.handler.DavOptionsHandler import DavOptionsHandler
 from app.dav.handler.DavPropfindHandler import DavPropfindHandler
+from app.dav.handler.DavPutHandler import DavPutHandler
 from app.dav.handler.DavReportHandler import DavReportHandler
 from app.service import set_agent, set_cache
 from app.utils import constants as cs
@@ -47,6 +48,7 @@ def build_app(require_secure: bool = True) -> Flask:
         DavHeadHandler(authenticator=authenticator),
         DavOptionsHandler(authenticator=authenticator),
         DavPropfindHandler(authenticator=authenticator),
+        DavPutHandler(authenticator=authenticator),
         DavReportHandler(authenticator=authenticator),
     ]
     dispatcher: DavDispatcher = DavDispatcher(

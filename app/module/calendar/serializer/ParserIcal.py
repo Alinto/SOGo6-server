@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from calendar import monthrange
 from threading import Lock
 from typing import cast
@@ -44,6 +45,8 @@ class ParserIcal:
     _MAX_TEXT_RRULES: int = 200
     _MAX_TEXT_DATES: int = 20_000
     _MAX_TEXT_YEAR: str = "2200"
+    # Controls a text holds only as its line breaks, besides HTAB (RFC 5545 section 3.1): a NUL could not be stored
+    _CONTROL_CHARS: re.Pattern[str] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
     # The time zones the library keeps are the ones of the text being parsed, by one thread at a time
     _lock: Lock = Lock()
@@ -55,10 +58,13 @@ class ParserIcal:
 
         :param text: The text received
         :type text: str
-        :raises ValueError: for a malformed text, or a time zone that would be too long to compute
+        :raises ValueError: for a malformed text, a control character, or a time zone that would be too long to
+            compute
         :return: The VCALENDAR
         :rtype: Calendar
         """
+        if ParserIcal._CONTROL_CHARS.search(text):
+            raise ValueError("Control character")
         # Bytes are never read as the path of a file
         data: bytes = text.encode("utf-8")
         lines: list[Contentline] = Contentlines.from_ical(data)

@@ -44,7 +44,9 @@ class FakeCalendarInterface:
         FakeCalendarInterface.instances.append(self)
 
     def get_calendar(self, name):
-        return CALENDARS.get(name)
+        if name not in CALENDARS:
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+        return CALENDARS[name]
 
     def get_event(self, calendar_name, object_name):
         return OBJECTS.get((calendar_name, object_name))
@@ -195,3 +197,9 @@ def test_resolve_calendar_object_sogo5_root():
         path="alice@example.org/Calendar/personal/k-event.ics", context=SOGO5_CONTEXT
     )
     assert resource.path == "/SOGo/dav/alice@example.org/Calendar/personal/k-event.ics"
+
+
+def test_find():
+    context = _context()
+    assert DavResourceResolver.find(path="alice@example.org/Calendar/personal/k-event.ics", context=context) is not None
+    assert DavResourceResolver.find(path="alice@example.org/Calendar/personal/unknown.ics", context=context) is None

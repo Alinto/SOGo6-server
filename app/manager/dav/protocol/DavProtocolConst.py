@@ -103,7 +103,7 @@ DAV_PRINCIPAL: str = "{DAV:}principal"
 CALDAV_CALENDAR: str = "{urn:ietf:params:xml:ns:caldav}calendar"
 
 # Body of an error response and the conditions it names (RFC 4918 sections 14.5 and 16, RFC 3253 section 3.6,
-# RFC 4791 section 7.8).
+# RFC 4791 sections 5.3.2.1 and 7.8).
 DAV_ERROR: str = "{DAV:}error"
 DAV_PROPFIND_FINITE_DEPTH: str = "{DAV:}propfind-finite-depth"
 DAV_SUPPORTED_REPORT: str = "{DAV:}supported-report"
@@ -112,7 +112,11 @@ DAV_NEED_PRIVILEGES: str = "{DAV:}need-privileges"
 DAV_RESOURCE: str = "{DAV:}resource"
 CALDAV_SUPPORTED_FILTER: str = "{urn:ietf:params:xml:ns:caldav}supported-filter"
 CALDAV_VALID_FILTER: str = "{urn:ietf:params:xml:ns:caldav}valid-filter"
+CALDAV_SUPPORTED_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
 CALDAV_VALID_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+CALDAV_VALID_CALENDAR_OBJECT_RESOURCE: str = "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource"
+CALDAV_NO_UID_CONFLICT: str = "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+CALDAV_MAX_RESOURCE_SIZE: str = "{urn:ietf:params:xml:ns:caldav}max-resource-size"
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never
 # answered by a PROPFIND (RFC 4791 sections 7.9 and 9.6).
@@ -145,6 +149,12 @@ CALDAV_TIMEZONE: str = "{urn:ietf:params:xml:ns:caldav}timezone"
 
 # Components a calendar holds (RFC 4791 section 5.2.3), the only ones its objects are filtered by.
 CALDAV_COMPONENTS: tuple[str, ...] = ("VEVENT", "VTODO")
+
+# Type of the content of a calendar object (RFC 4791 section 4.1), and the charsets it is received in, UTF-8 when the
+# client names none (RFC 5545 sections 3.1.4 and 6).
+CALDAV_CALENDAR_MEDIA_TYPE: str = "text/calendar"
+ICAL_DEFAULT_CHARSET: str = "utf-8"
+ICAL_CHARSETS: frozenset[str] = frozenset({ICAL_DEFAULT_CHARSET, "us-ascii"})
 
 # Reports served on a resource (RFC 3253 section 3.1.5), each one named in a supported-report element.
 DAV_SUPPORTED_REPORT_SET: str = "{DAV:}supported-report-set"

@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 class DavNotAllowedHandler(DavHandler):
-    """Answer a known method served on no resource, as PUT while the calendar objects are not written: 405 with the
+    """Answer a known method served on no resource, as MKCALENDAR while the calendars are not created: 405 with the
     methods served on the resource of the path, which this status requires (RFC 9110 section 15.5.6). The request
     is authenticated first, like any other: the methods of a resource are not disclosed to an anonymous client."""
 

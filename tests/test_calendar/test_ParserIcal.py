@@ -304,3 +304,17 @@ def test_refusal_logged_by_read_method(caplog):
         caplog.clear()
         assert EnvelopeIcal.read_method("x" * 5000) is None
         assert 0 < len(caplog.text) < 400
+
+
+# ========== Tests for the characters of a text ==========
+
+
+@pytest.mark.parametrize("char", ["\x00", "\x01", "\x0b", "\x1f", "\x7f"])
+def test_control_character_refused(char):
+    # Forbidden by RFC 5545 section 3.1, a NUL cannot even be stored
+    _refused(_component("VEVENT", f"UID:1\r\nSUMMARY:a{char}b\r\n"))
+
+
+def test_tab_and_line_breaks_accepted():
+    text = _component("VCALENDAR", _component("VEVENT", "UID:1\r\nSUMMARY:a\tb\r\n")).replace("\r\n", "\n", 2)
+    assert str(ParserIcal.parse(text).walk("VEVENT")[0]["SUMMARY"]) == "a\tb"

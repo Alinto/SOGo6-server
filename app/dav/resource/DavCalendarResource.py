@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 class DavCalendarResource(DavResource):
-    """Calendar collection of the user (RFC 4791 section 4.2), read only.
+    """Calendar collection of the user (RFC 4791 section 4.2).
 
     ``name`` is the segment of the calendar in the path (see DavPath): a request naming the default calendar by
     its key instead of "personal" gets the path it asked for. ``properties`` are the ones of the calendar, as
@@ -103,6 +103,26 @@ class DavCalendarResource(DavResource):
                 calendar_name=self._name, calendar_filter=query.calendar_filter, timezone_ics=query.timezone
             ).items()
         ]
+
+    def create_member(self, name: str, body: bytes, media_type: str, charset: str | None) -> None:
+        """Create an object of the calendar, an event or a task, from the iCalendar received, checked by the interface
+        (see InterfaceDavCalendar.create_event). A calendar is never created this way.
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for a name no object is served under, or the errors of
+            the iCalendar and of the creation
+        """
+        object_name: str | None = DavPath.calendar_object_name(
+            account=self._account, calendar_name=self._name, path=self.path + name
+        )
+        if object_name is None:
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+        self._calendar_interface.create_event(
+            calendar_name=self._name,
+            object_name=object_name,
+            body=body,
+            media_type=media_type,
+            charset=charset,
+        )
 
     def free_busy_ics(self, start: datetime | None, end: datetime | None, objects: bool) -> str:
         """Return the VCALENDAR of the busy time of the calendar over a time range, a bound None being open, without

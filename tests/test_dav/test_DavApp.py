@@ -29,6 +29,18 @@ def test_request_converted_for_dispatcher():
     assert not request.secure
 
 
+def test_content_type_parsed():
+    client, dispatcher = _client()
+    for headers, media_type, charset in (
+        ({"Content-Type": 'Text/Calendar; Charset="UTF-8"'}, "text/calendar", "UTF-8"),
+        ({"Content-Type": "text/calendar;;x"}, "text/calendar", None),
+        ({}, "", None),
+    ):
+        client.open("/dav/alice@example.org/Calendar/personal/e.ics", method="PUT", data=b"x", headers=headers)
+        request = dispatcher.dispatch.call_args.args[0]
+        assert (request.media_type, request.charset) == (media_type, charset)
+
+
 def test_request_root():
     client, dispatcher = _client()
     for url, root, path in (

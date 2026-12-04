@@ -11,13 +11,18 @@ from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.module.calendar.model.CalCalendar import CalCalendar
+from app.module.calendar.model.CalConferenceData import CalConferenceData
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
+from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
+from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
+from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
@@ -77,6 +82,8 @@ class FakeModuleCalendar:
         self.ended = set()
         self.free_busy = []
         self.deleted = []
+        self.written = []
+        self.error = None
 
     def get_all_owned_calendars(self, user):
         self.users.append(user)
@@ -97,6 +104,23 @@ class FakeModuleCalendar:
 
     def delete_task(self, calendar_user, task_key):
         self.deleted.append(("task", calendar_user.user, task_key))
+
+    def create_event(self, calendar_user, calendar_key, event, organizer):
+        self._write("create event", calendar_key, event, organizer)
+
+    def create_task(self, calendar_user, calendar_key, task):
+        self._write("create task", calendar_key, task)
+
+    def update_event(self, calendar_user, event_key, event_update, organizer):
+        self._write("update event", event_key, event_update, organizer)
+
+    def update_task(self, calendar_user, task_key, task_update):
+        self._write("update task", task_key, task_update)
+
+    def _write(self, *written):
+        if self.error is not None:
+            raise RequestException(error=self.error)
+        self.written.append(written)
 
     def _list(self, component_type, calendar_user, start, end, calendar_key, expand, object_names):
         self.reads.append((component_type, calendar_user, calendar_key, expand, object_names))
@@ -173,7 +197,9 @@ def test_get_calendar(interface, name, calendar):
 
 @pytest.mark.parametrize("name", ["unknown", "Personal"])
 def test_get_calendar_unknown(interface, name):
-    assert interface.get_calendar(name) is None
+    with pytest.raises(RequestException) as ex:
+        interface.get_calendar(name)
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
 
 
 # ========== Tests for the events ==========
@@ -196,7 +222,9 @@ def test_get_all_events_one_per_object(interface):
 
 
 def test_get_all_events_unknown_calendar(interface):
-    assert interface.get_all_events("unknown") == {}
+    with pytest.raises(RequestException) as ex:
+        interface.get_all_events("unknown")
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
 
 
 @pytest.mark.parametrize("calendar_name", ["personal", "k-default"])
@@ -416,7 +444,9 @@ def test_matching_component(interface, component, uids):
 
 
 def test_matching_unknown_calendar(interface):
-    assert not _matching(interface, calendar="unknown")
+    with pytest.raises(RequestException) as ex:
+        _matching(interface, calendar="unknown")
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
 
 
 def test_matching_of_object_names(interface):
@@ -660,3 +690,190 @@ def test_event_read_before_being_found(interface, read):
     with pytest.raises(BugException):
         read(interface)
     assert not interface.module.deleted
+
+
+# ========== Tests for create_event and update_event ==========
+
+
+def _component(name, uid, *lines):
+    return "\r\n".join([f"BEGIN:{name}", f"UID:{uid}", "DTSTAMP:20261101T000000Z", *lines, f"END:{name}"])
+
+
+def _ics(*components):
+    return "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", *components, "END:VCALENDAR", ""])
+
+
+def _event_ics(uid, *lines):
+    return _ics(_component("VEVENT", uid, "DTSTART:20261110T100000", "DTEND:20261110T110000", *lines))
+
+
+def _body(ics, media_type="text/calendar", charset="utf-8"):
+    return {"body": ics.encode("utf-8"), "media_type": media_type, "charset": charset}
+
+
+def _updated(interface, object_name, ics):
+    interface.get_event(calendar_name="personal", object_name=object_name)
+    interface.update_event(calendar_name="personal", object_name=object_name, **_body(ics))
+    return interface.module.written
+
+
+def test_create_event(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.create_event(calendar_name="k-ics", object_name="client.ics", **_body(_event_ics("new", "SUMMARY:New")))
+    ((written, calendar_key, event, organizer),) = interface.module.written
+    assert (written, calendar_key, organizer.email) == ("create event", "k-ics", "alice@example.org")
+    assert (event.uid, event.object_name, event.title) == ("new", "client.ics", "New")
+    # A floating date is in the time zone of the calendar, Europe/Paris
+    assert (event.date_start, event.timezone) == (datetime(2026, 11, 10, 9, tzinfo=_UTC), "Europe/Paris")
+
+
+def test_create_task(interface):
+    ics = _ics(_component("VTODO", "new", "DUE:20261110T100000Z"))
+    interface.create_event(calendar_name="personal", object_name="client.ics", **_body(ics))
+    ((written, calendar_key, task),) = interface.module.written
+    assert (written, calendar_key, task.object_name) == ("create task", "k-default", "client.ics")
+    assert task.component_type == ComponentType.TASK
+
+
+@pytest.mark.parametrize(
+    "ics, error",
+    [
+        ("not a calendar", err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (_ics(), err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (_event_ics(""), err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (_ics(_component("VEVENT", "a"), _component("VEVENT", "b")), err.ERROR_DAV_CALENDAR_OBJECT_INVALID),
+        (_ics(_component("VEVENT", "a"), _component("VTODO", "a")), err.ERROR_DAV_CALENDAR_OBJECT_INVALID),
+        (
+            _ics(_component("VEVENT", "a"), _component("VEVENT", "a", "RECURRENCE-ID:20261110T100000Z")),
+            err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED,
+        ),
+        (_event_ics("a", "RECURRENCE-ID:20261110T100000Z"), err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED),
+    ],
+)
+def test_create_event_refused(interface, ics, error):
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="personal", object_name="client.ics", **_body(ics))
+    assert ex.value.error is error
+    assert not interface.module.written
+
+
+def test_update_event(interface):
+    conference = CalConferenceData(type="jitsi", url="https://meet.example.org/1")
+    organizer = CalOrganizer(email="alice@example.org")
+    stored = replace(
+        ROWS[2],
+        timezone="Europe/Paris",
+        conference_data=conference,
+        organizer=organizer,
+        reminders=[CalReminder(method=ReminderMethod.POPUP, minutes_before=5)],
+    )
+    interface.module.rows = [stored]
+    ((written, key, event, _),) = _updated(
+        interface, "single@example.org.ics", _event_ics("single@example.org", "SUMMARY:Moved")
+    )
+    assert (written, key, event.title) == ("update event", "k-single", "Moved")
+    # A floating date is in the time zone of the event replaced
+    assert (event.date_start, event.timezone) == (datetime(2026, 11, 10, 9, tzinfo=_UTC), "Europe/Paris")
+    # Kept without the client sending them, but for the reminders, its own
+    assert (event.key, event.object_name) == ("k-single", "single@example.org.ics")
+    assert (event.conference_data, event.organizer, event.reminders) == (conference, organizer, [])
+    # The rows read are not changed
+    assert stored.title == "k-single"
+    with pytest.raises(BugException):
+        interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics")
+
+
+def test_update_task(interface):
+    ics = _ics(_component("VTODO", "task@example.org", "STATUS:COMPLETED"))
+    ((written, key, task),) = _updated(interface, "task@example.org.ics", ics)
+    assert (written, key, task.status) == ("update task", "k-task", EventStatus.COMPLETED)
+
+
+@pytest.mark.parametrize(
+    "object_name, ics, error",
+    [
+        ("weekly@example.org.ics", _event_ics("weekly@example.org"), err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED),
+        ("invited@example.org.ics", _event_ics("invited@example.org"), err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED),
+        ("task@example.org.ics", _event_ics("task@example.org"), err.ERROR_DAV_CALENDAR_OBJECT_INVALID),
+        ("single@example.org.ics", _event_ics("other@example.org"), err.ERROR_CALENDAR_EVENT_DUPLICATE),
+        ("single@example.org.ics", "not a calendar", err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        # Refused before its body is read
+        ("weekly@example.org.ics", "not a calendar", err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED),
+    ],
+)
+def test_update_event_refused(interface, object_name, ics, error):
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, object_name, ics)
+    assert ex.value.error is error
+    assert not interface.module.written
+
+
+@pytest.mark.parametrize(
+    "module_error, error",
+    [
+        # A precondition failed is refused with 403 or 409, never 400 or 422 (RFC 4791 section 1.3)
+        (err.ERROR_CALENDAR_END_BEFORE_START, err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG, err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (err.ERROR_CALENDAR_JSON_PARSE_FAILED, err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (err.ERROR_CALENDAR_NOT_ORGANIZER, err.ERROR_CALENDAR_NOT_ORGANIZER),
+    ],
+)
+def test_write_refused_by_module(interface, module_error, error):
+    interface.module.error = module_error
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="personal", object_name="client.ics", **_body(_event_ics("new")))
+    assert ex.value.error is error
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "task@example.org.ics", _ics(_component("VTODO", "task@example.org")))
+    assert ex.value.error is error
+
+
+def test_write_unknown(interface):
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="unknown", object_name="client.ics", **_body(_event_ics("new")))
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+    with pytest.raises(BugException):
+        interface.update_event(calendar_name="personal", object_name="unknown.ics", **_body(_event_ics("new")))
+    assert not interface.module.written
+
+
+@pytest.mark.parametrize("charset", [None, "UTF-8", "us-ascii"])
+def test_write_charsets(interface, charset):
+    # UTF-8 when the client names none (RFC 5545 section 3.1.4)
+    received = _body(_event_ics("new"), charset=charset)
+    interface.create_event(calendar_name="personal", object_name="client.ics", **received)
+    assert interface.module.written[0][2].uid == "new"
+
+
+@pytest.mark.parametrize(
+    "ics, encoding, media_type, charset, error",
+    [
+        (_event_ics("a"), "utf-8", "text/vcard", None, err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (_event_ics("a"), "utf-8", "", None, err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (_event_ics("a"), "utf-8", "text/calendar", "iso-8859-1", err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (_event_ics("a", "SUMMARY:\u00e9"), "latin-1", "text/calendar", "utf-8", err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (_event_ics("a", "SUMMARY:\u00e9"), "utf-8", "text/calendar", "us-ascii", err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (_event_ics("a", "SUMMARY:a\x00b"), "utf-8", "text/calendar", None, err.ERROR_DAV_CALENDAR_DATA_INVALID),
+    ],
+)
+def test_write_data_refused(interface, ics, encoding, media_type, charset, error):
+    received = {"body": ics.encode(encoding), "media_type": media_type, "charset": charset}
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="personal", object_name="client.ics", **received)
+    assert ex.value.error is error
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    with pytest.raises(RequestException) as ex:
+        interface.update_event(calendar_name="personal", object_name="single@example.org.ics", **received)
+    assert ex.value.error is error
+    assert not interface.module.written
+
+
+def test_write_too_large(interface, monkeypatch):
+    received = _body(_event_ics("new"))
+    monkeypatch.setattr(interface_module, "MAX_EVENT_ICS_BYTES", len(received["body"]) - 1)
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="personal", object_name="client.ics", **received)
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE
+    monkeypatch.setattr(interface_module, "MAX_EVENT_ICS_BYTES", len(received["body"]))
+    interface.create_event(calendar_name="personal", object_name="client.ics", **received)
+    assert len(interface.module.written) == 1

@@ -1,0 +1,53 @@
+from __future__ import annotations
+from typing import TYPE_CHECKING
+
+from http import HTTPStatus
+
+from app.dav.handler.DavHandler import DavHandler
+from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavResourceResolver import DavResourceResolver
+from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
+
+if TYPE_CHECKING:
+    from app.dav.DavAuthenticator import DavAuthenticator
+    from app.dav.model.DavContext import DavContext
+    from app.dav.model.DavRequest import DavRequest
+    from app.dav.resource.DavResource import DavResource
+
+
+class DavPutHandler(DavHandler):
+    """Answer PUT by writing the resource of the path, a calendar object: 204 when it is replaced, 201 when it is
+    created (RFC 4918 section 9.7). A collection is not written: 405. The response has no entity tag: the object stored
+    is not the one received, and its client reads it again (RFC 4791 section 5.3.4)."""
+
+    def __init__(self, authenticator: DavAuthenticator) -> None:
+        super().__init__(method="PUT", authenticator=authenticator)
+
+    def process(self, request: DavRequest, context: DavContext) -> DavResponse:
+        """Write the resource when its entity tag meets the conditions of the request, or return 405 with the methods
+        it serves.
+
+        :raises RequestException: ERROR_DAV_PRECONDITION_FAILED when a condition fails, ERROR_DAV_PARENT_NOT_FOUND to
+            create a resource out of a calendar, or the error of the writing
+        """
+        resource: DavResource | None = DavResourceResolver.find(path=request.path, context=context)
+        if resource is None:
+            return self._create(request=request, context=context)
+        if self.method not in resource.methods():
+            return self._not_allowed(resource)
+        etag: str = str(resource.properties(names=frozenset({DAV_GETETAG}))[DAV_GETETAG])
+        self._check_conditions(request=request, etag=etag)
+        resource.write(body=request.body, media_type=request.media_type, charset=request.charset)
+        return DavResponse(status=HTTPStatus.NO_CONTENT)
+
+    def _create(self, request: DavRequest, context: DavContext) -> DavResponse:
+        """Create the resource of the path in its collection."""
+        parent_path, _, name = request.path.rstrip("/").rpartition("/")
+        parent: DavResource | None = DavResourceResolver.find(path=parent_path, context=context)
+        if parent is None:
+            raise RequestException(error=err.ERROR_DAV_PARENT_NOT_FOUND)
+        self._check_conditions(request=request, etag=None)
+        parent.create_member(name=name, body=request.body, media_type=request.media_type, charset=request.charset)
+        return DavResponse(status=HTTPStatus.CREATED)

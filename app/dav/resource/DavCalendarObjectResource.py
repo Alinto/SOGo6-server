@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 class DavCalendarObjectResource(DavResource):
-    """Object of a calendar (RFC 4791 section 4.1), read or deleted: the events and tasks of one UID.
+    """Object of a calendar (RFC 4791 section 4.1): the events and tasks of one UID.
 
     ``calendar_name`` is the segment of its calendar in the path, ``object_name`` the name of the object (see DavPath).
     ``properties`` are the ones of the object, as InterfaceDavCalendar gives them, its entity tag included. It keeps the
@@ -61,6 +61,17 @@ class DavCalendarObjectResource(DavResource):
             )
         return self._calendar_interface.get_event_instances_ics(
             calendar_name=self._calendar_name, object_name=self._object_name, start=expand.start, end=expand.end
+        )
+
+    def write(self, body: bytes, media_type: str, charset: str | None) -> None:
+        """Replace the object by the iCalendar received, checked by the interface (see
+        InterfaceDavCalendar.update_event)."""
+        self._calendar_interface.update_event(
+            calendar_name=self._calendar_name,
+            object_name=self._object_name,
+            body=body,
+            media_type=media_type,
+            charset=charset,
         )
 
     def delete(self) -> None:

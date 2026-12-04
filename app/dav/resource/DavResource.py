@@ -17,7 +17,8 @@ from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
-from app.utils.exceptions import BugException
+from app.utils import errors as err
+from app.utils.exceptions import BugException, RequestException
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
@@ -128,6 +129,27 @@ class DavResource(ABC):
     def content(self) -> DavContent | None:
         """Return the content of the resource, answered by GET, or None for a collection, which has none."""
         return None
+
+    def write(self, body: bytes, media_type: str, charset: str | None) -> None:
+        """Replace the content of the resource, for a resource whose methods() hold PUT, by a body of the type and
+        charset of the request (see DavRequest)."""
+        raise BugException(f"PUT of {self.path}, which does not serve it")
+
+    def create_member(self, name: str, body: bytes, media_type: str, charset: str | None) -> None:
+        """
+        Create a member of the collection, for a calendar: the other resources have no member created by PUT.
+
+        :param name: The name of the member, the last segment of its path
+        :type name: str
+        :param body: The content of the member
+        :type body: bytes
+        :param media_type: The type of the content, in lowercase without its parameters (see DavRequest)
+        :type media_type: str
+        :param charset: The charset of the content, or None
+        :type charset: str | None
+        :raises RequestException: ERROR_DAV_PARENT_NOT_FOUND for a resource that is not a calendar
+        """
+        raise RequestException(error=err.ERROR_DAV_PARENT_NOT_FOUND)
 
     def delete(self) -> None:
         """Delete the resource, for a resource whose methods() hold DELETE."""

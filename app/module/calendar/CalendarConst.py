@@ -33,6 +33,10 @@ MAX_EVENT_DESCRIPTION_LENGTH: int = 10000
 # kept in its extra_properties, with their parameters, and written back. None or empty keeps every one of them.
 EXTRA_PROPERTIES_PREFIXES: tuple[str, ...] | None = ("X-",)
 
+# Maximum size in bytes of the iCalendar of one event or task written by a client, a calendar object of the DAV server
+# (RFC 4791 section 5.3.2.1).
+MAX_EVENT_ICS_BYTES: int = 1024 * 1024
+
 # Maximum size in bytes for a downloaded ICS feed.
 MAX_ICS_BYTES: int = 10 * 1024 * 1024
 

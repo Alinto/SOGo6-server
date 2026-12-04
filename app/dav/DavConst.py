@@ -5,11 +5,13 @@ settings, not here.
 """
 
 from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_CALENDAR_MEDIA_TYPE,
     CALDAV_CALENDAR_MULTIGET,
     CALDAV_CALENDAR_QUERY,
     CALDAV_COMPONENTS,
     CALDAV_FREE_BUSY_QUERY,
     DAV_EXPAND_PROPERTY,
+    ICAL_DEFAULT_CHARSET,
 )
 
 # Mount point of every DAV resource. Clients reach it directly or through the well-known URIs below.
@@ -36,14 +38,14 @@ DAV_CALENDAR_COMPONENTS: tuple[str, ...] = CALDAV_COMPONENTS
 
 # Extension of the name of a calendar object in the paths, and type of its content.
 DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
-DAV_CALENDAR_CONTENT_TYPE: str = "text/calendar; charset=utf-8"
+DAV_CALENDAR_CONTENT_TYPE: str = f"{CALDAV_CALENDAR_MEDIA_TYPE}; charset={ICAL_DEFAULT_CHARSET}"
 
 # Methods served by the DAV server, each one by its own handler.
-DAV_SERVED_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+DAV_SERVED_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PUT", "REPORT"})
 
 # Methods of HTTP, WebDAV and its extensions that a DAV client may send, all routed to the dispatcher. One served on
-# no resource, as PUT on read only calendars, is answered 405 with the methods of the resource of the path; a method
-# missing here is not recognized, answered 501 (RFC 9110 section 15.6.2).
+# no resource, as MKCALENDAR, is answered 405 with the methods of the resource of the path; a method missing here is
+# not recognized, answered 501 (RFC 9110 section 15.6.2).
 DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
     {
         "COPY",
@@ -54,17 +56,16 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
         "PATCH",
         "POST",
         "PROPPATCH",
-        "PUT",
         "SEARCH",
         "UNLOCK",
     }
 )
 
 # Methods served on a collection and on a calendar object, listed in the Allow header of OPTIONS and of a 405: a
-# collection has no content to GET and is not deleted. ACL is answered on every resource, always refused, and REPORT
-# with the reports of the resource.
+# collection has no content to GET or PUT and is not deleted. ACL is answered on every resource, always refused, and
+# REPORT with the reports of the resource.
 DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"ACL", "OPTIONS", "PROPFIND", "REPORT"})
-DAV_OBJECT_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+DAV_OBJECT_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PUT", "REPORT"})
 
 # Reports served on every resource, on a calendar object, for itself, and on a calendar, listed in their
 # supported-report-set (RFC 3253 section 3.1.5, RFC 4791 section 7). free-busy-query runs on a collection only (RFC
@@ -78,10 +79,12 @@ DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"
 
 # Compliance classes announced in the DAV header of OPTIONS responses (RFC 4918 section 18). "calendar-access" (RFC
 # 4791 section 5.1) is required by the Apple clients to add an account. It promises every MUST of CalDAV, of which a
-# gap is accepted until the calendar objects are written over DAV: they are only deleted. The properties of WebDAV
-# ACL but the privileges (acl, owner, acl-restrictions, inherited-acl-set, principal-collection-set) and their
-# reports, the collations of text-match and limit-recurrence-set are not served either. The If header of WebDAV (RFC
-# 4918 section 10.4) is not evaluated: a write is conditioned by If-Match and If-None-Match only.
+# gap is accepted: a series with detached occurrences is not written, the METHOD of an object is not refused, a VJOURNAL
+# alone is refused as invalid data and not as a component the calendar does not support, and a UID conflict does not
+# name the other object. The properties of WebDAV ACL but the privileges (acl, owner,
+# acl-restrictions, inherited-acl-set, principal-collection-set) and their reports, the collations of text-match and
+# limit-recurrence-set are not served either. The If header of WebDAV (RFC 4918 section 10.4) is not evaluated: a write
+# is conditioned by If-Match and If-None-Match only.
 DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access")
 
 # Protection space announced in the Basic challenge (RFC 7617 section 2).

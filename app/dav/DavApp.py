@@ -82,6 +82,8 @@ class DavApp:
             # Behind the reverse proxy, gunicorn sets the https scheme only for the addresses of
             # forwarded_allow_ips sending X-Forwarded-Proto: https.
             secure=request.is_secure,
+            media_type=request.mimetype,
+            charset=request.mimetype_params.get("charset"),
         )
         dav_response: DavResponse = self._dispatcher.dispatch(dav_request)
         response: Response = Response(

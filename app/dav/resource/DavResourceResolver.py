@@ -72,6 +72,16 @@ class DavResourceResolver:
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
 
     @staticmethod
+    def find(path: str, context: DavContext) -> DavResource | None:
+        """Return the resource targeted by a path as resolve, or None for an unknown path."""
+        try:
+            return DavResourceResolver.resolve(path=path, context=context)
+        except RequestException as ex:
+            if ex.error is not err.ERROR_DAV_RESOURCE_NOT_FOUND:
+                raise
+            return None
+
+    @staticmethod
     def _resolve_calendar(
         path: str, account: DavAccount, calendar_interface: InterfaceDavCalendar
     ) -> DavCalendarResource | DavCalendarObjectResource:
@@ -82,12 +92,13 @@ class DavResourceResolver:
         """
         segments: list[str] = path.removeprefix(DavPath.calendar_home(account)).split("/")
         if len(segments) == 1:
-            properties: dict[str, DavPropValue] | None = calendar_interface.get_calendar(segments[0])
-            if properties is not None:
-                return DavCalendarResource(
-                    account=account, name=segments[0], properties=properties, calendar_interface=calendar_interface
-                )
-        elif len(segments) == 2:
+            return DavCalendarResource(
+                account=account,
+                name=segments[0],
+                properties=calendar_interface.get_calendar(segments[0]),
+                calendar_interface=calendar_interface,
+            )
+        if len(segments) == 2:
             object_name: str | None = DavPath.calendar_object_name(
                 account=account, calendar_name=segments[0], path=path
             )

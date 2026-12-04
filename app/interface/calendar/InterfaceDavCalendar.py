@@ -6,20 +6,29 @@ module goes up to the DAV dispatcher, which answers its HTTP status.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from itertools import batched
 from typing import TYPE_CHECKING
 
-from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_TIMEZONE
-from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS, MAX_RRULE_EXPANSION_YEARS
+from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_CALENDAR_MEDIA_TYPE,
+    CALDAV_CALENDAR_TIMEZONE,
+    ICAL_CHARSETS,
+    ICAL_DEFAULT_CHARSET,
+)
+from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS, MAX_EVENT_ICS_BYTES, MAX_RRULE_EXPANSION_YEARS
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
+from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalCalendarTimezoneDeserializerIcal import CalCalendarTimezoneDeserializerIcal
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
+from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
+from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.module.calendar.serializer.CalFreeBusyPeriodsSerializerIcal import CalFreeBusyPeriodsSerializerIcal
 from app.module.calendar.serializer.CalObjectInstancesSerializerIcal import CalObjectInstancesSerializerIcal
@@ -60,6 +69,15 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
     # A range left open ends where the calendar module stops expanding a series, at the end of the calendar at most
     _EXPANSION_LENGTH: timedelta = timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
     _LAST_DAY: datetime = datetime(9999, 12, 31, tzinfo=timezone.utc)
+    # Errors of the calendar module refusing the content of an event: an end before the start, a duration or a text
+    # over its limit
+    _CONTENT_REFUSED: frozenset[err.E] = frozenset(
+        {
+            err.ERROR_CALENDAR_END_BEFORE_START,
+            err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG,
+            err.ERROR_CALENDAR_JSON_PARSE_FAILED,
+        }
+    )
 
     def __init__(
         self,
@@ -104,37 +122,31 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         default calendar of the user."""
         return {self._calendar_name(calendar): self._properties(calendar) for calendar in self._owned_calendars()}
 
-    def get_calendar(self, name: str) -> dict[str, DavPropValue] | None:
-        """Return the properties of a calendar listed by get_all_calendars, from its name in the path, or None. The
-        default calendar is also found by its key. The name is case-sensitive."""
-        calendar: CalCalendar | None = self._find_calendar(name)
-        if calendar is None:
-            return None
-        return self._properties(calendar)
+    def get_calendar(self, name: str) -> dict[str, DavPropValue]:
+        """Return the properties of a calendar listed by get_all_calendars, from its name in the path (see
+        _find_calendar)."""
+        return self._properties(self._find_calendar(name))
 
     def get_all_events(
         self, calendar_name: str, object_names: list[str] | None = None
     ) -> dict[str, dict[str, DavPropValue]]:
         """
-        Return the properties of the events of a calendar, by name of the event in the path. Empty for an unknown
-        calendar.
+        Return the properties of the events of a calendar, by name of the event in the path.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
         :param object_names: The names of the events asked, or None for all the events of the calendar, read at once.
             An unknown name is left out
         :type object_names: list[str] | None
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar
         :return: The properties of the events, by name
         :rtype: dict[str, dict[str, DavPropValue]]
         """
-        calendar: CalCalendar | None = self._find_calendar(calendar_name)
-        if calendar is None:
-            return {}
         events: dict[str, list[CalEvent]] = InterfaceDavCalendar._group_by_object(
-            self._rows_of_objects(
-                calendar=calendar,
+            self._listed_rows(
+                calendar=self._find_calendar(calendar_name),
+                expand=False,
                 object_names=None if object_names is None else sorted(set(object_names)),
-                component_type=None,
             )
         )
         for object_name, rows in events.items():
@@ -164,15 +176,18 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type timezone_ics: str | None
         :param object_names: The names of the events to select from, or None for all the events of the calendar
         :type object_names: list[str] | None
-        :raises RequestException: ERROR_DAV_TIMEZONE_INVALID for an invalid time zone
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, ERROR_DAV_TIMEZONE_INVALID for
+            a time zone that is not one VCALENDAR holding one VTIMEZONE
         :return: The properties of the events, by name
         :rtype: dict[str, dict[str, DavPropValue]]
         """
-        calendar: CalCalendar | None = self._find_calendar(calendar_name)
-        if calendar is None:
-            return {}
+        calendar: CalCalendar = self._find_calendar(calendar_name)
         if timezone_ics is not None:
-            self._check_timezone(timezone_ics)
+            try:
+                self._timezone_deserializer.deserialize(timezone_ics)
+            except RequestException as ex:
+                logger_dav.warning("Time zone of a report refused (%s): %.200r", ex.error.c, timezone_ics)
+                raise RequestException(error=err.ERROR_DAV_TIMEZONE_INVALID) from ex
         component_type: ComponentType | None = InterfaceDavCalendar._COMPONENTS.get(calendar_filter.component)
         names: list[str] | None = None if object_names is None else sorted(set(object_names))
         events: dict[str, list[CalEvent]] = InterfaceDavCalendar._group_by_object(
@@ -192,8 +207,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
 
     def get_freebusy_ics(self, calendar_name: str, start: datetime | None, end: datetime | None, objects: bool) -> str:
         """
-        Return the VCALENDAR of the busy time of a calendar found in the request over a time range (RFC 4791 section
-        7.10): its events as the free/busy of the calendar module counts them, without the working hours.
+        Return the VCALENDAR of the busy time of a calendar over a time range (RFC 4791 section 7.10): its events as
+        the free/busy of the calendar module counts them, without the working hours.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -204,16 +219,14 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :param objects: False to target the calendar alone (Depth 0): no busy time
         :type objects: bool
         :raises RequestException: ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE for a range longer than
-            MAX_FREEBUSY_DAYS, open ones included
+            MAX_FREEBUSY_DAYS, open ones included, ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar
         :return: The VCALENDAR holding one VFREEBUSY
         :rtype: str
         """
         if start is None or end is None:
             # Longer than the free/busy of the calendar module accepts
             raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE)
-        calendar: CalCalendar | None = self._find_calendar(calendar_name)
-        if calendar is None:
-            raise BugException(f"Calendar {calendar_name} read before being found")
+        calendar: CalCalendar = self._find_calendar(calendar_name)
         periods: list[CalFreeBusyPeriod] = []
         if objects:
             periods = self.module.get_freebusy(
@@ -225,7 +238,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
 
     def get_event(self, calendar_name: str, object_name: str) -> dict[str, DavPropValue] | None:
         """Return the properties of an event of a calendar, from the names of the calendar and of the event in the
-        path, or None (see get_all_events)."""
+        path, or None for an unknown event (see get_all_events)."""
         return self.get_all_events(calendar_name=calendar_name, object_names=[object_name]).get(object_name)
 
     def get_event_ics(self, calendar_name: str, object_name: str) -> str:
@@ -263,7 +276,15 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         first_row: CalEvent = self._found_rows(calendar_name=calendar_name, object_name=object_name)[0]
         read: tuple[frozenset[str], dict[str, list[CalEvent]]] | None = self._instances.get((calendar_name, start, end))
         if read is None or object_name not in read[0]:
-            read = self._instances_of_request(calendar_name=calendar_name, start=start, end=end)
+            names: frozenset[str] = frozenset(
+                found_name for name, found_name in self._events_by_name if name == calendar_name
+            )
+            read = (
+                names,
+                self._read_instances(
+                    calendar=self._find_calendar(calendar_name), object_names=sorted(names), start=start, end=end
+                ),
+            )
             self._instances[(calendar_name, start, end)] = read
         instances: list[CalEvent] = read[1].get(object_name, [])
         if not instances:
@@ -274,6 +295,102 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             CalObjectSerializerIcal(CalEventsSerializerIcal(CalEventSerializerIcal(), series_all_day=series_all_day))
         )
         return serializer.serialize(instances)
+
+    def create_event(
+        self, calendar_name: str, object_name: str, body: bytes, media_type: str, charset: str | None
+    ) -> None:
+        """
+        Create an event or a task in a calendar from the VCALENDAR of a client (see _read_event). Its floating dates
+        are read in the time zone of the calendar. No iMIP message is sent, as by delete_event.
+
+        :param calendar_name: The name of the calendar in the path
+        :type calendar_name: str
+        :param object_name: The name the client gives the event in the path
+        :type object_name: str
+        :param body: The body of the request, the VCALENDAR of the event
+        :type body: bytes
+        :param media_type: The type of the body, in lowercase without its parameters
+        :type media_type: str
+        :param charset: The charset of the body, or None
+        :type charset: str | None
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, the errors of _read_event,
+            ERROR_DAV_CALENDAR_DATA_INVALID for a content the calendar module refuses (an end before the start, a
+            duration or a text over its limit), or the other errors of the calendar module, as
+            ERROR_CALENDAR_EVENT_DUPLICATE for the UID of another event of the calendar
+        """
+        calendar: CalCalendar = self._find_calendar(calendar_name)
+        event: CalEvent = InterfaceDavCalendar._read_event(
+            body=body, media_type=media_type, charset=charset, default_timezone=calendar.timezone
+        )
+        event.object_name = object_name
+        organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
+        try:
+            if event.component_type == ComponentType.TASK:
+                self.module.create_task(self._calendar_user, calendar.require_key, event)
+            else:
+                self.module.create_event(self._calendar_user, calendar.require_key, event, organizer)
+        except RequestException as ex:
+            # A failed precondition is refused with 403 or 409, not with the 400 or 422 of the module (RFC 4791
+            # section 1.3)
+            if ex.error not in InterfaceDavCalendar._CONTENT_REFUSED:
+                raise
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID) from ex
+
+    def update_event(
+        self, calendar_name: str, object_name: str, body: bytes, media_type: str, charset: str | None
+    ) -> None:
+        """
+        Replace an event or a task found in the request (see get_event) by the VCALENDAR of a client (see _read_event).
+        Its floating dates are read in the time zone of the event replaced. What the client does not know is kept: the
+        conference of the event, and its organizer when the client gives none. No iMIP message is sent, as by
+        delete_event.
+
+        :param calendar_name: The name of the calendar in the path
+        :type calendar_name: str
+        :param object_name: The name of the event in the path
+        :type object_name: str
+        :param body: The body of the request, the VCALENDAR of the event
+        :type body: bytes
+        :param media_type: The type of the body, in lowercase without its parameters
+        :type media_type: str
+        :param charset: The charset of the body, or None
+        :type charset: str | None
+        :raises RequestException: ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for an event with detached occurrences, the
+            errors of _read_event, ERROR_DAV_CALENDAR_OBJECT_INVALID for a task replacing an event or the reverse,
+            ERROR_CALENDAR_EVENT_DUPLICATE for another UID, ERROR_DAV_CALENDAR_DATA_INVALID for a content the
+            calendar module refuses (see create_event), or the other errors of the calendar module, as
+            ERROR_CALENDAR_NOT_ORGANIZER for the copy of an attendee
+        :raises BugException: for an event not found in the request
+        """
+        rows: list[CalEvent] = self._found_rows(calendar_name=calendar_name, object_name=object_name)
+        stored: CalEvent = rows[0]
+        if len(rows) > 1 or stored.recurrence_id is not None:
+            raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
+        received: CalEvent = InterfaceDavCalendar._read_event(
+            body=body, media_type=media_type, charset=charset, default_timezone=stored.timezone
+        )
+        if received.component_type != stored.component_type:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_OBJECT_INVALID)
+        if received.uid != stored.uid:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_DUPLICATE)
+        # The calendar module stores the event it is given: the stored one, with its key, its calendar and its name,
+        # that the iCalendar does not hold, takes the content received
+        event_update: CalEvent = replace(stored)
+        event_update.apply_organizer_content(received)
+        event_update.reminders = received.reminders
+        event_update.organizer = received.organizer or stored.organizer
+        organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
+        try:
+            if event_update.component_type == ComponentType.TASK:
+                self.module.update_task(self._calendar_user, event_update.require_key, event_update)
+            else:
+                self.module.update_event(self._calendar_user, event_update.require_key, event_update, organizer)
+        except RequestException as ex:
+            # As by create_event
+            if ex.error not in InterfaceDavCalendar._CONTENT_REFUSED:
+                raise
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID) from ex
+        del self._events_by_name[(calendar_name, object_name)]
 
     def delete_event(self, calendar_name: str, object_name: str) -> None:
         """
@@ -298,6 +415,49 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 self.module.delete_event(self._calendar_user, row.require_key)
         del self._events_by_name[(calendar_name, object_name)]
 
+    @staticmethod
+    def _read_event(body: bytes, media_type: str, charset: str | None, default_timezone: str) -> CalEvent:
+        """
+        Return the event or the task of the VCALENDAR sent by a client, the only component of a calendar object (RFC
+        4791 section 4.1) but its time zones, once the conditions of RFC 4791 section 5.3.2.1 on the data received are
+        met.
+
+        :param body: The body of the request
+        :type body: bytes
+        :param media_type: The type of the body, in lowercase without its parameters
+        :type media_type: str
+        :param charset: The charset of the body, None for UTF-8 (RFC 5545 section 3.1.4)
+        :type charset: str | None
+        :param default_timezone: The time zone of the event when its start names none
+        :type default_timezone: str
+        :raises RequestException: ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED for a type other than iCalendar or a charset
+            other than UTF-8 and US-ASCII (RFC 5545 section 6), ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE for a body longer
+            than MAX_EVENT_ICS_BYTES, ERROR_DAV_CALENDAR_DATA_INVALID for a body that is not iCalendar in its charset,
+            holds a control character, or has no event nor UID, ERROR_DAV_CALENDAR_OBJECT_INVALID for several UIDs or
+            types, ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for detached occurrences
+        :return: The event or the task
+        :rtype: CalEvent
+        """
+        encoding: str = ICAL_DEFAULT_CHARSET if charset is None else charset.lower()
+        if media_type != CALDAV_CALENDAR_MEDIA_TYPE or encoding not in ICAL_CHARSETS:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED)
+        if len(body) > MAX_EVENT_ICS_BYTES:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE)
+        deserializer: CalEventsDeserializerIcal = CalEventsDeserializerIcal(
+            CalEventDeserializerIcal(default_timezone=default_timezone)
+        )
+        try:
+            events: list[CalEvent] = deserializer.deserialize(body.decode(encoding))
+        except (UnicodeDecodeError, RequestException) as ex:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID) from ex
+        if not events or not all(event.uid for event in events):
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID)
+        if len({(event.uid, event.component_type) for event in events}) > 1:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_OBJECT_INVALID)
+        if len(events) > 1 or events[0].recurrence_id is not None:
+            raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
+        return events[0]
+
     def _found_rows(self, calendar_name: str, object_name: str) -> list[CalEvent]:
         """Return the rows of an event found by get_all_events or get_event in the request.
 
@@ -314,12 +474,16 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             self._calendars = self.module.get_all_owned_calendars(self.user)
         return self._calendars
 
-    def _find_calendar(self, name: str) -> CalCalendar | None:
-        """Return the owned calendar named in a path: by its name, or the default calendar by its key."""
+    def _find_calendar(self, name: str) -> CalCalendar:
+        """Return the owned calendar named in a path: by its name, or the default calendar by its key. The name is
+        case-sensitive.
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar
+        """
         for calendar in self._owned_calendars():
             if name in (self._calendar_name(calendar), calendar.key):
                 return calendar
-        return None
+        raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
 
     def _calendar_name(self, calendar: CalCalendar) -> str:
         """Return the name of a calendar in its path: the default name for the default calendar, its key otherwise."""
@@ -345,8 +509,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """Return the rows of the events a filter selects (see get_all_events_matching), of the named ones only or of
         all."""
         rows: dict[str, list[CalEvent]] = {}
-        for row in self._rows_of_objects(
-            calendar=calendar, object_names=object_names, component_type=component_type, start=start
+        for row in self._listed_rows(
+            calendar=calendar, expand=False, start=start, object_names=object_names, component_type=component_type
         ):
             rows.setdefault(row.require_object_name, []).append(row)
         matching: set[str]
@@ -368,7 +532,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             return [row for name in matching for row in rows[name]]
         # The rows ending before the range were not read, even for a single event: one made non-recurring keeps the
         # detached occurrences of its series. Its entity tag and its content are the ones of PROPFIND and GET
-        return self._rows_of_objects(calendar=calendar, object_names=sorted(matching), component_type=component_type)
+        return self._listed_rows(
+            calendar=calendar, expand=False, object_names=sorted(matching), component_type=component_type
+        )
 
     @staticmethod
     def _select(
@@ -385,39 +551,6 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 elif row.recurrence_rule is not None and (end is None or row.require_date_start < end):
                     series.add(name)
         return matching, series - matching
-
-    def _instances_of_request(
-        self, calendar_name: str, start: datetime, end: datetime
-    ) -> tuple[frozenset[str], dict[str, list[CalEvent]]]:
-        """Return the names of the events found in a calendar in the request, and their instances over a time range."""
-        names: frozenset[str] = frozenset(
-            object_name for name, object_name in self._events_by_name if name == calendar_name
-        )
-        calendar: CalCalendar | None = self._find_calendar(calendar_name)
-        if calendar is None:
-            raise BugException(f"Calendar {calendar_name} read before being found")
-        instances: dict[str, list[CalEvent]] = self._read_instances(
-            calendar=calendar, object_names=sorted(names), start=start, end=end
-        )
-        return names, instances
-
-    def _rows_of_objects(
-        self,
-        calendar: CalCalendar,
-        object_names: list[str] | None,
-        component_type: ComponentType | None,
-        start: datetime | None = None,
-    ) -> list[CalEvent]:
-        """Return the rows of a calendar as stored, still running at start, of the named events only by batches, or of
-        all."""
-        if object_names is None:
-            return self._listed_rows(calendar=calendar, expand=False, start=start, component_type=component_type)
-        rows: list[CalEvent] = []
-        for batch in batched(object_names, InterfaceDavCalendar._VALUES_PER_READ):
-            rows += self._listed_rows(
-                calendar=calendar, expand=False, start=start, object_names=list(batch), component_type=component_type
-            )
-        return rows
 
     def _series_with_instances(
         self,
@@ -475,32 +608,19 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         end: datetime,
         component_type: ComponentType | None = None,
     ) -> dict[str, list[CalEvent]]:
-        """Return the instances of events overlapping a time range, by name of their event, read by batches."""
+        """Return the instances of events overlapping a time range, by name of their event."""
         instances: dict[str, list[CalEvent]] = {}
-        for batch in batched(object_names, InterfaceDavCalendar._VALUES_PER_READ):
-            rows: list[CalEvent] = self._listed_rows(
-                calendar=calendar,
-                expand=True,
-                start=start,
-                end=end,
-                object_names=list(batch),
-                component_type=component_type,
-            )
-            for instance in rows:
-                if InterfaceDavCalendar._overlaps(instance=instance, start=start, end=end):
-                    instances.setdefault(instance.require_object_name, []).append(instance)
+        for instance in self._listed_rows(
+            calendar=calendar,
+            expand=True,
+            start=start,
+            end=end,
+            object_names=object_names,
+            component_type=component_type,
+        ):
+            if InterfaceDavCalendar._overlaps(instance=instance, start=start, end=end):
+                instances.setdefault(instance.require_object_name, []).append(instance)
         return instances
-
-    def _check_timezone(self, timezone_ics: str) -> None:
-        """Check the time zone of a report: one VCALENDAR holding one VTIMEZONE (RFC 4791 section 9.8).
-
-        :raises RequestException: ERROR_DAV_TIMEZONE_INVALID for an invalid time zone
-        """
-        try:
-            self._timezone_deserializer.deserialize(timezone_ics)
-        except RequestException as ex:
-            logger_dav.warning("Time zone of a report refused (%s): %.200r", ex.error.c, timezone_ics)
-            raise RequestException(error=err.ERROR_DAV_TIMEZONE_INVALID) from ex
 
     @staticmethod
     def _overlaps(instance: CalEvent, start: datetime | None, end: datetime | None) -> bool:
@@ -526,23 +646,28 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         object_names: list[str] | None = None,
         component_type: ComponentType | None = None,
     ) -> list[CalEvent]:
-        """Return the events then the tasks of a calendar listed by the calendar module, as stored or expanded over
-        [start, end], of the given type and names only."""
+        """Return the events then the tasks of a calendar listed by the calendar module, as stored, the ones still
+        running at start, or expanded over [start, end], of the given type only, and of the named events only, by
+        batches of _VALUES_PER_READ names, or of all."""
+        batches: list[list[str] | None] = [None]
+        if object_names is not None:
+            batches = [list(batch) for batch in batched(object_names, InterfaceDavCalendar._VALUES_PER_READ)]
         rows: list[CalEvent] = []
-        for listing, listed_type in (
-            (self.module.get_all_events, ComponentType.EVENT),
-            (self.module.get_all_tasks, ComponentType.TASK),
-        ):
-            if component_type in (None, listed_type):
-                rows += listing(
-                    self._calendar_user,
-                    start=start,
-                    end=end,
-                    search=None,
-                    calendar_key=calendar.require_key,
-                    expand=expand,
-                    object_names=object_names,
-                )
+        for batch in batches:
+            for listing, listed_type in (
+                (self.module.get_all_events, ComponentType.EVENT),
+                (self.module.get_all_tasks, ComponentType.TASK),
+            ):
+                if component_type in (None, listed_type):
+                    rows += listing(
+                        self._calendar_user,
+                        start=start,
+                        end=end,
+                        search=None,
+                        calendar_key=calendar.require_key,
+                        expand=expand,
+                        object_names=batch,
+                    )
         return rows
 
     @staticmethod

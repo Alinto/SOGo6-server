@@ -200,12 +200,7 @@ class DavReportHandler(DavHandler):
         root: str = context.account.root
         if not href.startswith(root):
             return None
-        try:
-            return DavResourceResolver.resolve(path=href.removeprefix(root), context=context)
-        except RequestException as ex:
-            if ex.error is not err.ERROR_DAV_RESOURCE_NOT_FOUND:
-                raise
-            return None
+        return DavResourceResolver.find(path=href.removeprefix(root), context=context)
 
     def _object_response(
         self, href: str, member: DavResource | None, report: CalendarMultigetRequest | CalendarQueryRequest

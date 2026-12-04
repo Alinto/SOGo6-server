@@ -64,6 +64,7 @@ class FakeCalendarInterface:
         self.queries = []
         self.read = []
         self.deleted = []
+        self.written = []
 
     def get_all_calendars(self):
         return self.calendars
@@ -91,6 +92,12 @@ class FakeCalendarInterface:
 
     def delete_event(self, calendar_name, object_name):
         self.deleted.append((calendar_name, object_name))
+
+    def create_event(self, calendar_name, object_name, body, media_type, charset):
+        self.written.append(("create", calendar_name, object_name, body, media_type, charset))
+
+    def update_event(self, calendar_name, object_name, body, media_type, charset):
+        self.written.append(("update", calendar_name, object_name, body, media_type, charset))
 
 
 def _user():
@@ -251,7 +258,9 @@ def test_calendar_object():
         SUPPORTED_REPORT_SET: OBJECT_REPORTS,
         "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event.ics")),
     }
-    assert calendar_object.methods() == frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"})
+    assert calendar_object.methods() == frozenset(
+        {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PUT", "REPORT"}
+    )
     assert not calendar_object.children()
     assert calendar_object.content() == DavContent(
         body=b"VCALENDAR personal k-event.ics", content_type="text/calendar; charset=utf-8", etag='"v1"'
@@ -375,3 +384,39 @@ def test_sogo5_root_paths():
     assert principal.properties()[PRINCIPAL_URL] == DavHrefs(hrefs=(sogo5_principal,))
     assert principal.properties()[ADDRESSBOOK_HOME_SET] == DavHrefs(hrefs=(sogo5_principal + "Contacts/",))
     assert [child.path for child in principal.children()[0].children()] == [sogo5_principal + "Calendar/personal/"]
+
+
+# ========== Tests for write and create_member ==========
+
+
+def _calendar(interface):
+    return DavCalendarResource(
+        account=ACCOUNT, name="personal", properties=DEFAULT_CALENDAR, calendar_interface=interface
+    )
+
+
+def test_write_calendar_object():
+    interface = FakeCalendarInterface()
+    _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset="utf-8")
+    assert interface.written == [("update", "personal", "k-event.ics", b"VCALENDAR", "text/calendar", "utf-8")]
+
+
+def test_create_calendar_object():
+    interface = FakeCalendarInterface()
+    _calendar(interface).create_member(name="a%2Fb.ics", body=b"VCALENDAR", media_type="text/vcard", charset=None)
+    # The interface checks the type of the body, as its content
+    assert interface.written == [("create", "personal", "a/b.ics", b"VCALENDAR", "text/vcard", None)]
+
+
+def test_create_member_refused():
+    interface = FakeCalendarInterface()
+    with pytest.raises(RequestException) as ex:
+        _calendar(interface).create_member(name="new", body=b"VCALENDAR", media_type="text/calendar", charset=None)
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=interface)
+    with pytest.raises(RequestException) as ex:
+        home.create_member(name="new.ics", body=b"VCALENDAR", media_type="text/calendar", charset=None)
+    assert ex.value.error is err.ERROR_DAV_PARENT_NOT_FOUND
+    with pytest.raises(BugException):
+        home.write(body=b"VCALENDAR", media_type="text/calendar", charset=None)
+    assert not interface.written
