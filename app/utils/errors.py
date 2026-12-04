@@ -81,6 +81,24 @@ ERROR_SSO_REDIRECT_NOT_ALLOWED = E("S000215", "SSO Redirect Url Not Allowed. See
 ERROR_PLAIN_LOGIN_NOT_ALLOWED  = E("S000216", "Login With Password Not Allowed: The Domain Uses A SSO. See SOGO_D_AUTH_TYPE", HTTPStatus.FORBIDDEN)
 ERROR_SSO_EMAIL_NOT_VERIFIED   = E("S000217", "SSO Login Failed: Email Not Verified By The Identity Provider. See SOGO_D_OPENID_REQUIRE_EMAIL_VERIFIED", HTTPStatus.UNAUTHORIZED)
 
+#MFA
+ERROR_MFA_SESSION_INVALID       = E("S000218", "MFA Session Invalid Or Expired, Login Again", HTTPStatus.UNAUTHORIZED)
+ERROR_MFA_CODE_INVALID          = E("S000219", "MFA Code Invalid", HTTPStatus.BAD_REQUEST)  #Not 401: a wrong code does not mean the session is invalid
+ERROR_MFA_TOO_MANY_ATTEMPTS     = E("S000220", "Too Many MFA Attempts, Try Again Later", HTTPStatus.TOO_MANY_REQUESTS)
+ERROR_MFA_ENFORCED              = E("S000221", "MFA Is Enforced For Your Domain And Cannot Be Disabled", HTTPStatus.FORBIDDEN)
+ERROR_MFA_METHOD_NOT_ALLOWED    = E("S000222", "MFA Method Not Allowed For Your Domain", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_PROVIDER_REQUIRED     = E("S000223", "Several MFA Methods Are Allowed, 'provider' Must Be Given", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_NO_PENDING_ENROLLMENT = E("S000224", "No Pending MFA Enrollment Or Enrollment Expired", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_DISABLED              = E("S000225", "MFA Is Not Enabled For Your Domain", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_NOT_SET               = E("S000226", "No MFA Method Set For This User", HTTPStatus.NOT_FOUND)
+ERROR_MFA_CODE_REQUIRED         = E("S000227", "The Code Of The Current MFA Method Is Required To Replace It", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_SECRET_UNREADABLE     = E("S000228", "MFA Secret Cannot Be Decrypted (SOGO_P_MFA_KEY changed?). An Admin Must Reset The User MFA", HTTPStatus.INTERNAL_SERVER_ERROR)
+ERROR_MFA_PASSWORD_REQUIRED     = E("S000229", "The Password Is Required To Set Up The First MFA Method", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_PASSWORD_INVALID      = E("S000230", "Password Invalid", HTTPStatus.BAD_REQUEST)  #Not 401: the session stays valid
+#The MFA session reached SOGO_D_LOGIN_MFA_MAX_ATTEMPTS and was deleted. Not ERROR_MFA_TOO_MANY_ATTEMPTS, which is also
+#returned by the per user/IP rate limits that keep the MFA session: the client must know it has to log in again.
+ERROR_MFA_SESSION_KILLED        = E("S000231", "Too Many Wrong MFA Codes, Login Again", HTTPStatus.UNAUTHORIZED)
+
 #API
 ERROR_VALIDATION_ERROR      = E("S000300", "Request Data Incorrect Format", HTTPStatus.BAD_REQUEST)
 ERROR_DOMAIN_NAME_TAKEN     = E("S000301", "Domain's Name Already Taken", HTTPStatus.BAD_REQUEST)
