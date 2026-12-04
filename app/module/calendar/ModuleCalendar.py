@@ -250,8 +250,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     # Events - CRUD
     #
     def create_event(self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer) -> CalEvent:
-        """Persist a new event in the calendar and propagate it to local attendees. The UID of another event or task of
-        the calendar is refused, but for an occurrence of its series not detached yet."""
+        """Persist a new event in the calendar and propagate it to local attendees when the owner or the acting user
+        organizes it. The UID of another event or task of the calendar is refused, but for an occurrence of its series
+        not detached yet."""
         # get_calendar must resolve as the acting user, not the owner: passing the owner would make
         # get_calendar see "owner accessing their own calendar" and grant full owner permissions,
         # bypassing the acting user's actual ACL rights (see update_event/delete_event, which
@@ -274,10 +275,11 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         event.validate()
         try:
             created: CalEvent = source.insert_event(event)
-            # Propagate changes to attendees
-            self._sources.propagate(scope_result=ScopeResult(
-                result=created, touched=[(created, EventAction.INSERT)],
-            ))
+            # Propagate changes to attendees, but for an invitation an attendee stores: its organizer has sent it
+            if calendar_user.organizes(created):
+                self._sources.propagate(scope_result=ScopeResult(
+                    result=created, touched=[(created, EventAction.INSERT)],
+                ))
             return created
         except Exception as exc:
             logger_calendar.exception("Unexpected error creating event in calendar %s", calendar_key)
@@ -305,9 +307,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         # calendar). An attendee on a received invitation cannot touch those (RFC 6638 §3.2.2.1; iTIP
         # RFC 5546) but still owns their personal fields (their VALARM/reminders, conference data) on
         # their own copy, applied here without any propagation.
-        is_organizer: bool = (not event.organizer
-                              or event.is_organized_by(calendar_user.owner.mail)
-                              or event.is_organized_by(calendar_user.user.mail))
+        is_organizer: bool = not event.organizer or calendar_user.organizes(event)
         if not is_organizer:
             # An attendee edits only their personal fields, on the row they target (master or an
             # existing detached occurrence). Organizer-content changes are rejected; scope handling

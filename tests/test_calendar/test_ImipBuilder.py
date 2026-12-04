@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.model.CalAttendee import CalAttendee
@@ -44,7 +46,7 @@ def _fake_user(uid="bob@example.com"):
 
 def test_build_request_returns_message():
     event = _make_event(organizer=_organizer(), attendees=[_attendee()])
-    msg = ImipBuilder.build_request(event)
+    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
     assert msg is not None
     assert msg.method == ImipMethod.REQUEST
     assert msg.from_email == "alice@example.com"
@@ -54,19 +56,34 @@ def test_build_request_returns_message():
 
 def test_build_request_no_organizer_returns_none():
     event = _make_event(attendees=[_attendee()])
-    assert ImipBuilder.build_request(event) is None
+    assert ImipBuilder.build_request(event, _fake_user("alice@example.com")) is None
 
 
 def test_build_request_no_attendees_returns_none():
     event = _make_event(organizer=_organizer())
-    assert ImipBuilder.build_request(event) is None
+    assert ImipBuilder.build_request(event, _fake_user("alice@example.com")) is None
 
 
 def test_build_request_multiple_attendees_all_in_to():
     attendees = [_attendee("b@x.com"), _attendee("c@x.com")]
     event = _make_event(organizer=_organizer(), attendees=attendees)
-    msg = ImipBuilder.build_request(event)
+    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
     assert set(msg.to_emails) == {"b@x.com", "c@x.com"}
+
+
+@pytest.mark.parametrize(
+    "organizer, sent",
+    [
+        ("bob@example.com", True),
+        ("carol@example.com", True),
+        # An invitation bob has received, already sent by its organizer
+        ("alice@example.com", False),
+    ],
+)
+def test_build_request_by_owner_or_acting_user(organizer, sent):
+    calendar_user = CalendarUser(user=_fake_user("carol@example.com").user, owner=_fake_user("bob@example.com").owner)
+    event = _make_event(organizer=_organizer(organizer), attendees=[_attendee("guest@example.com")])
+    assert (ImipBuilder.build_request(event, calendar_user) is not None) is sent
 
 
 # ========== Tests for ImipBuilder.build_cancel ==========

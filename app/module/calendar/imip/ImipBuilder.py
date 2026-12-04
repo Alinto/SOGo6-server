@@ -18,13 +18,14 @@ class ImipBuilder:
     """Builds outgoing iMIP email payloads from CalEvent objects (RFC 6047)."""
 
     @staticmethod
-    def build_request(event: CalEvent) -> ImipMessage | None:
+    def build_request(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
         """Build a METHOD:REQUEST message addressed to all attendees.
 
         Sent when an organizer creates or updates an event with attendees.
-        Returns None if the event has no organizer or no attendees.
+        Returns None if the event has no organizer or no attendees, or if someone else organizes it: an attendee
+        storing or editing an invitation never sends it in the name of its organizer.
         """
-        if not event.organizer or not event.attendees:
+        if not event.organizer or not event.attendees or not calendar_user.organizes(event):
             return None
         ical = _serializer.build_imip(event, "REQUEST")
         return ImipMessage(

@@ -273,6 +273,29 @@ def test_create_event_raises_on_unknown_calendar():
     assert exc_info.value.error == err.ERROR_CALENDAR_NOT_FOUND
 
 
+@pytest.mark.parametrize(
+    "organizer, propagated",
+    [
+        ("owner@example.com", True),
+        ("delegate@example.com", True),
+        # An invitation an attendee stores: the organizer has sent it, the copies are not the attendee's to make
+        ("boss@external.org", False),
+    ],
+)
+def test_create_event_propagated_by_organizer(organizer, propagated):
+    owner = _fake_user("owner@example.com").owner
+    delegate = _fake_user("delegate@example.com").user
+    module = _build_module({"cal-key": _make_source("cal-key")})
+    event = _make_event(
+        organizer=CalOrganizer(email=organizer),
+        attendees=[CalAttendee(email="owner@example.com"), CalAttendee(email="colleague@example.com")],
+    )
+    module.create_event(
+        CalendarUser(user=delegate, owner=owner), "cal-key", event, CalOrganizer(email="owner@example.com")
+    )
+    assert module._sources.propagate.called is propagated
+
+
 # ========== update_event ==========
 
 def _merge(event, **kwargs):

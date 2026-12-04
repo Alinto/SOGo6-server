@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from app.auth.User import User
+
+if TYPE_CHECKING:
+    from app.module.calendar.model.CalEvent import CalEvent
 
 
 @dataclass
@@ -15,6 +19,10 @@ class CalendarUser:
 
     user: User
     owner: User
+
+    def organizes(self, event: CalEvent) -> bool:
+        """True when the owner of the calendar or the acting user is the organizer of the event."""
+        return event.is_organized_by(self.owner.mail) or event.is_organized_by(self.user.mail)
 
     @classmethod
     def for_owner_uid(cls, user_uid: str | None) -> CalendarUser | None:

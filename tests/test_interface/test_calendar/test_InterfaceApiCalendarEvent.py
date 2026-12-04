@@ -9,6 +9,7 @@ import pytest
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
 from app.module.calendar.imip.ImipMessage import ImipMessage
 from app.module.calendar.imip.ImipMethod import ImipMethod
+from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
@@ -167,18 +168,6 @@ def test_patch_event_sends_imip_request_to_attendees():
     assert inter._mail_outgoing.send_raw_message.call_count == 2
 
 
-def test_patch_event_attendee_does_not_send_request():
-    # The acting user is NOT the organizer (editing a received invitation): no REQUEST in the org's name.
-    module = MagicMock()
-    module.get_event.return_value = _make_event()
-    module.update_event.return_value = _make_event(organizer=CalOrganizer(email="organizer@example.com"))
-    inter = _build_interface(module)
-    with patch(_BUILD_REQUEST, return_value=_imip_message(recipients=("a@example.com",))):
-        response, _ = inter.patch_event("evt-key", {"reminders": []})
-    assert response["error_code"] == "S000000"
-    inter._mail_outgoing.send_raw_message.assert_not_called()
-
-
 # ========== delete_event ==========
 
 def test_delete_event_success():
@@ -306,6 +295,20 @@ def test_create_event_without_attendees_does_not_send():
     with patch(_BUILD_REQUEST, return_value=None):
         inter.create_event("cal-key", _BODY)
     inter._mail_outgoing.send_raw_message.assert_not_called()
+
+
+@pytest.mark.parametrize("organizer, mails", [("user@example.com", 1), ("organizer@example.com", 0)])
+def test_request_sent_by_organizer(organizer, mails):
+    event = _make_event(organizer=CalOrganizer(email=organizer), attendees=[CalAttendee(email="guest@example.com")])
+    module = MagicMock()
+    module.create_event.return_value = event
+    module.get_event.return_value = event
+    module.update_event.return_value = event
+    inter = _build_interface(module)
+    inter.create_event("cal-key", _BODY)
+    assert inter._mail_outgoing.send_raw_message.call_count == mails
+    inter.patch_event("evt-key", {"title": "Updated"})
+    assert inter._mail_outgoing.send_raw_message.call_count == 2 * mails
 
 
 def test_set_attendance_status_sends_reply_to_organizer():
