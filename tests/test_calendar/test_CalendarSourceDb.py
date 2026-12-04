@@ -189,6 +189,13 @@ def test_upsert_skipped_when_non_recurring_past():
     source._repo_reminder.delete.assert_called_once_with("e-k")
 
 
+def test_upsert_relevant_when_task_without_due_date_starts_later():
+    source = _build_source()
+    future = datetime.now(_UTC) + timedelta(days=7)
+    source._upsert_reminder_if_relevant(_event(future, None, component_type=ComponentType.TASK))
+    source._repo_reminder.upsert.assert_called_once()
+
+
 def test_upsert_relevant_when_recurring_unbounded():
     source = _build_source()
     past = datetime.now(_UTC) - timedelta(days=365)

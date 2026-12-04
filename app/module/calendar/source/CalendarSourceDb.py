@@ -164,7 +164,8 @@ class CalendarSourceDb(CalendarSource):
             return
         now: datetime = datetime.now(timezone.utc)
         if event.recurrence_rule is None:
-            has_future: bool = event.date_end is not None and event.date_end >= now
+            # A task without due date ends at its start
+            has_future: bool = (event.date_end or event.date_start) >= now
         else:
             max_end: datetime | None = RruleEngine().get_max_date(event)
             # Unbounded series (max_end is None) always have a future occurrence.

@@ -227,6 +227,45 @@ def test_create_event_raises_on_acl_denied():
     assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
 
 
+def test_create_event_raises_on_uid_of_another_event():
+    existing = _make_event(key="evt-key", uid="taken@example.com")
+    source = _make_source("cal-key", events=[existing])
+    source.get_master_event_by_uid = {existing.uid: existing}.get
+    module = _build_module({"cal-key": source})
+    with pytest.raises(RequestException) as exc_info:
+        module.create_event(
+            _fake_user(), "cal-key", _make_event(uid="taken@example.com"), CalOrganizer(email="user@example.com")
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_EVENT_DUPLICATE
+    assert source.inserted == []
+
+
+def test_create_event_accepts_occurrence_of_its_series():
+    series = _make_event(key="evt-key", uid="series@example.com")
+    source = _make_source("cal-key", events=[series])
+    source.get_master_event_by_uid = {series.uid: series}.get
+    module = _build_module({"cal-key": source})
+    occurrence = _make_event(uid="series@example.com", recurrence_id=_dt(2026, 3, 8, 9))
+    module.create_event(_fake_user(), "cal-key", occurrence, CalOrganizer(email="user@example.com"))
+    assert source.inserted == [occurrence]
+
+
+def test_create_event_raises_on_occurrence_already_detached():
+    series = _make_event(key="evt-key", uid="series@example.com")
+    detached = _make_event(key="occ-key", uid="series@example.com", recurrence_id=_dt(2026, 3, 8, 9))
+    source = _make_source("cal-key", events=[series, detached])
+    source.get_master_event_by_uid = {series.uid: series}.get
+    source.get_event_by_recurrence_id = lambda uid, recurrence_id: (
+        detached if (uid, recurrence_id) == (detached.uid, detached.recurrence_id) else None
+    )
+    module = _build_module({"cal-key": source})
+    occurrence = _make_event(uid="series@example.com", recurrence_id=_dt(2026, 3, 8, 9))
+    with pytest.raises(RequestException) as exc_info:
+        module.create_event(_fake_user(), "cal-key", occurrence, CalOrganizer(email="user@example.com"))
+    assert exc_info.value.error == err.ERROR_CALENDAR_EVENT_DUPLICATE
+    assert source.inserted == []
+
+
 def test_create_event_raises_on_unknown_calendar():
     module = _build_module({})
     with pytest.raises(RequestException) as exc_info:

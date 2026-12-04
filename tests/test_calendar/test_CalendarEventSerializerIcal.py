@@ -385,6 +385,27 @@ def test_vtodo_uses_due_not_dtend(serializer):
     assert not any(ln.startswith("DTEND:") for ln in lines)
 
 
+@pytest.mark.parametrize(
+    ("fields", "dtstart_written"),
+    [
+        ({}, False),
+        ({"all_day": True}, False),
+        # The trigger of a reminder is relative to DTSTART, and a rule starts on it
+        ({"reminders": [CalReminder(method=ReminderMethod.POPUP, minutes_before=10)]}, True),
+        ({"recurrence_rule": CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY)}, True),
+        ({"recurrence_id": datetime(2026, 1, 31, tzinfo=timezone.utc)}, True),
+    ],
+)
+def test_vtodo_due_at_its_start(serializer, fields, dtstart_written):
+    due = datetime(2026, 1, 31, tzinfo=timezone.utc)
+    task = CalEvent(
+        uid="task@test.com", title="My Task", date_start=due, date_end=due, component_type=ComponentType.TASK, **fields
+    )
+    lines = _unfolded_lines(serializer.serialize(task))
+    assert any(line.startswith("DUE") for line in lines)
+    assert any(line.startswith("DTSTART") for line in lines) == dtstart_written
+
+
 def test_vtodo_status_needs_action(serializer):
     event = CalEvent(
         uid="task@test.com", title="My Task",

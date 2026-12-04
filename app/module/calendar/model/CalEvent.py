@@ -173,8 +173,11 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         """Ensure an all-day event has a valid exclusive DTEND (RFC 5545 §3.6.1).
 
         For all-day events DTEND must be strictly greater than DTSTART; if it is not,
-        advance it to date_start + 1 day. Idempotent once the invariant holds.
+        advance it to date_start + 1 day. Idempotent once the invariant holds. The due date
+        of a task is not exclusive: it may be the day of the start.
         """
+        if self.component_type == ComponentType.TASK:
+            return
         if self.all_day and self.date_end is not None and self.date_start is not None and self.date_end <= self.date_start:
             self.date_end = self.date_start + timedelta(days=1)
 

@@ -27,7 +27,7 @@ from app.module.calendar.model.enums.RelationType import RelationType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventDeserializer import CalEventDeserializer
-from app.utils.datetime.DateTimeUtils import to_utc
+from app.utils.datetime.DateTimeUtils import anchor_to_utc, to_utc
 from app.utils.errors import ERROR_CALENDAR_ICS_PARSE_FAILED
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
@@ -153,6 +153,11 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
     one cohesive format deserializer.
     """
 
+    def __init__(self, default_timezone: str | None = None) -> None:
+        """``default_timezone`` is the time zone of an event whose DTSTART names none: its floating dates are read in
+        it (RFC 5545 section 3.3.5). Without it, such an event is in UTC, and every floating date is read in UTC."""
+        self._default_timezone: str | None = default_timezone
+
     # Public interface
 
     def deserialize(self, text: str) -> CalEvent:  # pylint: disable=arguments-renamed
@@ -238,7 +243,23 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         dt = prop.dt
         tzid: str | None = prop.params.get("TZID")
         all_day = isinstance(dt, date) and not isinstance(dt, datetime)
-        return to_utc(dt), all_day, tzid
+        return anchor_to_utc(dt, self._floating_timezone(component)), all_day, tzid
+
+    @staticmethod
+    def _parse_utc_prop(component: Any, name: str) -> datetime | None:
+        """Parse a property whose value is in UTC (DTSTAMP, CREATED, LAST-MODIFIED, COMPLETED: RFC 5545 sections
+        3.8.7 and 3.8.2.1). A floating value is read in UTC, never in the default time zone."""
+        prop: Any = component.get(name)
+        return to_utc(prop.dt) if prop is not None else None
+
+    def _floating_timezone(self, component: Any) -> str | None:
+        """Return the time zone in which the floating dates of a component are read: the one of its DTSTART, else the
+        default one. None, for UTC, without default time zone."""
+        if self._default_timezone is None:
+            return None
+        dtstart: Any = component.get("dtstart")
+        tzid: str | None = dtstart.params.get("TZID") if dtstart is not None else None
+        return tzid or self._default_timezone
 
     # Field extractors
 
@@ -274,7 +295,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         if date_start is None:
             date_start, all_day, tzid = _EMPTY_START, False, None
 
-        timezone_str = tzid or "UTC"
+        timezone_str = tzid or self._default_timezone or "UTC"
 
         date_end, _, _ = self._parse_dt_prop(vevent, "dtend")
         if date_end is None:
@@ -287,28 +308,24 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         return date_start, date_end, all_day, timezone_str
 
-    def _extract_dates_todo(self, vtodo: Any) -> tuple[datetime, datetime, bool, str]:
+    def _extract_dates_todo(self, vtodo: Any) -> tuple[datetime, datetime | None, bool, str]:
         """Extract DTSTART and DUE / DURATION for a VTODO component.
 
-        DTSTART is optional for VTODO (RFC 5545 §3.6.2); defaults to epoch.
-        DUE is the VTODO equivalent of DTEND.
+        DUE is the VTODO equivalent of DTEND, None for a task without due date. DTSTART is optional for VTODO (RFC 5545
+        §3.6.2) but a start is always stored: as in CalTaskDeserializerDict, it is then the due date, else the creation
+        of the task.
         """
         date_start, all_day, tzid = self._parse_dt_prop(vtodo, "dtstart")
+        date_due, due_all_day, due_tzid = self._parse_dt_prop(vtodo, "due")
         if date_start is None:
-            date_start, all_day, tzid = _EMPTY_START, False, None
+            created_at, _, _ = self._extract_timestamps(vtodo)
+            date_start, all_day, tzid = date_due or created_at or _EMPTY_START, due_all_day, due_tzid
 
-        timezone_str = tzid or "UTC"
+        duration_prop: Any = vtodo.get("duration")
+        if date_due is None and duration_prop is not None:
+            date_due = date_start + duration_prop.dt
 
-        date_end, _, _ = self._parse_dt_prop(vtodo, "due")
-        if date_end is None:
-            duration_prop = vtodo.get("duration")
-            if duration_prop is not None:
-                delta: timedelta = duration_prop.dt
-                date_end = date_start + delta
-            else:
-                date_end = date_start
-
-        return date_start, date_end, all_day, timezone_str
+        return date_start, date_due, all_day, tzid or self._default_timezone or "UTC"
 
     def _extract_status_fields(
         self,
@@ -351,12 +368,12 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         its own: in a scheduling message it stamps the emission time, which orders successive
         replies from one attendee (RFC 5546 sec 2.1.5).
         """
-        dtstamp, _, _ = self._parse_dt_prop(vevent, "dtstamp")
-        created_at, _, _ = self._parse_dt_prop(vevent, "created")
+        dtstamp: datetime | None = self._parse_utc_prop(vevent, "dtstamp")
+        created_at: datetime | None = self._parse_utc_prop(vevent, "created")
         if created_at is None:
             created_at = dtstamp
 
-        updated_at, _, _ = self._parse_dt_prop(vevent, "last-modified")
+        updated_at: datetime | None = self._parse_utc_prop(vevent, "last-modified")
         return created_at, updated_at, dtstamp
 
     def _extract_color(self, vevent: Any) -> str | None:
@@ -372,10 +389,11 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
     def _extract_recurrence(self, vevent: Any) -> _RecurrenceFields:
         """Extract RRULE, RDATE, EXDATE, and RECURRENCE-ID."""
         recurrence_rule: CalRecurrenceRule | None = None
+        floating_timezone: str | None = self._floating_timezone(vevent)
         rrule_prop = vevent.get("rrule")
         if rrule_prop is not None:
             try:
-                recurrence_rule = self._parse_rrule(rrule_prop)
+                recurrence_rule = self._parse_rrule(rrule_prop, floating_timezone=floating_timezone)
             except (ValueError, KeyError) as exc:
                 logger_calendar.warning("Could not parse RRULE: %s", exc)
 
@@ -384,14 +402,14 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             for rdate_prop in self._get_multi(vevent, "rdate"):
                 for dt_entry in getattr(rdate_prop, "dts", [rdate_prop]):
                     dt_val = getattr(dt_entry, "dt", dt_entry)
-                    additional.append(to_utc(dt_val))
+                    additional.append(anchor_to_utc(dt_val, floating_timezone))
             recurrence_rule.additional_dates = additional
 
         exceptions: list[datetime] = []
         for exdate_prop in self._get_multi(vevent, "exdate"):
             for dt_entry in getattr(exdate_prop, "dts", [exdate_prop]):
                 dt_val = getattr(dt_entry, "dt", dt_entry)
-                exceptions.append(to_utc(dt_val))
+                exceptions.append(anchor_to_utc(dt_val, floating_timezone))
 
         recurrence_id: datetime | None = None
         recid_dt, _, _ = self._parse_dt_prop(vevent, "recurrence-id")
@@ -517,10 +535,10 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         return CalAttachment(url=str(prop), mime_type=mime_type)
 
-    def _parse_rrule(self, prop: Any) -> CalRecurrenceRule | None:
+    def _parse_rrule(self, prop: Any, floating_timezone: str | None) -> CalRecurrenceRule | None:
         """
         Build a CalRecurrenceRule from an RRULE property (RFC 5545 §3.3.10).
-        prop is a vRecur dict-like object.
+        prop is a vRecur dict-like object, floating_timezone the time zone of a floating UNTIL.
         """
         freq_list = prop.get("FREQ", [])
         if not freq_list:
@@ -534,9 +552,8 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         until_list = prop.get("UNTIL", [])
         until: datetime | None = None
-        if until_list:
-            until_raw = until_list[0]
-            until = to_utc(until_raw) if isinstance(until_raw, (datetime, date)) else None
+        if until_list and isinstance(until_list[0], (datetime, date)):
+            until = anchor_to_utc(until_list[0], floating_timezone)
 
         interval_list = prop.get("INTERVAL", [])
         interval = int(str(interval_list[0])) if interval_list else 1
@@ -654,7 +671,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         pct_val = vtodo.get("percent-complete")
         percent_complete = int(str(pct_val)) if pct_val is not None else None
-        completed_at, _, _ = self._parse_dt_prop(vtodo, "completed")
+        completed_at: datetime | None = self._parse_utc_prop(vtodo, "completed")
 
         return CalEvent(
             uid=text.uid,

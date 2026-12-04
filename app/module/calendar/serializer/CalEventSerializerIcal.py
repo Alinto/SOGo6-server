@@ -234,7 +234,9 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
     def _add_dates_todo(self, vtodo: Todo, event: CalEvent) -> None:
         """Add DTSTART, DUE, DTSTAMP, CREATED, LAST-MODIFIED, RECURRENCE-ID for a VTODO component.
 
-        A VTODO may have no DUE (a task without a due date); the property is then omitted.
+        A VTODO may have no DUE (a task without a due date); the property is then omitted. DUE is later than DTSTART
+        (RFC 5545 §3.8.2.3): a task due at its start is written without DTSTART, unless its rule, its slot or the
+        trigger of its reminders needs it.
         """
         if event.all_day:
             vtodo.add("dtstart", event.require_date_start.date())
@@ -244,6 +246,9 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             vtodo.add("dtstart", event.date_start)
             if event.date_end is not None:
                 vtodo.add("due", event.date_end)
+        start_needed: bool = bool(event.recurrence_rule or event.recurrence_id or event.reminders)
+        if "DUE" in vtodo and vtodo.decoded("DUE") == vtodo.decoded("DTSTART") and not start_needed:
+            del vtodo["DTSTART"]
         vtodo.add("dtstamp", datetime.now(timezone.utc))
         if event.created_at:
             vtodo.add("created", event.created_at)

@@ -250,7 +250,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     # Events - CRUD
     #
     def create_event(self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer) -> CalEvent:
-        """Persist a new event in the calendar and propagate it to local attendees."""
+        """Persist a new event in the calendar and propagate it to local attendees. The UID of another event or task of
+        the calendar is refused, but for an occurrence of its series not detached yet."""
         # get_calendar must resolve as the acting user, not the owner: passing the owner would make
         # get_calendar see "owner accessing their own calendar" and grant full owner permissions,
         # bypassing the acting user's actual ACL rights (see update_event/delete_event, which
@@ -265,6 +266,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         event.calendar_key = source.calendar.key
         if not event.uid:
             event.uid = generate_uuid()
+        elif (source.get_master_event_by_uid(event.uid) if event.recurrence_id is None
+              else source.get_event_by_recurrence_id(event.uid, event.recurrence_id)) is not None:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_DUPLICATE)
         if not event.organizer:
             event.organizer = organizer
         event.validate()
@@ -499,7 +503,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     # Tasks
     #
     def create_task(self, calendar_user: CalendarUser, calendar_key: str, task: CalEvent) -> CalEvent:
-        """Persist a new VTODO in the calendar and return it."""
+        """Persist a new VTODO in the calendar and return it. The UID of another event or task of the calendar is
+        refused."""
         # See create_event: resolve as the acting user, not the owner, or the ACL check is bypassed.
         source: CalendarSource = self.get_calendar(calendar_user.user, calendar_key)
         self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.CREATE)
@@ -513,6 +518,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         task.calendar_key = source.calendar.key
         if not task.uid:
             task.uid = generate_uuid()
+        elif source.get_master_event_by_uid(task.uid) is not None:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_DUPLICATE)
         task.validate()
         try:
             created: CalEvent = source.insert_event(task)

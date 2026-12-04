@@ -307,3 +307,10 @@ def test_normalize_all_day_ignores_timed_event():
     event = _make_event(all_day=False, date_start=start, date_end=start)
     event.normalize_all_day()
     assert event.date_end == start
+
+
+def test_normalize_all_day_keeps_due_date_of_task():
+    start = _dt(2026, 4, 28)
+    task = _make_event(component_type=ComponentType.TASK, all_day=True, date_start=start, date_end=start)
+    task.normalize_all_day()
+    assert task.date_end == start

@@ -40,18 +40,12 @@ def resolve_tz(tz_name: str) -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
-def anchor_to_utc(dt: datetime, default_tz_name: str | None) -> datetime:
-    """Convert a datetime to UTC, anchoring naive (floating) values to ``default_tz_name``.
-
-    A tz-aware value is converted to UTC directly. A naive value is interpreted in
-    ``default_tz_name`` when provided (RFC 5545 floating time anchored to a calendar/user
-    zone), otherwise assumed to be UTC (same behaviour as :func:`to_utc`).
-    """
-    if dt.tzinfo is not None:
-        return dt.astimezone(timezone.utc)
-    if default_tz_name:
+def anchor_to_utc(dt: datetime | date, default_tz_name: str | None) -> datetime:
+    """Convert a datetime or date to UTC as :func:`to_utc` does, but for a naive (floating, RFC 5545 section 3.3.5)
+    datetime: it is read in ``default_tz_name`` when one is given."""
+    if isinstance(dt, datetime) and dt.tzinfo is None and default_tz_name:
         return dt.replace(tzinfo=resolve_tz(default_tz_name)).astimezone(timezone.utc)
-    return dt.replace(tzinfo=timezone.utc)
+    return to_utc(dt)
 
 
 @lru_cache(maxsize=1)

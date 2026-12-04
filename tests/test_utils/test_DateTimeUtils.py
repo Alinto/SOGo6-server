@@ -68,6 +68,10 @@ def test_anchor_unknown_default_tz_falls_back_to_utc():
     assert anchor_to_utc(naive, "Mars/Olympus") == datetime(2026, 6, 1, 10, 0, 0, tzinfo=_UTC)
 
 
+def test_anchor_date_is_midnight_utc():
+    assert anchor_to_utc(date(2026, 6, 1), "Europe/Paris") == datetime(2026, 6, 1, tzinfo=_UTC)
+
+
 def test_combine_in_tz_to_utc_applies_offset():
     # 09:00 wall-clock in Paris (+02:00 in June) = 07:00 UTC
     result = combine_in_tz_to_utc(date(2026, 6, 1), time(9, 0, 0), ZoneInfo("Europe/Paris"))

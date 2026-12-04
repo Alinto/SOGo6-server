@@ -547,3 +547,86 @@ def test_extra_properties(deserializer):
 def test_extra_properties_unfiltered(deserializer, monkeypatch):
     monkeypatch.setattr("app.module.calendar.serializer.CalEventDeserializerIcal.EXTRA_PROPERTIES_PREFIXES", None)
     assert deserializer.deserialize(ICAL_EXTRA).extra_properties == EXTRA | {"GEO": "48.85;2.35"}
+
+
+# ========== Tests for the default time zone ==========
+
+def _component_ics(component, *lines):
+    content = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", f"BEGIN:{component}", "UID:dates@test.com",
+               "DTSTAMP:20261201T080000Z", *lines, f"END:{component}", "END:VCALENDAR", ""]
+    return "\r\n".join(content)
+
+
+def _utc(*args):
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    ("default_timezone", "dtstart", "expected_start", "expected_timezone"),
+    [
+        (None, "DTSTART:20261210T100000", _utc(2026, 12, 10, 10), "UTC"),
+        ("Europe/Paris", "DTSTART:20261210T100000", _utc(2026, 12, 10, 9), "Europe/Paris"),
+        ("Europe/Paris", "DTSTART:20261210T100000Z", _utc(2026, 12, 10, 10), "Europe/Paris"),
+        ("Europe/Paris", "DTSTART;VALUE=DATE:20261210", _utc(2026, 12, 10), "Europe/Paris"),
+        ("Europe/Paris", "DTSTART;TZID=America/New_York:20261210T100000", _utc(2026, 12, 10, 15), "America/New_York"),
+    ],
+)
+def test_default_timezone(default_timezone, dtstart, expected_start, expected_timezone):
+    event = CalEventDeserializerIcal(default_timezone=default_timezone).deserialize(_component_ics("VEVENT", dtstart))
+    assert (event.date_start, event.timezone) == (expected_start, expected_timezone)
+
+
+@pytest.mark.parametrize(
+    ("dtstart", "hour"),
+    # The floating dates of an event are read in its own time zone, else in the default one
+    [("DTSTART:20261210T100000", 9), ("DTSTART;TZID=America/New_York:20261210T100000", 15)],
+)
+def test_default_timezone_floating_recurrence(dtstart, hour):
+    event = CalEventDeserializerIcal(default_timezone="Europe/Paris").deserialize(
+        _component_ics(
+            "VEVENT",
+            dtstart,
+            "RRULE:FREQ=DAILY;UNTIL=20261220T100000",
+            "RDATE:20261225T100000",
+            "EXDATE:20261211T100000",
+        )
+    )
+    assert event.recurrence_rule.until == _utc(2026, 12, 20, hour)
+    assert event.recurrence_rule.additional_dates == [_utc(2026, 12, 25, hour)]
+    assert event.recurrence_exceptions == [_utc(2026, 12, 11, hour)]
+
+
+def test_default_timezone_utc_properties():
+    # CREATED, LAST-MODIFIED and COMPLETED are in UTC (RFC 5545 sections 3.8.7 and 3.8.2.1): a floating one stays as is
+    task = CalEventDeserializerIcal(default_timezone="Europe/Paris").deserialize(
+        _component_ics("VTODO", "CREATED:20261130T090000", "LAST-MODIFIED:20261201T090000", "COMPLETED:20261202T090000")
+    )
+    assert (task.created_at, task.updated_at, task.completed_at) == (
+        _utc(2026, 11, 30, 9),
+        _utc(2026, 12, 1, 9),
+        _utc(2026, 12, 2, 9),
+    )
+
+
+# ========== Tests for the dates of a VTODO ==========
+
+@pytest.mark.parametrize(
+    ("lines", "expected_start", "expected_end", "expected_all_day"),
+    [
+        (["DTSTART:20261210T100000Z", "DUE:20261211T100000Z"], _utc(2026, 12, 10, 10), _utc(2026, 12, 11, 10), False),
+        (["DTSTART:20261210T100000Z", "DURATION:PT2H"], _utc(2026, 12, 10, 10), _utc(2026, 12, 10, 12), False),
+        (["DTSTART:20261210T100000Z"], _utc(2026, 12, 10, 10), None, False),
+        (["DUE:20261211T100000Z"], _utc(2026, 12, 11, 10), _utc(2026, 12, 11, 10), False),
+        (["DUE;VALUE=DATE:20261211"], _utc(2026, 12, 11), _utc(2026, 12, 11), True),
+        (["CREATED:20261130T090000Z"], _utc(2026, 11, 30, 9), None, False),
+        ([], _utc(2026, 12, 1, 8), None, False),
+    ],
+)
+def test_vtodo_dates(deserializer, lines, expected_start, expected_end, expected_all_day):
+    task = deserializer.deserialize(_component_ics("VTODO", *lines))
+    assert (task.date_start, task.date_end, task.all_day) == (expected_start, expected_end, expected_all_day)
+
+
+def test_vtodo_timezone_of_due(deserializer):
+    task = deserializer.deserialize(_component_ics("VTODO", "DUE;TZID=Europe/Paris:20261211T100000"))
+    assert (task.date_end, task.timezone) == (_utc(2026, 12, 11, 9), "Europe/Paris")
