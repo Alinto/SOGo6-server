@@ -241,7 +241,8 @@ def test_create_user_profile_with_admin_defaults(monkeypatch):
     assert preferences["USER_GENERAL"]["SOGO_U_LANGUAGE"] == "French"
     assert preferences["USER_GENERAL"]["SOGO_U_TIMEZONE"] == "Europe/Paris"
     assert preferences["USER_GENERAL"]["SOGO_U_TIME_FORMAT"] == "HH:mm"
-    assert preferences["USER_SECURITY"]["SOGO_U_MFA_ENABLE"] is False
+    #MFA is not a preference anymore (column mfa_method of the user profile)
+    assert "SOGO_U_MFA_ENABLE" not in preferences["USER_SECURITY"]
 
 
 def test_create_user_profile_with_invalid_admin_defaults(monkeypatch):
@@ -251,11 +252,11 @@ def test_create_user_profile_with_invalid_admin_defaults(monkeypatch):
     module = ModuleUserProfile(FakeProcessSettings(), get_default_domain_settings())
 
     module.create_user_profile(FakeUser(), {"USER_GENERAL": {"SOGO_U_TIMEZONE": "Not/A_Timezone"},
-                                            "USER_SECURITY": {"SOGO_U_MFA_ENABLE": True}})
+                                            "USER_SECURITY": {"SOGO_U_PWD_SECOND_MAIL": "backup@example.com"}})
 
     preferences = _inserted_preferences(fake_client)
     assert preferences["USER_GENERAL"]["SOGO_U_TIMEZONE"] == "UTC"
-    assert preferences["USER_SECURITY"]["SOGO_U_MFA_ENABLE"] is True
+    assert preferences["USER_SECURITY"]["SOGO_U_PWD_SECOND_MAIL"] == "backup@example.com"
 
 
 def test_create_user_profile_insert_failed(monkeypatch):

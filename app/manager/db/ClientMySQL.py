@@ -247,6 +247,12 @@ class ClientMySQL(ClientSQL):
             logger.error("Cannot connect to %s reason: %s", self.safe_conn_string, repr(e))
             raise RequestException("MySQL database connection error") from e
 
+    def is_connected(self) -> bool:
+        """
+        Tell if the client holds an open connection
+        """
+        return self.db_conn is not None and bool(self.db_conn.is_connected())
+
     def get_table_info(self, table_name: str) -> OrderedDict | None:
         """
         Return None if the table was not found.

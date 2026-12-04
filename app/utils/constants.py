@@ -108,6 +108,20 @@ TTL_1D = 86400
 TTL_1H =  3600
 TTL_5M =   300
 
+#MFA
+MFA_KIND_CLAIM = "kind"          #Claim of the voucher telling it is an MFA voucher, not a user one
+MFA_KIND       = "mfa"
+MFA_STAGE_CLAIM = "stage"
+MFA_STAGE_VERIFY = "verify"      #The user has a method and must give a code
+MFA_STAGE_ENROLL = "enroll"      #MFA is enforced and the user has no method: must set one up
+MFA_SESSION_PREFIX = "mfa:session:"
+MFA_ENROLL_PREFIX  = "mfa:enroll:"
+MFA_TOTP_USED_PREFIX = "mfa:totp_used:"
+MFA_RL_USER_PREFIX = "mfa:rl:user:"
+MFA_RL_USER_DAY_PREFIX = "mfa:rl:user_day:"
+MFA_RL_DAY_WINDOW = 86400       #Window of the daily per user counter (the max is a domain setting)
+MFA_RL_IP_PREFIX   = "mfa:rl:ip:"
+
 # HTTP LIMITS
 # Hard cap on the HTTP request body size, wired into Flask's MAX_CONTENT_LENGTH at startup.
 # Rejects oversized uploads (e.g. calendar .ics imports) at the WSGI layer before any

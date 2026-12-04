@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Type, Any
 import os
 
-from marshmallow import fields, validate, validates, ValidationError, post_load
+from marshmallow import fields, validate, validates, validates_schema, ValidationError, post_load
 
 from app.config.settings.SogoSchema import SogoSchema
 from app.utils import errors as err
@@ -58,6 +58,15 @@ class AuthSettings(SogoSchema):
         "SOGO_D_LOGIN_MFA": ("SOGO_D_AUTH_TYPE", "plain"),
         "SOGO_D_LOGIN_MFA_METHOD": ("SOGO_D_LOGIN_MFA", True),
         "SOGO_D_LOGIN_MFA_FORCE": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_TOTP_ISSUER": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_VERIFY_TTL": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_ENROLL_TTL": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_MAX_ATTEMPTS": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_RL_USER_MAX": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_RL_USER_WINDOW": ("SOGO_D_LOGIN_MFA", True),
+        "SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX": ("SOGO_D_LOGIN_MFA", True),
 
     }
     is_secret = {"SOGO_D_OPENID_CLIENT_SECRET",}
@@ -106,9 +115,31 @@ class AuthSettings(SogoSchema):
     SOGO_D_PWD_RECOVERY_METHOD = fields.List(fields.String(), validate=validate.ContainsOnly(('secretQuestion', 'secondaryEmail', 'apiCall')))
     SOGO_D_PWD_RECOVERY_FORCE = fields.Boolean(load_default=False, dump_default=False) #Force users to set a recovery method, overwrite SOGO_D_PWD_RECOVERY
     SOGO_D_PWD_RECOVERY_DELAY = fields.Integer(load_default=86400, dump_default=86400,validate=validate.Range(min=0)) #Delay in seconds before the user can ask again for a password recovery, 0 means there's no limit
-    SOGO_D_LOGIN_MFA = fields.Boolean(load_default=True, dump_default=True) #Enable or not users to set a MFA method for password
-    SOGO_D_LOGIN_MFA_METHOD = fields.List(fields.String(), validate=validate.ContainsOnly(('totp',)))
-    SOGO_D_LOGIN_MFA_FORCE = fields.Boolean(load_default=False, dump_default=False) #Force users to set a recovery method, overwrite SOGO_D_PWD_RECOVERY
+    #MFA is active only if SOGO_D_LOGIN_MFA is True AND SOGO_D_LOGIN_MFA_METHOD is not empty.
+    SOGO_D_LOGIN_MFA = fields.Boolean(load_default=True, dump_default=True) #Enable or not users to set a MFA method for the webmail login
+    SOGO_D_LOGIN_MFA_METHOD = fields.List(fields.String(), validate=validate.ContainsOnly(('totp',))) #MFA methods users can choose from. 'external_otp' will be added later
+    SOGO_D_LOGIN_MFA_FORCE = fields.Boolean(load_default=False, dump_default=False) #Force users to set a MFA method: a user without method must set one up at the next login
+    SOGO_D_LOGIN_MFA_TOTP_ISSUER = fields.String(load_default="SOGo", dump_default="SOGo", validate=validate.Length(min=1, max=64)) #Issuer name shown in the authenticator app
+    SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES = fields.Integer(load_default=1, dump_default=1, validate=validate.Range(min=0, max=2)) #Number of expired TOTP codes (previous 30 s steps) still accepted: 0 = current code only
+    SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES = fields.Integer(load_default=1, dump_default=1, validate=validate.Range(min=0, max=2)) #Number of future TOTP codes (next 30 s steps) accepted, for a device clock ahead of the server: 0 = none
+    #MFA security policy. The bounds are mandatory: without them a too high value silently disables the protection.
+    SOGO_D_LOGIN_MFA_VERIFY_TTL = fields.Integer(load_default=300, dump_default=300, validate=validate.Range(min=60, max=900)) #Seconds to type the code after the password
+    SOGO_D_LOGIN_MFA_ENROLL_TTL = fields.Integer(load_default=600, dump_default=600, validate=validate.Range(min=300, max=1800)) #Seconds to set up a method (forced enrollment and pending setup)
+    SOGO_D_LOGIN_MFA_MAX_ATTEMPTS = fields.Integer(load_default=5, dump_default=5, validate=validate.Range(min=1, max=10)) #Wrong codes per login before the user must type the password again
+    SOGO_D_LOGIN_MFA_RL_USER_MAX = fields.Integer(load_default=10, dump_default=10, validate=validate.Range(min=3, max=50)) #Wrong codes per user during SOGO_D_LOGIN_MFA_RL_USER_WINDOW
+    SOGO_D_LOGIN_MFA_RL_USER_WINDOW = fields.Integer(load_default=300, dump_default=300, validate=validate.Range(min=60, max=3600)) #Window of the per user limit, in seconds
+    SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX = fields.Integer(load_default=30, dump_default=30, validate=validate.Range(min=10, max=200)) #Wrong codes per user in 24 h, then blocked until the counter expires or an admin resets the MFA
+
+    @validates_schema
+    def validate_mfa(self, data: dict, **kwargs: dict) -> None:
+        """
+        MFA can't be enforced without any allowed method.
+
+        :raises ValidationError: if SOGO_D_LOGIN_MFA_FORCE is True with an empty SOGO_D_LOGIN_MFA_METHOD
+        """
+        if data.get("SOGO_D_LOGIN_MFA", True) and data.get("SOGO_D_LOGIN_MFA_FORCE", False) \
+                and not data.get("SOGO_D_LOGIN_MFA_METHOD"):
+            raise ValidationError({"SOGO_D_LOGIN_MFA_FORCE": ["MFA cannot be enforced when SOGO_D_LOGIN_MFA_METHOD is empty"]})
 
 class AuthSettingsObj(SettingsObj):
     """
@@ -141,6 +172,15 @@ class AuthSettingsObj(SettingsObj):
     SOGO_D_LOGIN_MFA: bool = True
     SOGO_D_LOGIN_MFA_METHOD: list[str] = []
     SOGO_D_LOGIN_MFA_FORCE: bool = False
+    SOGO_D_LOGIN_MFA_TOTP_ISSUER: str = "SOGo"
+    SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES: int = 1
+    SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES: int = 1
+    SOGO_D_LOGIN_MFA_VERIFY_TTL: int = 300
+    SOGO_D_LOGIN_MFA_ENROLL_TTL: int = 600
+    SOGO_D_LOGIN_MFA_MAX_ATTEMPTS: int = 5
+    SOGO_D_LOGIN_MFA_RL_USER_MAX: int = 10
+    SOGO_D_LOGIN_MFA_RL_USER_WINDOW: int = 300
+    SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX: int = 30
 
 
 class UserSourceSettings(SogoSchema):
