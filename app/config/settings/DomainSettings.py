@@ -328,8 +328,8 @@ class UserSourceSettings(SogoSchema):
     US_DB_PWD_POLICY       = fields.Boolean(load_default=False, dump_default=False) #Policies on password
     US_DB_PWD_LEN_MIN = fields.Integer(load_default=4, dump_default=4,validate=validate.Range(min=1)) #Minimum lenght of password
     US_DB_PWD_LEN_MAX = fields.Integer(load_default=0, dump_default=0,validate=validate.Range(min=0)) #Maximum lenght of password, 0 means no limit
-    US_DB_PWD_UPPERCASE_MIN = fields.Integer(load_default=-1, dump_default=-1,validate=validate.Range(min=-1)) #Minimum number of lowercase letter, 0 means not allowed, -1 means not needed but allowed
-    US_DB_PWD_LOWERCASE_MIN = fields.Integer(load_default=-1, dump_default=-1,validate=validate.Range(min=-1)) #Minimum number of uppercase letter, 0 means not allowed, -1 means not needed but allowed
+    US_DB_PWD_UPPERCASE_MIN = fields.Integer(load_default=-1, dump_default=-1,validate=validate.Range(min=-1)) #Minimum number of uppercase letters, 0 means not allowed, -1 means not needed but allowed
+    US_DB_PWD_LOWERCASE_MIN = fields.Integer(load_default=-1, dump_default=-1,validate=validate.Range(min=-1)) #Minimum number of lowercase letters, 0 means not allowed, -1 means not needed but allowed
     US_DB_PWD_DIGITS_MIN     = fields.Integer(load_default=-1, dump_default=-1,validate=validate.Range(min=-1)) #Minimum number of digits, 0 means not allowed, -1 means not needed but allowed
     US_DB_PWD_SPECIAL_MIN   = fields.Integer(load_default=-1, dump_default=-1,validate=validate.Range(min=-1)) #Minimum number of special char, 0 means not allowed, -1 means not needed but allowed
     US_DB_PWD_SPECIAL_ALLOWED = fields.String(load_default=r'%$&*(){}[]!?\/@#.,:;+=<>-_', dump_default=r'%$&*(){}[]!?\/@#.,:;+=<>-_') #String that contains allowed special character
