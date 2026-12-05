@@ -14,10 +14,10 @@ from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.serializer.UserSerializerDavProps import UserSerializerDavProps
+from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
-from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
@@ -56,9 +56,10 @@ EVENT = {"{DAV:}getcontenttype": "text/calendar; charset=utf-8", "{DAV:}getetag"
 
 
 class FakeCalendarInterface:
-    def __init__(self, calendars=None, objects=None):
+    def __init__(self, calendars=None, objects=None, error=None):
         self.calendars = calendars or {}
         self.objects = objects or {}
+        self.error = error
         self.listed = []
         self.named = []
         self.queries = []
@@ -91,13 +92,20 @@ class FakeCalendarInterface:
         return f"VFREEBUSY {calendar_name} {start.year}-{end.year} {objects}"
 
     def delete_event(self, calendar_name, object_name):
+        self._refuse()
         self.deleted.append((calendar_name, object_name))
 
     def create_event(self, calendar_name, object_name, body, media_type, charset):
+        self._refuse()
         self.written.append(("create", calendar_name, object_name, body, media_type, charset))
 
     def update_event(self, calendar_name, object_name, body, media_type, charset):
+        self._refuse()
         self.written.append(("update", calendar_name, object_name, body, media_type, charset))
+
+    def _refuse(self):
+        if self.error is not None:
+            raise RequestException(error=self.error)
 
 
 def _user():
@@ -188,9 +196,20 @@ def test_calendar():
                     description="Read the calendar and its objects",
                     contained=(DavSupportedPrivilege(privilege=read_free_busy, description="Read the free busy time"),),
                 ),
+                DavSupportedPrivilege(
+                    privilege="{DAV:}write",
+                    description="Write the calendar and its objects",
+                    contained=(
+                        DavSupportedPrivilege(
+                            privilege="{DAV:}write-properties", description="Write the properties of the calendar"
+                        ),
+                        DavSupportedPrivilege(privilege="{DAV:}write-content", description="Replace an object"),
+                        DavSupportedPrivilege(privilege="{DAV:}bind", description="Add an object"),
+                        DavSupportedPrivilege(privilege="{DAV:}unbind", description="Remove an object"),
+                    ),
+                ),
             )
         ),
-        "{DAV:}current-user-privilege-set": DavPrivilegeSet(privileges=("{DAV:}read", read_free_busy)),
         SUPPORTED_REPORT_SET: DavReportSet(
             reports=("{urn:ietf:params:xml:ns:caldav}free-busy-query",) + OBJECT_REPORTS.reports
         ),
@@ -420,3 +439,40 @@ def test_create_member_refused():
     with pytest.raises(BugException):
         home.write(body=b"VCALENDAR", media_type="text/calendar", charset=None)
     assert not interface.written
+
+
+# ========== Tests for the writes refused for lack of rights ==========
+
+
+def test_write_lacking_privilege():
+    interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+    with pytest.raises(DavPrivilegeException) as ex:
+        _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset=None)
+    assert (ex.value.error, ex.value.href, ex.value.privilege) == (
+        err.ERROR_CALENDAR_ACCESS_DENIED,
+        PRINCIPAL + "Calendar/personal/k-event.ics",
+        "{DAV:}write-content",
+    )
+
+
+def test_delete_lacking_privilege():
+    # Removing an object is unbinding it from its calendar (RFC 3744 appendix B)
+    interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+    with pytest.raises(DavPrivilegeException) as ex:
+        _calendar_object(interface).delete()
+    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}unbind")
+
+
+def test_create_lacking_privilege():
+    interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+    with pytest.raises(DavPrivilegeException) as ex:
+        _calendar(interface).create_member(name="new.ics", body=b"VCALENDAR", media_type="text/calendar", charset=None)
+    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}bind")
+
+
+def test_write_refused_otherwise():
+    interface = FakeCalendarInterface(error=err.ERROR_DAV_CALENDAR_DATA_INVALID)
+    with pytest.raises(RequestException) as ex:
+        _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset=None)
+    assert not isinstance(ex.value, DavPrivilegeException)
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_INVALID

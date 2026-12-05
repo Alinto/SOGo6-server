@@ -5,7 +5,8 @@ from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE, DAV_OBJECT_REPORTS
 from app.dav.DavPath import DavPath
 from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavResource import DavResource
-from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
+from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
+from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG, DAV_UNBIND, DAV_WRITE_CONTENT
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -65,18 +66,37 @@ class DavCalendarObjectResource(DavResource):
 
     def write(self, body: bytes, media_type: str, charset: str | None) -> None:
         """Replace the object by the iCalendar received, checked by the interface (see
-        InterfaceDavCalendar.update_event)."""
-        self._calendar_interface.update_event(
-            calendar_name=self._calendar_name,
-            object_name=self._object_name,
-            body=body,
-            media_type=media_type,
-            charset=charset,
-        )
+        InterfaceDavCalendar.update_event).
+
+        :raises DavPrivilegeException: when the calendar module refuses it for lack of rights, naming DAV:write-content
+            on the object (RFC 3744 section 7.1.1)
+        """
+        try:
+            self._calendar_interface.update_event(
+                calendar_name=self._calendar_name,
+                object_name=self._object_name,
+                body=body,
+                media_type=media_type,
+                charset=charset,
+            )
+        except RequestException as ex:
+            if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
+                raise
+            raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_WRITE_CONTENT) from ex
 
     def delete(self) -> None:
-        """Delete the object, with all its events and tasks (see InterfaceDavCalendar.delete_event)."""
-        self._calendar_interface.delete_event(calendar_name=self._calendar_name, object_name=self._object_name)
+        """Delete the object, with all its events and tasks (see InterfaceDavCalendar.delete_event).
+
+        :raises DavPrivilegeException: when the calendar module refuses it for lack of rights, naming DAV:unbind on
+            the calendar of the object (RFC 3744 appendix B)
+        """
+        try:
+            self._calendar_interface.delete_event(calendar_name=self._calendar_name, object_name=self._object_name)
+        except RequestException as ex:
+            if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
+                raise
+            calendar_path: str = DavPath.calendar(account=self._account, name=self._calendar_name)
+            raise DavPrivilegeException(error=ex.error, href=calendar_path, privilege=DAV_UNBIND) from ex
 
     def resources_matching(self, query: DavQueryRequest) -> list[DavResource]:
         """Return the object itself when the query selects it.

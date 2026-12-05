@@ -87,6 +87,11 @@ DAV_PRIVILEGE: str = "{DAV:}privilege"
 DAV_ABSTRACT: str = "{DAV:}abstract"
 DAV_DESCRIPTION: str = "{DAV:}description"
 DAV_READ: str = "{DAV:}read"
+DAV_WRITE: str = "{DAV:}write"
+DAV_WRITE_PROPERTIES: str = "{DAV:}write-properties"
+DAV_WRITE_CONTENT: str = "{DAV:}write-content"
+DAV_BIND: str = "{DAV:}bind"
+DAV_UNBIND: str = "{DAV:}unbind"
 DAV_WRITE_ACL: str = "{DAV:}write-acl"
 CALDAV_READ_FREE_BUSY: str = "{urn:ietf:params:xml:ns:caldav}read-free-busy"
 
@@ -117,6 +122,7 @@ CALDAV_VALID_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}valid-calendar
 CALDAV_VALID_CALENDAR_OBJECT_RESOURCE: str = "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource"
 CALDAV_NO_UID_CONFLICT: str = "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
 CALDAV_ALLOWED_ATTENDEE_CHANGE: str = "{urn:ietf:params:xml:ns:caldav}allowed-attendee-scheduling-object-change"
+# A property of the calendars as well (RFC 4791 section 5.2.5)
 CALDAV_MAX_RESOURCE_SIZE: str = "{urn:ietf:params:xml:ns:caldav}max-resource-size"
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never

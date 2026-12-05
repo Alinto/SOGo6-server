@@ -5,16 +5,20 @@ from app.dav.DavConst import DAV_CALENDAR_REPORTS
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavResource import DavResource
+from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR,
     CALDAV_READ_FREE_BUSY,
+    DAV_BIND,
     DAV_COLLECTION,
-    DAV_CURRENT_USER_PRIVILEGE_SET,
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
+    DAV_UNBIND,
+    DAV_WRITE,
+    DAV_WRITE_CONTENT,
+    DAV_WRITE_PROPERTIES,
 )
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
-from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 from app.utils import errors as err
@@ -37,8 +41,8 @@ class DavCalendarResource(DavResource):
     InterfaceDavCalendar gives them. It keeps the calendar interface to list its objects.
     """
 
-    # Privileges defined on a calendar, all granted to the user: reading, which aggregates the reading of the free
-    # busy time (RFC 3744 section 5.3, RFC 4791 section 6.1.1). Writing comes with the writing of the calendars.
+    # Privileges defined on a calendar: reading, which aggregates the reading of the free busy time, and writing
+    # (RFC 3744 sections 3.2 and 5.3, RFC 4791 section 6.1.1). The ones of the user are among its properties.
     _SUPPORTED_PRIVILEGES: DavSupportedPrivilegeSet = DavSupportedPrivilegeSet(
         privileges=(
             DavSupportedPrivilege(
@@ -48,10 +52,20 @@ class DavCalendarResource(DavResource):
                     DavSupportedPrivilege(privilege=CALDAV_READ_FREE_BUSY, description="Read the free busy time"),
                 ),
             ),
+            DavSupportedPrivilege(
+                privilege=DAV_WRITE,
+                description="Write the calendar and its objects",
+                contained=(
+                    DavSupportedPrivilege(
+                        privilege=DAV_WRITE_PROPERTIES, description="Write the properties of the calendar"
+                    ),
+                    DavSupportedPrivilege(privilege=DAV_WRITE_CONTENT, description="Replace an object"),
+                    DavSupportedPrivilege(privilege=DAV_BIND, description="Add an object"),
+                    DavSupportedPrivilege(privilege=DAV_UNBIND, description="Remove an object"),
+                ),
+            ),
         )
     )
-    # An aggregate privilege is listed with the privileges it holds (RFC 3744 section 5.4)
-    _USER_PRIVILEGES: DavPrivilegeSet = DavPrivilegeSet(privileges=(DAV_READ, CALDAV_READ_FREE_BUSY))
 
     def __init__(
         self,
@@ -110,19 +124,26 @@ class DavCalendarResource(DavResource):
 
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for a name no object is served under, or the errors of
             the iCalendar and of the creation
+        :raises DavPrivilegeException: when the calendar module refuses it for lack of rights, naming DAV:bind on the
+            calendar (RFC 3744 section 7.1.1)
         """
         object_name: str | None = DavPath.calendar_object_name(
             account=self._account, calendar_name=self._name, path=self.path + name
         )
         if object_name is None:
             raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
-        self._calendar_interface.create_event(
-            calendar_name=self._name,
-            object_name=object_name,
-            body=body,
-            media_type=media_type,
-            charset=charset,
-        )
+        try:
+            self._calendar_interface.create_event(
+                calendar_name=self._name,
+                object_name=object_name,
+                body=body,
+                media_type=media_type,
+                charset=charset,
+            )
+        except RequestException as ex:
+            if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
+                raise
+            raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_BIND) from ex
 
     def free_busy_ics(self, start: datetime | None, end: datetime | None, objects: bool) -> str:
         """Return the VCALENDAR of the busy time of the calendar over a time range, a bound None being open, without
@@ -145,11 +166,9 @@ class DavCalendarResource(DavResource):
         return DAV_CALENDAR_REPORTS
 
     def _own_properties(self) -> dict[str, DavPropValue]:
-        """Return the properties of the calendar, then the privileges, reading only so that clients show the calendar
-        read only."""
+        """Return the properties of the calendar, then the privileges defined on it."""
         properties: dict[str, DavPropValue] = dict(self._properties)
         properties[DAV_SUPPORTED_PRIVILEGE_SET] = DavCalendarResource._SUPPORTED_PRIVILEGES
-        properties[DAV_CURRENT_USER_PRIVILEGE_SET] = DavCalendarResource._USER_PRIVILEGES
         return properties
 
     def _resource_types(self) -> tuple[str, ...]:

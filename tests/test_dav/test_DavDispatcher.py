@@ -10,6 +10,7 @@ from app.dav.DavDispatcher import DavDispatcher
 from app.dav.model.DavRequest import DavRequest
 from app.dav.model.DavResponse import DavResponse
 from app.manager.dav.protocol.DavFilterException import DavFilterException
+from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
 from app.utils import constants as cs
 from app.utils import errors as err
@@ -155,3 +156,15 @@ def test_calendar_object_refused_named_in_body(error, status, condition):
     response = _dispatch(FakePropfindHandler(error=error), DavRequest("PROPFIND", ""))
     assert response.status == status
     assert condition in response.body
+
+
+def test_privilege_lacking_named_in_body():
+    exception = DavPrivilegeException(
+        error=err.ERROR_CALENDAR_ACCESS_DENIED, href="/dav/alice@example.org/Calendar/k-ics/", privilege="{DAV:}bind"
+    )
+    response = _dispatch(FakePropfindHandler(exception=exception), DavRequest("PROPFIND", ""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert (
+        b"<D:need-privileges><D:resource><D:href>/dav/alice@example.org/Calendar/k-ics/</D:href>"
+        b"<D:privilege><D:bind /></D:privilege></D:resource></D:need-privileges>"
+    ) in response.body

@@ -7,6 +7,7 @@ from http import HTTPStatus
 from app.dav.DavConst import DAV_AUTH_CHALLENGE, DAV_XML_CONTENT_TYPE
 from app.dav.model.DavResponse import DavResponse
 from app.manager.dav.protocol.DavFilterException import DavFilterException
+from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_ALLOWED_ATTENDEE_CHANGE,
     CALDAV_MAX_RESOURCE_SIZE,
@@ -30,7 +31,6 @@ from app.utils.logger.logger import logger_dav
 if TYPE_CHECKING:
     from app.dav.handler.DavHandler import DavHandler
     from app.dav.model.DavRequest import DavRequest
-    from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
 
 
 class DavDispatcher:
@@ -92,9 +92,13 @@ class DavDispatcher:
             condition: str | None = DavDispatcher._CONDITIONS.get(ex.error)
             if condition is None:
                 return DavResponse(status=status)
-            refused_filter: DavRefusedFilter | None = ex.refused if isinstance(ex, DavFilterException) else None
+            error: DavError = DavError(condition=condition)
+            if isinstance(ex, DavFilterException):
+                error = DavError(condition=condition, refused_filter=ex.refused)
+            elif isinstance(ex, DavPrivilegeException):
+                error = DavError(condition=condition, href=ex.href, privilege=ex.privilege)
             return DavResponse(
                 status=status,
                 headers={"Content-Type": DAV_XML_CONTENT_TYPE},
-                body=self._error_serializer.serialize(DavError(condition=condition, refused_filter=refused_filter)),
+                body=self._error_serializer.serialize(error),
             )

@@ -626,10 +626,10 @@ check_contains "members" "$(hrefs)" "${HOME_PATH}personal/"
 check_equal "resourcetype" "$(prop_names "$CAL_PATH" resourcetype)" "D:collection C:calendar"
 
 step "13. Calendars - properties"
-info "The properties clients show or need to sync. No write privilege: the clients show the calendar read only."
+info "The properties clients show or need to sync. The objects are written, not the properties of the calendar."
 
 CODE=$(propfind "$CAL_PATH" 0 D:displayname C:calendar-description IC:calendar-color CS:getctag \
-    C:supported-calendar-component-set C:calendar-timezone D:current-user-privilege-set)
+    C:supported-calendar-component-set C:calendar-timezone D:current-user-privilege-set C:max-resource-size)
 check_code "PROPFIND of the calendar" "$CODE" "207"
 check_equal "displayname" "$(prop "$CAL_PATH" displayname)" "DAV tests & <checks>"
 check_equal "calendar-description" "$(prop "$CAL_PATH" calendar-description)" "Created by the functional test script of the DAV server"
@@ -637,14 +637,13 @@ check_contains "calendar-color" "$(prop "$CAL_PATH" calendar-color | tr 'a-f' 'A
 check_contains "components" "$(xpath "//*[local-name()='comp']/@name" | tr '\n' ' ')" 'name="VEVENT"'
 check_contains "components" "$(xpath "//*[local-name()='comp']/@name" | tr '\n' ' ')" 'name="VTODO"'
 check_contains "calendar-timezone" "$(prop "$CAL_PATH" calendar-timezone)" "TZID:Europe/Paris"
-PRIVILEGES=$(prop_names "$CAL_PATH" current-user-privilege-set)
-check_contains "privileges" "$PRIVILEGES" "D:read"
-check_contains "privileges" "$PRIVILEGES" "C:read-free-busy"
-check_not_contains "privileges" "$PRIVILEGES" "D:write"
+PRIVILEGES=$(prop_names "$CAL_PATH" current-user-privilege-set | tr ' ' '\n' | grep -v '^D:privilege$' | tr '\n' ' ')
+check_equal "privileges" "$PRIVILEGES" "D:read C:read-free-busy D:write-content D:bind D:unbind "
+check_equal "max-resource-size" "$(prop "$CAL_PATH" max-resource-size)" "1048576"
 CTAG_EMPTY=$(prop "$CAL_PATH" getctag)
 [ -n "$CTAG_EMPTY" ] && ok "getctag is set ($CTAG_EMPTY)" || fail "getctag is empty"
 
-tb_do "Thunderbird subscribes to the empty calendar" open "$DAV$CAL_PATH"
+tb_check "Thunderbird subscribes to the empty calendar, which it can write" "read_only=false" open "$DAV$CAL_PATH"
 tb_check "Thunderbird - empty calendar" "" events "$DAV$CAL_PATH" "$FROM" "$TO"
 
 # -- 6. REPORTS ----------------------------------------------------------------
