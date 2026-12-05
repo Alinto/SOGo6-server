@@ -27,7 +27,7 @@ OPTIONS:
               Without this flag, it is kept so you can inspect the created data.
   -i          Interactive mode: pause before each test section.
               Press SPACE to continue, Q to quit.
-  -n          No Thunderbird: skip its readings.
+  -n          No Thunderbird: skip its readings and writings.
   -h, --help  Show this help message and exit.
 
 POSITIONAL ARGUMENTS:
@@ -36,7 +36,7 @@ POSITIONAL ARGUMENTS:
   username    Test account  (default: sogo-tests1@example.org)
   password    Password      (default: sogo)
 
-Thunderbird is started headless on a temporary profile, removed at the end. Its readings are skipped when it is
+Thunderbird is started headless on a temporary profile, removed at the end. Its checks are skipped when it is
 not installed; THUNDERBIRD names its binary when it is not in a usual place.
 
 TEST COVERAGE:
@@ -51,7 +51,8 @@ TEST COVERAGE:
    9  Tasks
   10  Changes: what a client syncs after a change, a deletion and a creation
   11  Deletion over DAV: conditions of the request, an event, a series with a moved occurrence, a task
-  12  Writing over DAV: creation and replacement of an event, guests, tasks, refused objects, the default calendar
+  12  Writing over DAV: creation and replacement of an event, guests, tasks, refused objects, the default calendar,
+      the writes of Thunderbird
 EOF
     exit 0
 }
@@ -1277,9 +1278,39 @@ END:VEVENT" -H "If-None-Match: *")
     check_code "GET of the deleted object under $root" "$CODE" "404"
 done
 
+step "33. Writing - Thunderbird"
+info "Thunderbird writes in a calendar it shows writable: it creates, moves and deletes an event, and answers an invitation."
+
+# Without Thunderbird nothing is written: the REST and DAV readings would wait for its events
+if $USE_THUNDERBIRD; then
+    TB_UID="thunderbird-$CAL_KEY"
+    tb_check "Thunderbird creates an event" "PUT 201" \
+        create "$DAV$CAL_PATH" "$TB_UID" 20370627T080000Z 20370627T090000Z "Created by Thunderbird"
+    check_events "event created by Thunderbird" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z
+Created by Thunderbird|20370627T080000Z|20370627T090000Z"
+    tb_check "Thunderbird moves the event" "PUT 204" \
+        modify "$DAV$CAL_PATH" "$TB_UID" 20370628T080000Z 20370628T093000Z "Moved by Thunderbird"
+    check_events "event moved by Thunderbird" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z
+Moved by Thunderbird|20370628T080000Z|20370628T093000Z"
+    tb_check "Thunderbird deletes the event" "DELETE 204" delete "$DAV$CAL_PATH" "$TB_UID"
+    check_events "event deleted by Thunderbird" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z"
+
+    tb_check "Thunderbird answers the invitation" "PUT 204" \
+        answer "$DAV$CAL_PATH" "invitation-$CAL_KEY" "$USER" TENTATIVE
+    CODE=$(dav GET "${CAL_PATH}invitation.ics")
+    check_code "GET of the invitation" "$CODE" "200"
+    check_contains "answer of the user" "$(unfold < "$TMPFILE" | grep "mailto:$USER")" "PARTSTAT=TENTATIVE"
+    check_contains "reminder of the user, kept" "$(body)" "TRIGGER:-PT5M"
+else
+    skip "writes of Thunderbird"
+fi
+
 # -- END -----------------------------------------------------------------------
 
-step "33. Delete - test calendar"
+step "34. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

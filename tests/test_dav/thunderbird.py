@@ -8,7 +8,13 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     events <url> <from> <to>    "title|start|end" of its events, occurrences included, between two days (YYYYMMDD)
     tasks <url>                 "title|start|due|status|percent" of its tasks
     details <url> <title>       "name=value" lines of the first item with this title
+    create <url> <uid> <start> <end> <title>    create an event, dates in UTC (YYYYMMDDTHHMMSSZ)
+    modify <url> <uid> <start> <end> <title>    change the dates and the title of an event
+    delete <url> <uid>                          delete an event
+    answer <url> <uid> <mail> <status>          answer an invitation as the attendee of this address
     requests                    "METHOD status" of the requests sent since the last call
+
+The writes answer the "METHOD status" of the PUT and DELETE they sent.
 
 The account is read from DAV_USER and DAV_PASSWORD. Exit code 3 when Thunderbird is not found (set THUNDERBIRD to
 its binary if it is not in a usual place). Thunderbird runs on a temporary profile, removed at the end.
@@ -63,6 +69,7 @@ PREFS = {
 LIBRARY = r"""
 if (!globalThis.dav) {
   const { cal } = ChromeUtils.importESModule("resource:///modules/calendar/calUtils.sys.mjs");
+  const { CalEvent } = ChromeUtils.importESModule("resource:///modules/CalEvent.sys.mjs");
   const dav = { requests: [], lastRequest: 0, prefix: null, calendars: {} };
   Services.obs.addObserver({ observe(subject) {
     const channel = subject.QueryInterface(Ci.nsIHttpChannel);
@@ -72,16 +79,69 @@ if (!globalThis.dav) {
     }
   } }, "http-on-examine-response");
 
-  // Wait for the end of a sync: requests were answered, then none for a while.
+  // Wait for the end of a sync or a write: requests were answered, then none for a while.
   dav.wait = (start) => new Promise((resolve, reject) => {
     const began = Date.now();
-    start();
+    let failed = false;
+    let failure = null;
+    Promise.resolve().then(start).catch((error) => { failed = true; failure = error; });
     const timer = window.setInterval(() => {
       const now = Date.now();
-      if (dav.lastRequest >= began && now - dav.lastRequest > 1500) { window.clearInterval(timer); resolve([]); }
-      else if (now - began > 45000) { window.clearInterval(timer); reject("no answer to the sync"); }
+      if (failed) { window.clearInterval(timer); reject(failure); }
+      else if (dav.lastRequest >= began && now - dav.lastRequest > 1500) { window.clearInterval(timer); resolve([]); }
+      else if (now - began > 45000) { window.clearInterval(timer); reject("no answer from the server"); }
     }, 100);
   });
+
+  // Run a change of a calendar and return the PUT and DELETE it sent.
+  dav.write = async (change) => {
+    const first = dav.requests.length;
+    await dav.wait(change);
+    return dav.requests.splice(first).filter((request) => /^(PUT|DELETE) /.test(request));
+  };
+
+  dav.item = async (url, uid) => {
+    const item = await dav.calendars[url].getItem(uid);
+    if (!item) { throw "no item " + uid; }
+    return item;
+  };
+
+  dav.create = (url, uid, start, end, title) => {
+    const event = new CalEvent();
+    event.id = uid;
+    event.title = title;
+    event.startDate = cal.createDateTime(start);
+    event.endDate = cal.createDateTime(end);
+    return dav.write(() => dav.calendars[url].addItem(event));
+  };
+
+  dav.modify = async (url, uid, start, end, title) => {
+    const item = await dav.item(url, uid);
+    const changed = item.clone();
+    changed.title = title;
+    changed.startDate = cal.createDateTime(start);
+    changed.endDate = cal.createDateTime(end);
+    return dav.write(() => dav.calendars[url].modifyItem(changed, item));
+  };
+
+  dav.remove = async (url, uid) => {
+    const item = await dav.item(url, uid);
+    return dav.write(() => dav.calendars[url].deleteItem(item));
+  };
+
+  // As the invitation bar of Thunderbird: the status of the attendee, and the attendee who answered.
+  dav.answer = async (url, uid, mail, status) => {
+    const item = await dav.item(url, uid);
+    const changed = item.clone();
+    const attendee = changed.getAttendees().find((a) => a.id.toLowerCase() == "mailto:" + mail.toLowerCase());
+    if (!attendee) { throw "no attendee " + mail; }
+    const answer = attendee.clone();
+    answer.participationStatus = status;
+    changed.removeAttendee(attendee);
+    changed.addAttendee(answer);
+    changed.setProperty("X-MOZ-INVITED-ATTENDEE", answer.id);
+    return dav.write(() => dav.calendars[url].modifyItem(changed, item));
+  };
 
   dav.open = async (url, user, password) => {
     const uri = Services.io.newURI(url);
@@ -293,6 +353,12 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("events", *rest.split(" "))
     if command == "details":
         return thunderbird.call("details", *rest.split(" ", 1))
+    if command in ("create", "modify"):
+        return thunderbird.call(command, *rest.split(" ", 4))
+    if command == "delete":
+        return thunderbird.call("remove", *rest.split(" "))
+    if command == "answer":
+        return thunderbird.call("answer", *rest.split(" "))
     if command == "requests":
         return thunderbird.call("takeRequests")
     raise RuntimeError(f"unknown command {command}")
