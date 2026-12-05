@@ -52,7 +52,7 @@ TEST COVERAGE:
   10  Changes: what a client syncs after a change, a deletion and a creation
   11  Deletion over DAV: conditions of the request, an event, a series with a moved occurrence, a task
   12  Writing over DAV: creation and replacement of an event, guests, tasks, refused objects, the default calendar,
-      the writes of Thunderbird
+      the writes of Thunderbird, series over a change of time
 EOF
     exit 0
 }
@@ -1308,9 +1308,46 @@ else
     skip "writes of Thunderbird"
 fi
 
+step "34. Writing - series over a change of time"
+info "A series is computed in the time zone of its start (RFC 5545 section 3.3.10): started in winter, it keeps its local time in summer, on the local day of BYDAY."
+
+CODE=$(put "${CAL_PATH}monthly-paris.ics" "BEGIN:VEVENT
+UID:monthly-paris-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:Paris at 10:00
+DTSTART;TZID=Europe/Paris:20370302T100000
+DTEND;TZID=Europe/Paris:20370302T110000
+RRULE:FREQ=MONTHLY;COUNT=5
+END:VEVENT")
+check_code "PUT of a series started in winter in Paris" "$CODE" "201"
+CODE=$(put "${CAL_PATH}monday-new-york.ics" "BEGIN:VEVENT
+UID:monday-new-york-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:New York on Mondays at 21:00
+DTSTART;TZID=America/New_York:20370105T210000
+DTEND;TZID=America/New_York:20370105T220000
+RRULE:FREQ=MONTHLY;BYDAY=1MO;COUNT=7
+END:VEVENT")
+check_code "PUT of a series on the first Monday evening in New York" "$CODE" "201"
+CODE=$(dav GET "${CAL_PATH}monthly-paris.ics")
+check_contains "series written in its time zone" "$(unfold < "$TMPFILE")" "DTSTART;TZID=Europe/Paris:20370302T100000"
+
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "series over a change of time" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z
+Paris at 10:00|20370602T080000Z|20370602T090000Z
+Paris at 10:00|20370702T080000Z|20370702T090000Z
+New York on Mondays at 21:00|20370602T010000Z|20370602T020000Z
+New York on Mondays at 21:00|20370707T010000Z|20370707T020000Z"
+
+for name in monthly-paris monday-new-york; do
+    CODE=$(dav DELETE "${CAL_PATH}$name.ics")
+    check_code "DELETE of $name" "$CODE" "204"
+done
+
 # -- END -----------------------------------------------------------------------
 
-step "34. Delete - test calendar"
+step "35. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

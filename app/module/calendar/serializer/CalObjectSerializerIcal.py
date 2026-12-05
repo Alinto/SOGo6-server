@@ -27,9 +27,9 @@ class CalObjectSerializerIcal(CalEventsSerializer[str]):
     section 3.8.7.2), not the time it is written, so that the object reads the same until its next write.
 
     The DTSTART and DTEND or DUE of a component at a time are written in the time zone of its event, with its
-    VTIMEZONE: CalEventSerializerIcal, which the other writers share, keeps them in UTC. A series stays in UTC:
-    RruleEngine expands it in UTC, and a client expanding it in its time zone would not find the EXDATE and
-    RECURRENCE-ID of the other season.
+    VTIMEZONE: CalEventSerializerIcal, which the other writers share, keeps them in UTC. A client then computes the
+    occurrences of a series in this time zone, as RruleEngine does, and finds its EXDATE and RECURRENCE-ID, written in
+    UTC, in every season.
     """
 
     def __init__(self, events_serializer: CalEventsSerializerIcal) -> None:
@@ -42,7 +42,7 @@ class CalObjectSerializerIcal(CalEventsSerializer[str]):
             if event.updated_at is not None:
                 del component["DTSTAMP"]
                 component.add("dtstamp", event.updated_at)
-            if not event.all_day and event.recurrence_rule is None:
+            if not event.all_day:
                 self._localize(component=component, tz_name=event.timezone)
             vcalendar.add_component(component)
         EnvelopeIcal.add_timezones(vcalendar)

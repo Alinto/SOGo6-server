@@ -114,7 +114,8 @@ def test_timezone_of_the_event(component_type, end):
     assert not [line for line in ics.splitlines() if line.startswith("RDATE") and "," in line]
 
 
-def test_series_in_utc():
+def test_series_in_its_time_zone():
+    # A client computes the occurrences in the time zone of the start, as the calendar module does
     series = CalEvent(
         uid="weekly@example.org",
         title="Weekly",
@@ -122,7 +123,9 @@ def test_series_in_utc():
         date_end=datetime(2026, 11, 2, 10, tzinfo=_UTC),
         timezone="Europe/Paris",
         recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY),
+        recurrence_exceptions=[datetime(2027, 4, 5, 8, tzinfo=_UTC)],
     )
     ics = _serialize([series])
-    assert "DTSTART:20261102T090000Z" in ics
-    assert "VTIMEZONE" not in ics
+    assert "DTSTART;TZID=Europe/Paris:20261102T100000" in ics
+    assert "TZID:Europe/Paris" in ics
+    assert "EXDATE:20270405T080000Z" in ics

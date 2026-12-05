@@ -464,3 +464,112 @@ def test_get_max_date_until_last_occurrence_before_until(engine):
         rule=_rule(RecurrenceFrequency.WEEKLY, by_day=["MO"], until=until),
     )
     assert engine.get_max_date(master) == _dt(2026, 3, 23, 10)
+
+
+# ========== Tests for the time zone of the series ==========
+
+
+def _zoned(dtstart, dtend, tz, rule, exceptions=None, all_day=False):
+    return CalEvent(
+        uid="zoned@test",
+        title="Zoned",
+        date_start=dtstart,
+        date_end=dtend,
+        timezone=tz,
+        all_day=all_day,
+        recurrence_rule=rule,
+        recurrence_exceptions=exceptions or [],
+    )
+
+
+def test_zoned_keeps_local_time_over_dst(engine):
+    # Mondays at 10:00 in Paris: 09:00Z in winter, 08:00Z in summer (RFC 5545 section 3.3.10)
+    master = _zoned(_dt(2026, 11, 2, 9), _dt(2026, 11, 2, 10), "Europe/Paris", _rule(RecurrenceFrequency.WEEKLY))
+    starts = [e.date_start for e in engine.expand(master, _dt(2027, 4, 1, 0), _dt(2027, 4, 13, 0))]
+    assert starts == [_dt(2027, 4, 5, 8), _dt(2027, 4, 12, 8)]
+
+
+def test_zoned_byday_on_local_day(engine):
+    # Mondays at 21:00 in New York: already Tuesday in UTC
+    master = _zoned(
+        _dt(2026, 11, 3, 2), _dt(2026, 11, 3, 3), "America/New_York", _rule(RecurrenceFrequency.WEEKLY, by_day=["MO"])
+    )
+    starts = [e.date_start for e in engine.expand(master, _dt(2026, 11, 1, 0), _dt(2026, 11, 12, 0))]
+    assert starts == [_dt(2026, 11, 3, 2), _dt(2026, 11, 10, 2)]
+
+
+def test_zoned_exdate_in_summer(engine):
+    # A client excludes the summer occurrence at its local time, 08:00Z
+    master = _zoned(
+        _dt(2026, 11, 2, 9),
+        _dt(2026, 11, 2, 10),
+        "Europe/Paris",
+        _rule(RecurrenceFrequency.WEEKLY),
+        exceptions=[_dt(2027, 4, 5, 8)],
+    )
+    starts = [e.date_start for e in engine.expand(master, _dt(2027, 4, 1, 0), _dt(2027, 4, 13, 0))]
+    assert starts == [_dt(2027, 4, 12, 8)]
+
+
+def test_zoned_max_date_over_dst(engine):
+    master = _zoned(
+        _dt(2027, 3, 22, 9), _dt(2027, 3, 22, 10), "Europe/Paris", _rule(RecurrenceFrequency.WEEKLY, count=2)
+    )
+    assert engine.get_max_date(master) == _dt(2027, 3, 29, 9)
+
+
+def test_zoned_all_day_stays_on_its_days(engine):
+    # An all-day series is stored at midnight UTC, whatever its time zone
+    master = _zoned(
+        _dt(2026, 11, 2, 0), _dt(2026, 11, 3, 0), "Europe/Paris", _rule(RecurrenceFrequency.WEEKLY), all_day=True
+    )
+    starts = [e.date_start for e in engine.expand(master, _dt(2027, 4, 1, 0), _dt(2027, 4, 13, 0))]
+    assert starts == [_dt(2027, 4, 5, 0), _dt(2027, 4, 12, 0)]
+
+
+def test_zoned_yearly_on_new_year_east_of_utc(engine):
+    # January 1st at 00:30 in Paris is still December 31st in UTC
+    master = _zoned(
+        datetime(2025, 12, 31, 23, 30, tzinfo=_UTC),
+        datetime(2026, 1, 1, 0, 30, tzinfo=_UTC),
+        "Europe/Paris",
+        _rule(RecurrenceFrequency.YEARLY),
+    )
+    end = datetime(2026, 12, 31, 23, 59, tzinfo=_UTC)
+    starts = [e.date_start for e in engine.expand(master, _dt(2026, 12, 1, 0), end)]
+    assert starts == [datetime(2026, 12, 31, 23, 30, tzinfo=_UTC)]
+
+
+def test_zoned_nonexistent_time_kept(engine):
+    # 02:30 does not exist in Paris on March 29th, 2037: the occurrence is at 03:30 with the offset before the gap
+    # (RFC 5545 section 3.3.5), and counted, as Thunderbird does
+    master = _zoned(
+        datetime(2037, 3, 27, 1, 30, tzinfo=_UTC),
+        datetime(2037, 3, 27, 2, tzinfo=_UTC),
+        "Europe/Paris",
+        _rule(RecurrenceFrequency.DAILY, count=4),
+    )
+    starts = [e.date_start for e in engine.expand(master, _dt(2037, 3, 26, 0), _dt(2037, 4, 2, 0))]
+    assert starts == [
+        datetime(2037, 3, 27, 1, 30, tzinfo=_UTC),
+        datetime(2037, 3, 28, 1, 30, tzinfo=_UTC),
+        datetime(2037, 3, 29, 1, 30, tzinfo=_UTC),
+        datetime(2037, 3, 30, 0, 30, tzinfo=_UTC),
+    ]
+
+
+def test_zoned_hourly_over_spring_gap(engine):
+    # 02:00 does not exist in Paris on March 29th, 2037: it gives the instant of 03:00, kept once, and counted, as
+    # Thunderbird does
+    master = _zoned(
+        datetime(2037, 3, 29, 0, tzinfo=_UTC),
+        datetime(2037, 3, 29, 0, 30, tzinfo=_UTC),
+        "Europe/Paris",
+        _rule(RecurrenceFrequency.HOURLY, count=4),
+    )
+    occurrences = engine.expand(master, _dt(2037, 3, 28, 0), _dt(2037, 3, 30, 0))
+    assert [e.recurrence_id for e in occurrences] == [
+        datetime(2037, 3, 29, 0, tzinfo=_UTC),
+        datetime(2037, 3, 29, 1, tzinfo=_UTC),
+        datetime(2037, 3, 29, 2, tzinfo=_UTC),
+    ]

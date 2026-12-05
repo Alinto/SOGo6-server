@@ -4,12 +4,12 @@ import dataclasses
 from calendar import isleap as _isleap  # pylint: disable=no-name-in-module
 from calendar import monthrange as _monthrange  # pylint: disable=no-name-in-module
 from datetime import date as _date
-from datetime import datetime, timedelta
+from datetime import MAXYEAR, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.module.calendar.CalendarConst import MAX_RRULE_EXPANSION_YEARS
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
-from app.utils.datetime.DateTimeUtils import to_utc
+from app.utils.datetime.DateTimeUtils import to_tz, to_utc
 from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
@@ -28,6 +28,10 @@ _WEEKDAY_COUNT = len(_WEEKDAY_MAP.keys())
 class RruleEngine:
     """
     Expands a recurring CalEvent into individual occurrences within a UTC date range.
+
+    The dates given and returned are in UTC. A series at a time is computed in the time zone of its event, as RFC 5545
+    section 3.3.10 requires: an occurrence keeps the time of day and the weekday of the start, whatever the offset of
+    the zone at its date.
 
     Supports all FREQ values, INTERVAL, UNTIL, COUNT, BYDAY (with positional prefixes),
     BYMONTHDAY, BYMONTH, BYYEARDAY, BYWEEKNO, BYSETPOS, BYHOUR, BYMINUTE, BYSECOND,
@@ -66,7 +70,11 @@ class RruleEngine:
                 if ov.recurrence_id is not None:
                     override_map[self._normalize_dt(ov.recurrence_id)] = ov
 
-        occurrence_starts: list[datetime] = self._generate_dates(rule, master.require_date_start, end)
+        # Two local times may give one instant, as the hour skipped in spring and the next one: it is kept once
+        # (RFC 5545 section 3.8.5.3)
+        occurrence_starts: list[datetime] = list(
+            dict.fromkeys(self._normalize_dt(occ) for occ in self._generate_dates(rule, self._local_start(master), end))
+        )
 
         result: list[CalEvent] = []
         for occ_start in occurrence_starts:
@@ -76,11 +84,10 @@ class RruleEngine:
             if occ_end is not None and occ_end < start:
                 continue
 
-            occ_key: datetime = self._normalize_dt(occ_start)
-            if occ_key in override_map:
+            if occ_start in override_map:
                 # RFC 5545 §3.8.4.4: a RECURRENCE-ID override replaces the slot,
                 # even if the slot is also listed in EXDATE.
-                override_event: CalEvent = override_map[occ_key]
+                override_event: CalEvent = override_map[occ_start]
                 # A task override with no due date has no end, so it always overlaps the lower bound.
                 if (
                     override_event.date_end is None or override_event.date_end >= start
@@ -120,10 +127,10 @@ class RruleEngine:
         # _generate_dates call cannot run away - COUNT will normally stop earlier.
         hard_limit: datetime = master.require_date_start + timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
         limit: datetime = rule.until if rule.until is not None else hard_limit
-        dates: list[datetime] = self._generate_dates(rule, master.require_date_start, limit)
+        dates: list[datetime] = self._generate_dates(rule, self._local_start(master), limit)
         if not dates:
             return master.date_end
-        return dates[-1] + master.duration
+        return self._normalize_dt(dates[-1]) + master.duration
 
     # Date generation
 
@@ -434,8 +441,10 @@ class RruleEngine:
         """
         dates: list[datetime] = []
         year: int = dtstart.year
+        # The local year of the limit may be the next one, east of UTC: the dates after it are filtered below
+        last_year: int = min(until.year + 1, MAXYEAR)
 
-        while year <= until.year and len(dates) < _MAX_OCCURRENCES:
+        while year <= last_year and len(dates) < _MAX_OCCURRENCES:
             if rule.by_week_no:
                 year_matches: list[datetime] = self._year_matches_byweekno(rule, year, dtstart)
             elif rule.by_year_day:
@@ -549,6 +558,14 @@ class RruleEngine:
         return matches
 
     # Helpers
+
+    @staticmethod
+    def _local_start(master: CalEvent) -> datetime:
+        """Return the start of a series in the time zone of its event, where its occurrences are computed. An all-day
+        series stays in UTC, where its days are stored at midnight."""
+        if master.all_day:
+            return master.require_date_start
+        return to_tz(master.require_date_start, master.timezone)
 
     @staticmethod
     def _normalize_dt(dt: datetime) -> datetime:
