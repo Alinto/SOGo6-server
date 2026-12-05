@@ -37,6 +37,9 @@ EXTRA_PROPERTIES_PREFIXES: tuple[str, ...] | None = ("X-",)
 # (RFC 4791 section 5.3.2.1).
 MAX_EVENT_ICS_BYTES: int = 1024 * 1024
 
+# Maximum number of modified occurrences in such a calendar object: each one is a write of the calendar module.
+MAX_EVENT_ICS_OCCURRENCES: int = 500
+
 # Maximum size in bytes for a downloaded ICS feed.
 MAX_ICS_BYTES: int = 10 * 1024 * 1024
 

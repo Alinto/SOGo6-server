@@ -52,7 +52,7 @@ TEST COVERAGE:
   10  Changes: what a client syncs after a change, a deletion and a creation
   11  Deletion over DAV: conditions of the request, an event, a series with a moved occurrence, a task
   12  Writing over DAV: creation and replacement of an event, guests, tasks, refused objects, the default calendar,
-      the writes of Thunderbird, series over a change of time
+      the writes of Thunderbird, series over a change of time, the occurrences of a series
 EOF
     exit 0
 }
@@ -1210,7 +1210,7 @@ CODE=$(req -X PATCH "$BASE/events/$EVT_KEY" -H "$H_JSON" -H "$H_AUTH" \
     -d '{"recurrence_id": "2037-06-11T07:00:00Z", "date_start": "2037-06-12T07:00:00Z", "date_end": "2037-06-12T08:00:00Z"}')
 check_code "PATCH /events one occurrence moved" "$CODE" "200"
 CODE=$(put "$CAL_PATH$EVT_UID.ics" "${WRITTEN/written-$CAL_KEY/$EVT_UID}")
-check_code "PUT of a series with a moved occurrence" "$CODE" "403"
+check_code "PUT of the series without its moved occurrence nor its EXDATE" "$CODE" "403"
 CODE=$(dav DELETE "$CAL_PATH$EVT_UID.ics")
 check_code "DELETE of the series" "$CODE" "204"
 
@@ -1345,9 +1345,56 @@ for name in monthly-paris monday-new-york; do
     check_code "DELETE of $name" "$CODE" "204"
 done
 
+step "35. Writing - an occurrence of a series"
+info "A series is written with its modified occurrences, as \"this occurrence\" of the REST API. Thunderbird moves one, and deletes another one, which leaves an EXDATE."
+
+CODE=$(put "${CAL_PATH}weekly-occurrences.ics" "BEGIN:VEVENT
+UID:weekly-occurrences-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:Weekly
+DTSTART;TZID=Europe/Paris:20370602T090000
+DTEND;TZID=Europe/Paris:20370602T100000
+RRULE:FREQ=WEEKLY;COUNT=3
+END:VEVENT
+BEGIN:VEVENT
+UID:weekly-occurrences-$CAL_KEY
+DTSTAMP:20370101T000000Z
+RECURRENCE-ID;TZID=Europe/Paris:20370609T090000
+SUMMARY:Weekly moved
+DTSTART;TZID=Europe/Paris:20370609T110000
+DTEND;TZID=Europe/Paris:20370609T120000
+END:VEVENT")
+check_code "PUT of a series with a modified occurrence" "$CODE" "201"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "series with a modified occurrence" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z
+Weekly|20370602T070000Z|20370602T080000Z
+Weekly moved|20370609T090000Z|20370609T100000Z
+Weekly|20370616T070000Z|20370616T080000Z"
+
+if $USE_THUNDERBIRD; then
+    tb_check "Thunderbird moves the last occurrence" "PUT 204" \
+        move_occurrence "$DAV$CAL_PATH" "weekly-occurrences-$CAL_KEY" 20370616T070000Z 20370616T120000Z 20370616T130000Z
+    check_events "occurrence moved by Thunderbird" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z
+Weekly|20370602T070000Z|20370602T080000Z
+Weekly moved|20370609T090000Z|20370609T100000Z
+Weekly|20370616T120000Z|20370616T130000Z"
+    tb_check "Thunderbird deletes the occurrence moved before" "PUT 204" \
+        delete_occurrence "$DAV$CAL_PATH" "weekly-occurrences-$CAL_KEY" 20370609T070000Z
+    check_events "occurrence deleted by Thunderbird" <<< "$WRITTEN_EVENTS
+Invitation|20370626T100000Z|20370626T110000Z
+Weekly|20370602T070000Z|20370602T080000Z
+Weekly|20370616T120000Z|20370616T130000Z"
+else
+    skip "occurrences written by Thunderbird"
+fi
+CODE=$(dav DELETE "${CAL_PATH}weekly-occurrences.ics")
+check_code "DELETE of the series" "$CODE" "204"
+
 # -- END -----------------------------------------------------------------------
 
-step "35. Delete - test calendar"
+step "36. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

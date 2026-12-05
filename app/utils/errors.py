@@ -325,7 +325,7 @@ ERROR_DAV_PARENT_NOT_FOUND        = E("S001212", "Parent Collection Of The DAV R
 ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED = E("S001213", "Calendar Object Is Not Sent As iCalendar", HTTPStatus.FORBIDDEN)
 ERROR_DAV_CALENDAR_DATA_INVALID       = E("S001214", "Calendar Object Is Not Valid iCalendar", HTTPStatus.FORBIDDEN)
 ERROR_DAV_CALENDAR_OBJECT_INVALID     = E("S001215", "Calendar Object Must Hold Components Of One UID And One Type", HTTPStatus.FORBIDDEN)
-ERROR_DAV_OCCURRENCES_NOT_SUPPORTED   = E("S001216", "Writing The Modified Occurrences Of A Series Is Not Supported", HTTPStatus.FORBIDDEN)
+ERROR_DAV_OCCURRENCES_NOT_SUPPORTED   = E("S001216", "These Occurrences Of A Series Cannot Be Written", HTTPStatus.FORBIDDEN)
 ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE   = E("S001217", "Calendar Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
 
 #the bugs

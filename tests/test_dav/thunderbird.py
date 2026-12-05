@@ -12,6 +12,8 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     modify <url> <uid> <start> <end> <title>    change the dates and the title of an event
     delete <url> <uid>                          delete an event
     answer <url> <uid> <mail> <status>          answer an invitation as the attendee of this address
+    move_occurrence <url> <uid> <rid> <start> <end>    move one occurrence of a series, RECURRENCE-ID in UTC
+    delete_occurrence <url> <uid> <rid>                delete one occurrence of a series
     requests                    "METHOD status" of the requests sent since the last call
 
 The writes answer the "METHOD status" of the PUT and DELETE they sent.
@@ -127,6 +129,29 @@ if (!globalThis.dav) {
   dav.remove = async (url, uid) => {
     const item = await dav.item(url, uid);
     return dav.write(() => dav.calendars[url].deleteItem(item));
+  };
+
+  dav.occurrence = async (url, uid, rid) => {
+    const item = await dav.item(url, uid);
+    const occurrence = item.recurrenceInfo && item.recurrenceInfo.getOccurrenceFor(cal.createDateTime(rid));
+    if (!occurrence) { throw "no occurrence " + rid; }
+    return occurrence;
+  };
+
+  dav.moveOccurrence = async (url, uid, rid, start, end) => {
+    const occurrence = await dav.occurrence(url, uid, rid);
+    const changed = occurrence.clone();
+    changed.startDate = cal.createDateTime(start);
+    changed.endDate = cal.createDateTime(end);
+    return dav.write(() => dav.calendars[url].modifyItem(changed, occurrence));
+  };
+
+  // As the dialog of Thunderbird deleting "this occurrence": the series without it
+  dav.removeOccurrence = async (url, uid, rid) => {
+    const occurrence = await dav.occurrence(url, uid, rid);
+    const series = occurrence.parentItem.clone();
+    series.recurrenceInfo.removeOccurrenceAt(occurrence.recurrenceId);
+    return dav.write(() => dav.calendars[url].modifyItem(series, occurrence.parentItem));
   };
 
   // As the invitation bar of Thunderbird: the status of the attendee, and the attendee who answered.
@@ -359,6 +384,10 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("remove", *rest.split(" "))
     if command == "answer":
         return thunderbird.call("answer", *rest.split(" "))
+    if command == "move_occurrence":
+        return thunderbird.call("moveOccurrence", *rest.split(" "))
+    if command == "delete_occurrence":
+        return thunderbird.call("removeOccurrence", *rest.split(" "))
     if command == "requests":
         return thunderbird.call("takeRequests")
     raise RuntimeError(f"unknown command {command}")

@@ -17,7 +17,12 @@ from app.manager.dav.protocol.DavProtocolConst import (
     ICAL_CHARSETS,
     ICAL_DEFAULT_CHARSET,
 )
-from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS, MAX_EVENT_ICS_BYTES, MAX_RRULE_EXPANSION_YEARS
+from app.module.calendar.CalendarConst import (
+    MAX_EVENT_FETCH_DAYS,
+    MAX_EVENT_ICS_BYTES,
+    MAX_EVENT_ICS_OCCURRENCES,
+    MAX_RRULE_EXPANSION_YEARS,
+)
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
@@ -302,8 +307,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self, calendar_name: str, object_name: str, body: bytes, media_type: str, charset: str | None
     ) -> None:
         """
-        Create an event or a task in a calendar from the VCALENDAR of a client (see _read_event). Its floating dates
-        are read in the time zone of the calendar. No iMIP message is sent, as by delete_event.
+        Create an event or a task in a calendar from the VCALENDAR of a client (see _read_object), then the modified
+        occurrences of a series, as "this occurrence" of the REST API. Its floating dates are read in the time zone of
+        the calendar. No iMIP message is sent, as by delete_event.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -315,22 +321,36 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type media_type: str
         :param charset: The charset of the body, or None
         :type charset: str | None
-        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, the errors of _read_event,
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, the errors of _read_object,
             ERROR_DAV_CALENDAR_DATA_INVALID for a content the calendar module refuses (an end before the start, a
             duration or a text over its limit), or the other errors of the calendar module, as
             ERROR_CALENDAR_EVENT_DUPLICATE for the UID of another event of the calendar
         """
         calendar: CalCalendar = self._find_calendar(calendar_name)
-        event: CalEvent = InterfaceDavCalendar._read_event(
+        components: list[CalEvent] = InterfaceDavCalendar._read_object(
             body=body, media_type=media_type, charset=charset, default_timezone=calendar.timezone
         )
+        event: CalEvent = components[0]
         event.object_name = object_name
         organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
+        # The calendar module refuses the occurrences of an invitation, once its series would be written
+        if len(components) > 1 and event.organizer is not None and not self._calendar_user.organizes(event):
+            raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
         try:
+            # The occurrences are checked before the series is written
+            for occurrence in components[1:]:
+                occurrence.validate()
             if event.component_type == ComponentType.TASK:
                 self.module.create_task(self._calendar_user, calendar.require_key, event)
             else:
-                self.module.create_event(self._calendar_user, calendar.require_key, event, organizer)
+                created: CalEvent = self.module.create_event(
+                    calendar_user=self._calendar_user,
+                    calendar_key=calendar.require_key,
+                    event=event,
+                    organizer=organizer,
+                )
+                for occurrence in components[1:]:
+                    self._add_occurrence(series=created, received=occurrence, organizer=organizer)
         except RequestException as ex:
             # A failed precondition is refused with 403 or 409, not with the 400 or 422 of the module (RFC 4791
             # section 1.3)
@@ -342,10 +362,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self, calendar_name: str, object_name: str, body: bytes, media_type: str, charset: str | None
     ) -> None:
         """
-        Replace an event or a task found in the request (see get_event) by the VCALENDAR of a client (see _read_event).
-        Its floating dates are read in the time zone of the event replaced. What the client does not know is kept: the
-        conference of the event, and its organizer when the client gives none. No iMIP message is sent, as by
-        delete_event.
+        Replace an event or a task found in the request (see get_event) by the VCALENDAR of a client (see _read_object),
+        a series with its modified occurrences (see _update_series). Its floating dates are read in the time zone of
+        the event replaced. What the client does not know is kept: the conference of the event, and its organizer when
+        the client gives none. No iMIP message is sent, as by delete_event.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -357,8 +377,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type media_type: str
         :param charset: The charset of the body, or None
         :type charset: str | None
-        :raises RequestException: ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for an event with detached occurrences, the
-            errors of _read_event, ERROR_DAV_CALENDAR_OBJECT_INVALID for a task replacing an event or the reverse,
+        :raises RequestException: ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for an invitation to some occurrences only, or
+            with modified occurrences, the errors of _read_object and of _update_series,
+            ERROR_DAV_CALENDAR_OBJECT_INVALID for a task replacing an event or the reverse,
             ERROR_CALENDAR_EVENT_DUPLICATE for another UID, ERROR_DAV_CALENDAR_DATA_INVALID for a content the
             calendar module refuses (see create_event), the errors of _update_invitation for an invitation, or the
             other errors of the calendar module
@@ -366,35 +387,153 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """
         rows: list[CalEvent] = self._found_rows(calendar_name=calendar_name, object_name=object_name)
         stored: CalEvent = rows[0]
-        if len(rows) > 1 or stored.recurrence_id is not None:
+        # Without series, the rows of an invitation to some occurrences only are each a copy of an attendee
+        if stored.recurrence_id is not None or (len(rows) > 1 and self._is_invitation(stored)):
             raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
-        received: CalEvent = InterfaceDavCalendar._read_event(
+        components: list[CalEvent] = InterfaceDavCalendar._read_object(
             body=body, media_type=media_type, charset=charset, default_timezone=stored.timezone
         )
+        received: CalEvent = components[0]
         if received.component_type != stored.component_type:
             raise RequestException(error=err.ERROR_DAV_CALENDAR_OBJECT_INVALID)
         if received.uid != stored.uid:
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_DUPLICATE)
-        # The calendar module stores the event it is given: the stored one, with its key, its calendar and its name,
-        # that the iCalendar does not hold, takes the content received
-        event_update: CalEvent = replace(stored)
-        event_update.apply_organizer_content(received)
-        event_update.reminders = received.reminders
-        event_update.organizer = received.organizer or stored.organizer
-        organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
         try:
             if self._is_invitation(stored):
+                if len(components) > 1:
+                    raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
                 self._update_invitation(stored=stored, received=received)
-            elif event_update.component_type == ComponentType.TASK:
-                self.module.update_task(self._calendar_user, event_update.require_key, event_update)
+            elif stored.component_type == ComponentType.TASK:
+                self.module.update_task(self._calendar_user, stored.require_key, self._replacing(stored, received))
             else:
-                self.module.update_event(self._calendar_user, event_update.require_key, event_update, organizer)
+                self._update_series(rows=rows, components=components)
         except RequestException as ex:
             # As by create_event
             if ex.error not in InterfaceDavCalendar._CONTENT_REFUSED:
                 raise
             raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID) from ex
         del self._events_by_name[(calendar_name, object_name)]
+
+    def _update_series(self, rows: list[CalEvent], components: list[CalEvent]) -> None:
+        """
+        Replace an event, or a series and its detached occurrences, by the components of a client, through the calendar
+        module as the REST API does: the occurrences the client removed while adding their EXDATE are deleted, the
+        series is replaced, then each occurrence the client modified is written, a new one as "this occurrence". An
+        occurrence received as served is not written again: neither a new revision nor its answers reset.
+
+        :param rows: The rows of the event, the series first
+        :type rows: list[CalEvent]
+        :param components: The components received, the series first (see _read_object)
+        :type components: list[CalEvent]
+        :raises RequestException: ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for an occurrence removed without its EXDATE,
+            which the calendar module cannot give back to the series, or for a series with detached occurrences whose
+            start moves, which the calendar module would move under other RECURRENCE-ID; the error of a component
+            refused by CalEvent.validate, before anything is written; or the errors of the calendar module
+        """
+        series: CalEvent = rows[0]
+        received: CalEvent = components[0]
+        stored_occurrences: dict[datetime, CalEvent] = {row.require_recurrence_id: row for row in rows[1:]}
+        received_occurrences: dict[datetime, CalEvent] = {
+            component.require_recurrence_id: component for component in components[1:]
+        }
+        removed: list[CalEvent] = [row for slot, row in stored_occurrences.items() if slot not in received_occurrences]
+        if any(row.require_recurrence_id not in received.recurrence_exceptions for row in removed):
+            raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
+        if stored_occurrences and received.date_start != series.date_start:
+            raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
+        for component in components:
+            component.validate()
+        organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
+        for removed_row in removed:
+            self.module.delete_event(calendar_user=self._calendar_user, event_key=removed_row.require_key)
+        update: CalEvent = self._replacing(series, received)
+        update.recurrence_exceptions = InterfaceDavCalendar._exceptions(
+            series=series, received=update.recurrence_exceptions, detached=set(stored_occurrences)
+        )
+        self.module.update_event(
+            calendar_user=self._calendar_user, event_key=series.require_key, event_update=update, organizer=organizer
+        )
+        if received_occurrences:
+            self._write_occurrences(rows=rows, received=received_occurrences, organizer=organizer)
+
+    def _write_occurrences(
+        self, rows: list[CalEvent], received: dict[datetime, CalEvent], organizer: CalOrganizer
+    ) -> None:
+        """Write the occurrences a client modified in a series, once the series is written (see _update_series): a new
+        one as "this occurrence", one that exists by its own row when it changed from the one served."""
+        served: dict[datetime | None, CalEvent] = self._served(rows)
+        stored: dict[datetime, CalEvent] = {row.require_recurrence_id: row for row in rows[1:]}
+        for slot, occurrence in received.items():
+            row: CalEvent | None = stored.get(slot)
+            if row is None:
+                self._add_occurrence(series=rows[0], received=occurrence, organizer=organizer)
+            elif InterfaceDavCalendar._changed(served=served.get(slot), received=occurrence):
+                self.module.update_event(
+                    calendar_user=self._calendar_user,
+                    event_key=row.require_key,
+                    event_update=self._replacing(row, occurrence),
+                    organizer=organizer,
+                )
+
+    def _served(self, rows: list[CalEvent]) -> dict[datetime | None, CalEvent]:
+        """Return the components of an event as a client reads them, by RECURRENCE-ID, None for the series: the rows
+        written in iCalendar then read again, to be compared with the components of the client."""
+        deserializer: CalEventsDeserializerIcal = CalEventsDeserializerIcal(
+            CalEventDeserializerIcal(default_timezone=rows[0].timezone)
+        )
+        return {
+            component.recurrence_id: component
+            for component in deserializer.deserialize(self._ics_serializer.serialize(rows))
+        }
+
+    @staticmethod
+    def _exceptions(series: CalEvent, received: list[datetime], detached: set[datetime]) -> list[datetime]:
+        """Return the EXDATE of a series received, with the slots of its detached occurrences that the database keeps
+        in its EXDATE and that are not served. The EXDATE of the series stays as stored when it does not change: the
+        calendar module would take another order for a change of the recurrence."""
+        exceptions: list[datetime] = list(received) + [
+            slot for slot in series.recurrence_exceptions if slot in detached and slot not in received
+        ]
+        if set(exceptions) == set(series.recurrence_exceptions):
+            return list(series.recurrence_exceptions)
+        return exceptions
+
+    def _add_occurrence(self, series: CalEvent, received: CalEvent, organizer: CalOrganizer) -> None:
+        """Write an occurrence of a series received from a client, as "this occurrence" of the REST API: the change
+        of the series for the slot of its RECURRENCE-ID, which the calendar module stores as a detached occurrence."""
+        occurrence: CalEvent = self._replacing(series, received)
+        occurrence.recurrence_id = received.recurrence_id
+        self.module.update_event(
+            calendar_user=self._calendar_user,
+            event_key=series.require_key,
+            event_update=occurrence,
+            organizer=organizer,
+        )
+
+    @staticmethod
+    def _replacing(stored: CalEvent, received: CalEvent) -> CalEvent:
+        """Return the stored row taking the content received. The calendar module stores the event it is given: the
+        stored one keeps its key, its calendar and its name, that the iCalendar does not hold, its conference, and its
+        organizer when the client gives none."""
+        update: CalEvent = replace(stored)
+        update.apply_organizer_content(received)
+        update.reminders = received.reminders
+        update.organizer = received.organizer or stored.organizer
+        return update
+
+    @staticmethod
+    def _changed(served: CalEvent | None, received: CalEvent) -> bool:
+        """True when a client changed a component served: its content or its reminders. The clients rewrite the
+        X- properties and raise the SEQUENCE."""
+        if served is None:
+            return True
+        content: CalEvent = replace(
+            received,
+            sequence=served.sequence,
+            extra_properties=served.extra_properties,
+            organizer=received.organizer or served.organizer,
+        )
+        return served.has_organizer_content_changes(content) or received.reminders != served.reminders
 
     def _is_invitation(self, event: CalEvent) -> bool:
         """True for an event someone else organizes, with the user among its attendees."""
@@ -418,10 +557,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             calendar module, as ERROR_CALENDAR_EVENT_REVISION_OBSOLETE for the answer to an older revision
         """
         mail: str = self._calendar_user.owner.mail
-        deserializer: CalEventsDeserializerIcal = CalEventsDeserializerIcal(
-            CalEventDeserializerIcal(default_timezone=stored.timezone)
-        )
-        given: CalEvent = deserializer.deserialize(self._ics_serializer.serialize([stored]))[0]
+        given: CalEvent = self._served([stored])[None]
         invitee: CalAttendee | None = given.attendee_for(mail)
         answer: CalAttendee | None = received.attendee_for(mail)
         if invitee is None or answer is None:
@@ -486,11 +622,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         del self._events_by_name[(calendar_name, object_name)]
 
     @staticmethod
-    def _read_event(body: bytes, media_type: str, charset: str | None, default_timezone: str) -> CalEvent:
+    def _read_object(body: bytes, media_type: str, charset: str | None, default_timezone: str) -> list[CalEvent]:
         """
-        Return the event or the task of the VCALENDAR sent by a client, the only component of a calendar object (RFC
-        4791 section 4.1) but its time zones, once the conditions of RFC 4791 section 5.3.2.1 on the data received are
-        met.
+        Return the components of the VCALENDAR sent by a client, a calendar object (RFC 4791 section 4.1) but its time
+        zones: an event, a task, or a series then its modified occurrences by RECURRENCE-ID, once the conditions of RFC
+        4791 section 5.3.2.1 on the data received are met.
 
         :param body: The body of the request
         :type body: bytes
@@ -504,9 +640,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             other than UTF-8 and US-ASCII (RFC 5545 section 6), ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE for a body longer
             than MAX_EVENT_ICS_BYTES, ERROR_DAV_CALENDAR_DATA_INVALID for a body that is not iCalendar in its charset,
             holds a control character, or has no event nor UID, ERROR_DAV_CALENDAR_OBJECT_INVALID for several UIDs or
-            types, ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for detached occurrences
-        :return: The event or the task
-        :rtype: CalEvent
+            types, two series or two occurrences of one RECURRENCE-ID, ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for
+            occurrences without series, of a series without recurrence rule, or of a task, or more than
+            MAX_EVENT_ICS_OCCURRENCES of them
+        :return: The components, the series first
+        :rtype: list[CalEvent]
         """
         encoding: str = ICAL_DEFAULT_CHARSET if charset is None else charset.lower()
         if media_type != CALDAV_CALENDAR_MEDIA_TYPE or encoding not in ICAL_CHARSETS:
@@ -524,9 +662,21 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID)
         if len({(event.uid, event.component_type) for event in events}) > 1:
             raise RequestException(error=err.ERROR_DAV_CALENDAR_OBJECT_INVALID)
-        if len(events) > 1 or events[0].recurrence_id is not None:
+        series: list[CalEvent] = [event for event in events if event.recurrence_id is None]
+        occurrences: list[CalEvent] = sorted(
+            (event for event in events if event.recurrence_id is not None),
+            key=lambda event: event.require_recurrence_id,
+        )
+        if len(series) > 1 or len({event.recurrence_id for event in occurrences}) < len(occurrences):
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_OBJECT_INVALID)
+        if occurrences and (
+            not series
+            or series[0].recurrence_rule is None
+            or series[0].component_type == ComponentType.TASK
+            or len(occurrences) > MAX_EVENT_ICS_OCCURRENCES
+        ):
             raise RequestException(error=err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED)
-        return events[0]
+        return series + occurrences
 
     def _found_rows(self, calendar_name: str, object_name: str) -> list[CalEvent]:
         """Return the rows of an event found by get_all_events or get_event in the request.

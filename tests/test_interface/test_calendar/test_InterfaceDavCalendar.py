@@ -1,6 +1,7 @@
 """Unit tests for InterfaceDavCalendar - the module and the serializers of the properties are fakes."""
 
 import logging
+import re
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -880,8 +881,7 @@ def test_update_task(interface):
         ("task@example.org.ics", _event_ics("task@example.org"), err.ERROR_DAV_CALENDAR_OBJECT_INVALID),
         ("single@example.org.ics", _event_ics("other@example.org"), err.ERROR_CALENDAR_EVENT_DUPLICATE),
         ("single@example.org.ics", "not a calendar", err.ERROR_DAV_CALENDAR_DATA_INVALID),
-        # Refused before its body is read
-        ("weekly@example.org.ics", "not a calendar", err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED),
+        ("weekly@example.org.ics", "not a calendar", err.ERROR_DAV_CALENDAR_DATA_INVALID),
     ],
 )
 def test_update_event_refused(interface, object_name, ics, error):
@@ -960,3 +960,214 @@ def test_write_too_large(interface, monkeypatch):
     monkeypatch.setattr(interface_module, "MAX_EVENT_ICS_BYTES", len(received["body"]))
     interface.create_event(calendar_name="personal", object_name="client.ics", **received)
     assert len(interface.module.written) == 1
+
+
+# ========== Tests for the series written with their occurrences ==========
+
+
+_OVERRIDE = re.compile(r"BEGIN:VEVENT\r\n(?:(?!END:VEVENT).)*RECURRENCE-ID(?:(?!END:VEVENT).)*END:VEVENT\r\n", re.S)
+
+
+def _served(interface, object_name):
+    """The object as the server gives it, its long lines unfolded."""
+    interface.get_event(calendar_name="personal", object_name=object_name)
+    return interface.get_event_ics(calendar_name="personal", object_name=object_name).replace("\r\n ", "")
+
+
+def _with_component(ics, *lines):
+    return ics.replace("END:VCALENDAR", "\r\n".join(["BEGIN:VEVENT", *lines, "END:VEVENT", "END:VCALENDAR"]))
+
+
+def test_update_series_occurrence_added(interface):
+    interface.module.rows = [ROWS[1]]
+    ics = _with_component(
+        _served(interface, "weekly@example.org.ics"),
+        "UID:weekly@example.org",
+        "DTSTAMP:20261101T000000Z",
+        "RECURRENCE-ID:20261116T090000Z",
+        "SUMMARY:Moved",
+        "DTSTART:20261116T110000Z",
+        "DTEND:20261116T120000Z",
+    )
+    master_written, occurrence_written = _updated(interface, "weekly@example.org.ics", ics)
+    assert (master_written[0], master_written[1]) == ("update event", "k-master")
+    # As "this occurrence" of the REST API: the change of the series for one occurrence
+    written, key, occurrence, _ = occurrence_written
+    assert (written, key, occurrence.title) == ("update event", "k-master", "Moved")
+    assert (occurrence.recurrence_id, occurrence.date_start) == (_at(16, 9), _at(16, 11))
+
+
+def test_update_series_occurrence_changed(interface):
+    ics = _served(interface, "weekly@example.org.ics").replace("SUMMARY:k-moved", "SUMMARY:Changed")
+    master_written, occurrence_written = _updated(interface, "weekly@example.org.ics", ics)
+    assert (master_written[0], master_written[1]) == ("update event", "k-master")
+    assert (occurrence_written[0], occurrence_written[1], occurrence_written[2].title) == (
+        "update event",
+        "k-moved",
+        "Changed",
+    )
+
+
+def test_update_series_occurrence_unchanged(interface):
+    # Neither a new revision of the occurrence nor its answers reset: only the series is written
+    (master_written,) = _updated(interface, "weekly@example.org.ics", _served(interface, "weekly@example.org.ics"))
+    assert (master_written[0], master_written[1]) == ("update event", "k-master")
+
+
+def test_update_series_occurrence_deleted(interface):
+    ics = _OVERRIDE.sub("", _served(interface, "weekly@example.org.ics"))
+    ics = ics.replace("RRULE:", "EXDATE:20261109T090000Z\r\nRRULE:")
+    (master_written,) = _updated(interface, "weekly@example.org.ics", ics)
+    assert interface.module.deleted == [("event", USER, "k-moved")]
+    assert (master_written[1], master_written[2].recurrence_exceptions) == ("k-master", [_at(9, 9)])
+
+
+def test_update_series_refused_before_writing(interface):
+    # An occurrence ending before its start: nothing is written, the series neither
+    ics = _served(interface, "weekly@example.org.ics")
+    assert "DTEND:20261110T100000Z" in ics
+    ics = ics.replace("DTEND:20261110T100000Z", "DTEND:20261110T080000Z")
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "weekly@example.org.ics", ics)
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_INVALID
+    assert not interface.module.written
+
+
+def test_create_series_with_occurrence(interface, monkeypatch):
+    created = []
+
+    def create_event(calendar_user, calendar_key, event, organizer):
+        created.append(event)
+        return replace(event, key="k-new")
+
+    monkeypatch.setattr(interface.module, "create_event", create_event)
+    ics = _ics(
+        _component("VEVENT", "new", "DTSTART:20261102T090000Z", "DTEND:20261102T100000Z", "RRULE:FREQ=WEEKLY"),
+        _component(
+            "VEVENT",
+            "new",
+            "RECURRENCE-ID:20261109T090000Z",
+            "DTSTART:20261109T140000Z",
+            "DTEND:20261109T150000Z",
+        ),
+    )
+    interface.create_event(calendar_name="personal", object_name="client.ics", **_body(ics))
+    assert [event.recurrence_id for event in created] == [None]
+    ((written, key, occurrence, _),) = interface.module.written
+    assert (written, key, occurrence.recurrence_id, occurrence.date_start) == (
+        "update event",
+        "k-new",
+        _at(9, 9),
+        _at(9, 14),
+    )
+
+
+def test_create_series_refused(interface):
+    # Two series of one UID
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(
+            calendar_name="personal",
+            object_name="client.ics",
+            **_body(_ics(_component("VEVENT", "a", "RRULE:FREQ=DAILY"), _component("VEVENT", "a"))),
+        )
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_OBJECT_INVALID
+
+
+def test_update_series_moved_with_occurrences(interface):
+    # The calendar module would move the detached occurrences with the series, under other RECURRENCE-ID
+    ics = _served(interface, "weekly@example.org.ics").replace("DTSTART:20261102T090000Z", "DTSTART:20261102T080000Z")
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "weekly@example.org.ics", ics)
+    assert ex.value.error is err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED
+    assert not interface.module.written and not interface.module.deleted
+
+
+def test_update_series_refused_before_deleting(interface):
+    # A series ending before its start: the occurrence removed is not deleted
+    ics = _OVERRIDE.sub("", _served(interface, "weekly@example.org.ics"))
+    ics = ics.replace("RRULE:", "EXDATE:20261109T090000Z\r\nRRULE:").replace(
+        "DTEND:20261102T100000Z", "DTEND:20261102T080000Z"
+    )
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "weekly@example.org.ics", ics)
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_INVALID
+    assert not interface.module.deleted
+
+
+def test_update_series_keeps_slots_of_occurrences(interface):
+    # The slot of a detached occurrence, in the EXDATE of the series in the database, is not served
+    interface.module.rows = [replace(ROWS[1], recurrence_exceptions=[_at(9, 9)]), ROWS[0]]
+    (master_written,) = _updated(interface, "weekly@example.org.ics", _served(interface, "weekly@example.org.ics"))
+    assert master_written[2].recurrence_exceptions == [_at(9, 9)]
+
+
+def test_update_invitation_with_occurrences_refused(interface, invitation):
+    invitation_series = replace(interface.module.rows[0], recurrence_rule=ROWS[1].recurrence_rule)
+    interface.module.rows = [invitation_series]
+    interface._events_by_name.clear()
+    ics = _with_component(
+        _served(interface, "single@example.org.ics"),
+        "UID:single@example.org",
+        "DTSTAMP:20261101T000000Z",
+        "RECURRENCE-ID:20261110T090000Z",
+        "DTSTART:20261110T090000Z",
+        "DTEND:20261110T100000Z",
+    )
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "single@example.org.ics", ics)
+    assert ex.value.error is err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED
+    # An invitation with a detached occurrence is refused before its body is read
+    interface.module.rows = [invitation_series, replace(invitation_series, key="k-detached", recurrence_id=_at(10, 9))]
+    interface._events_by_name.clear()
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "single@example.org.ics", "not a calendar")
+    assert ex.value.error is err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED
+    assert not interface.module.written
+
+
+def test_create_invitation_with_occurrences_refused(interface, monkeypatch):
+    # The calendar module would refuse the occurrence of an invitation once its series is written
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    people = ("ORGANIZER:mailto:bob@example.org", "ATTENDEE:mailto:alice@example.org")
+    ics = _ics(
+        _component("VEVENT", "new", "DTSTART:20261102T090000Z", "DTEND:20261102T100000Z", "RRULE:FREQ=WEEKLY", *people),
+        _component(
+            "VEVENT",
+            "new",
+            "RECURRENCE-ID:20261109T090000Z",
+            "DTSTART:20261109T140000Z",
+            "DTEND:20261109T150000Z",
+            *people,
+        ),
+    )
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="personal", object_name="client.ics", **_body(ics))
+    assert ex.value.error is err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED
+    assert not interface.module.written
+
+
+def test_create_series_too_many_occurrences(interface, monkeypatch):
+    # Each occurrence is a write of the calendar module
+    created = []
+    monkeypatch.setattr(interface.module, "create_event", lambda *args, **kwargs: created.append(1) or ROWS[1])
+    ics = _ics(
+        _component("VEVENT", "new", "DTSTART:20261102T090000Z", "DTEND:20261102T100000Z", "RRULE:FREQ=WEEKLY"),
+        *(
+            _component(
+                "VEVENT",
+                "new",
+                f"RECURRENCE-ID:202611{day}T090000Z",
+                f"DTSTART:202611{day}T140000Z",
+                f"DTEND:202611{day}T150000Z",
+            )
+            for day in ("09", "16")
+        ),
+    )
+    monkeypatch.setattr(interface_module, "MAX_EVENT_ICS_OCCURRENCES", 1)
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="personal", object_name="client.ics", **_body(ics))
+    assert ex.value.error is err.ERROR_DAV_OCCURRENCES_NOT_SUPPORTED
+    assert not created
+    monkeypatch.setattr(interface_module, "MAX_EVENT_ICS_OCCURRENCES", 2)
+    interface.create_event(calendar_name="personal", object_name="client.ics", **_body(ics))
+    assert len(interface.module.written) == 2
