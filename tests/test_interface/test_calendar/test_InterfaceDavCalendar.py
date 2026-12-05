@@ -10,6 +10,7 @@ from app.auth.User import User
 from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
+from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
 from app.module.calendar.model.CalEvent import CalEvent
@@ -17,6 +18,7 @@ from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalReminder import CalReminder
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventStatus import EventStatus
@@ -113,6 +115,9 @@ class FakeModuleCalendar:
 
     def update_event(self, calendar_user, event_key, event_update, organizer):
         self._write("update event", event_key, event_update, organizer)
+
+    def set_attendance_status(self, calendar_user, event_key, status, sequence):
+        self._write("answer", event_key, status, sequence)
 
     def update_task(self, calendar_user, task_key, task_update):
         self._write("update task", task_key, task_update)
@@ -781,6 +786,84 @@ def test_update_event(interface):
     assert stored.title == "k-single"
     with pytest.raises(BugException):
         interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics")
+
+
+@pytest.fixture
+def invitation(interface, monkeypatch):
+    """The iCalendar of an invitation of the user, as the server gives it, its long lines unfolded."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.module.rows = [
+        replace(
+            ROWS[2],
+            sequence=2,
+            timezone="Europe/Paris",
+            organizer=CalOrganizer(email="bob@example.org"),
+            attendees=[
+                # The answer of carol has been recorded with its revision, which the iCalendar does not hold
+                CalAttendee(email="carol@example.org", status=AttendeeStatus.ACCEPTED, reply_sequence=2),
+                CalAttendee(email="alice@example.org"),
+            ],
+        )
+    ]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    ics = interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics")
+    return ics.replace("\r\n ", "")
+
+
+def test_update_invitation_answered(interface, invitation):
+    # A client keeps its own properties in the event
+    ics = invitation.replace("NEEDS-ACTION", "ACCEPTED").replace("END:VEVENT", "X-MOZ-GENERATION:1\r\nEND:VEVENT")
+    assert _updated(interface, "single@example.org.ics", ics) == [("answer", "k-single", AttendeeStatus.ACCEPTED, 2)]
+
+
+def test_update_invitation_series(interface, invitation):
+    # The dates of a series are in UTC in its iCalendar, which does not name its time zone
+    interface.module.rows[0].recurrence_rule = ROWS[1].recurrence_rule
+    ics = interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics")
+    ics = ics.replace("NEEDS-ACTION", "ACCEPTED")
+    assert _updated(interface, "single@example.org.ics", ics) == [("answer", "k-single", AttendeeStatus.ACCEPTED, 2)]
+
+
+def test_update_invitation_reminders(interface, invitation):
+    alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT"
+    ics = invitation.replace("NEEDS-ACTION", "DECLINED").replace("END:VEVENT", alarm)
+    # The reminders first: the event read is no longer the one stored once answered, and would be refused
+    (written, key, event, _), answer = _updated(interface, "single@example.org.ics", ics)
+    assert (written, key, event.attendees) == ("update event", "k-single", interface.module.rows[0].attendees)
+    assert [reminder.minutes_before for reminder in event.reminders] == [5]
+    assert answer == ("answer", "k-single", AttendeeStatus.DECLINED, 2)
+
+
+def test_update_invitation_revision(interface, invitation):
+    # A client may raise the SEQUENCE when it answers: the next answer would be refused as older
+    ics = invitation.replace("NEEDS-ACTION", "ACCEPTED").replace("SEQUENCE:2", "SEQUENCE:3")
+    assert _updated(interface, "single@example.org.ics", ics) == [("answer", "k-single", AttendeeStatus.ACCEPTED, 2)]
+
+
+def test_update_invitation_refused_by_module(interface, invitation):
+    interface.module.error = err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "single@example.org.ics", invitation.replace("NEEDS-ACTION", "ACCEPTED"))
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_INVALID
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("SUMMARY:k-single", "SUMMARY:Changed"),
+        ("END:VEVENT", "DESCRIPTION:Added\r\nEND:VEVENT"),
+        ("PARTSTAT=ACCEPTED", "PARTSTAT=DECLINED"),
+        ("mailto:carol@example.org", "mailto:dave@example.org"),
+        ("mailto:alice@example.org", "mailto:dave@example.org"),
+        ("mailto:bob@example.org", "mailto:alice@example.org"),
+    ],
+)
+def test_update_invitation_refused(interface, invitation, old, new):
+    assert old in invitation
+    with pytest.raises(RequestException) as ex:
+        _updated(interface, "single@example.org.ics", invitation.replace(old, new))
+    assert ex.value.error is err.ERROR_CALENDAR_NOT_ORGANIZER
+    assert not interface.module.written
 
 
 def test_update_task(interface):

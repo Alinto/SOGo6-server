@@ -43,9 +43,11 @@ if TYPE_CHECKING:
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
+    from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
     from app.utils.serializer.Serializer import Serializer
 
 
@@ -358,8 +360,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :raises RequestException: ERROR_DAV_OCCURRENCES_NOT_SUPPORTED for an event with detached occurrences, the
             errors of _read_event, ERROR_DAV_CALENDAR_OBJECT_INVALID for a task replacing an event or the reverse,
             ERROR_CALENDAR_EVENT_DUPLICATE for another UID, ERROR_DAV_CALENDAR_DATA_INVALID for a content the
-            calendar module refuses (see create_event), or the other errors of the calendar module, as
-            ERROR_CALENDAR_NOT_ORGANIZER for the copy of an attendee
+            calendar module refuses (see create_event), the errors of _update_invitation for an invitation, or the
+            other errors of the calendar module
         :raises BugException: for an event not found in the request
         """
         rows: list[CalEvent] = self._found_rows(calendar_name=calendar_name, object_name=object_name)
@@ -381,7 +383,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         event_update.organizer = received.organizer or stored.organizer
         organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
         try:
-            if event_update.component_type == ComponentType.TASK:
+            if self._is_invitation(stored):
+                self._update_invitation(stored=stored, received=received)
+            elif event_update.component_type == ComponentType.TASK:
                 self.module.update_task(self._calendar_user, event_update.require_key, event_update)
             else:
                 self.module.update_event(self._calendar_user, event_update.require_key, event_update, organizer)
@@ -391,6 +395,72 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 raise
             raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID) from ex
         del self._events_by_name[(calendar_name, object_name)]
+
+    def _is_invitation(self, event: CalEvent) -> bool:
+        """True for an event someone else organizes, with the user among its attendees."""
+        return (
+            event.component_type == ComponentType.EVENT
+            and event.organizer is not None
+            and not self._calendar_user.organizes(event)
+            and event.attendee_for(self._calendar_user.owner.mail) is not None
+        )
+
+    def _update_invitation(self, stored: CalEvent, received: CalEvent) -> None:
+        """
+        Update an invitation with what belongs to the user: the answer and the reminders. A client sends the whole
+        event: its content is compared with the one the server gives.
+
+        :param stored: The invitation replaced
+        :type stored: CalEvent
+        :param received: The event sent by the client
+        :type received: CalEvent
+        :raises RequestException: ERROR_CALENDAR_NOT_ORGANIZER for a change of anything else, or the errors of the
+            calendar module, as ERROR_CALENDAR_EVENT_REVISION_OBSOLETE for the answer to an older revision
+        """
+        mail: str = self._calendar_user.owner.mail
+        deserializer: CalEventsDeserializerIcal = CalEventsDeserializerIcal(
+            CalEventDeserializerIcal(default_timezone=stored.timezone)
+        )
+        given: CalEvent = deserializer.deserialize(self._ics_serializer.serialize([stored]))[0]
+        invitee: CalAttendee | None = given.attendee_for(mail)
+        answer: CalAttendee | None = received.attendee_for(mail)
+        if invitee is None or answer is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
+        answered: bool = answer.status != invitee.status
+        invitee.status = answer.status
+        # The clients rewrite the X- properties and the parameters of the participants
+        content: CalEvent = replace(
+            received,
+            sequence=given.sequence,
+            organizer=given.organizer,
+            attendees=given.attendees,
+            extra_properties=given.extra_properties,
+        )
+        same_participants: bool = self._participants(given) == self._participants(received)
+        if not same_participants or given.has_organizer_content_changes(content):
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
+        # The reminders first: the module compares the event it is given with the one an answer has just changed
+        if received.reminders != given.reminders:
+            self.module.update_event(
+                calendar_user=self._calendar_user,
+                event_key=stored.require_key,
+                event_update=replace(stored, reminders=received.reminders),
+                organizer=CalOrganizer(email=mail),
+            )
+        if answered:
+            # A client may raise the SEQUENCE when it answers: its next answer would be refused as older
+            self.module.set_attendance_status(
+                calendar_user=self._calendar_user,
+                event_key=stored.require_key,
+                status=answer.status,
+                sequence=min(received.sequence, stored.sequence),
+            )
+
+    @staticmethod
+    def _participants(event: CalEvent) -> tuple[str | None, dict[str, AttendeeStatus]]:
+        """Return the address of the organizer of an event, and the answers of its attendees by address."""
+        organizer: str | None = None if event.organizer is None else event.organizer.email
+        return organizer, {attendee.email: attendee.status for attendee in event.attendees}
 
     def delete_event(self, calendar_name: str, object_name: str) -> None:
         """

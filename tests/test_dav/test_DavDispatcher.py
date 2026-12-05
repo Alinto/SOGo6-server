@@ -143,6 +143,11 @@ def test_failure_log_level(caplog, error, level):
         (err.ERROR_DAV_CALENDAR_OBJECT_INVALID, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-object-resource />"),
         (err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE, HTTPStatus.FORBIDDEN, b"<C:max-resource-size />"),
         (err.ERROR_CALENDAR_EVENT_DUPLICATE, HTTPStatus.CONFLICT, b"<C:no-uid-conflict />"),
+        (
+            err.ERROR_CALENDAR_NOT_ORGANIZER,
+            HTTPStatus.FORBIDDEN,
+            b"<C:allowed-attendee-scheduling-object-change />",
+        ),
         (err.ERROR_CALENDAR_ACCESS_DENIED, HTTPStatus.FORBIDDEN, b"<D:need-privileges />"),
     ],
 )

@@ -8,6 +8,7 @@ from app.dav.DavConst import DAV_AUTH_CHALLENGE, DAV_XML_CONTENT_TYPE
 from app.dav.model.DavResponse import DavResponse
 from app.manager.dav.protocol.DavFilterException import DavFilterException
 from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_ALLOWED_ATTENDEE_CHANGE,
     CALDAV_MAX_RESOURCE_SIZE,
     CALDAV_NO_UID_CONFLICT,
     CALDAV_SUPPORTED_CALENDAR_DATA,
@@ -55,6 +56,7 @@ class DavDispatcher:
         err.ERROR_DAV_CALENDAR_OBJECT_INVALID: CALDAV_VALID_CALENDAR_OBJECT_RESOURCE,
         err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE: CALDAV_MAX_RESOURCE_SIZE,
         err.ERROR_CALENDAR_EVENT_DUPLICATE: CALDAV_NO_UID_CONFLICT,
+        err.ERROR_CALENDAR_NOT_ORGANIZER: CALDAV_ALLOWED_ATTENDEE_CHANGE,
         err.ERROR_CALENDAR_ACCESS_DENIED: DAV_NEED_PRIVILEGES,
     }
 

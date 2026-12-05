@@ -116,6 +116,7 @@ CALDAV_SUPPORTED_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}supported-
 CALDAV_VALID_CALENDAR_DATA: str = "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
 CALDAV_VALID_CALENDAR_OBJECT_RESOURCE: str = "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource"
 CALDAV_NO_UID_CONFLICT: str = "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+CALDAV_ALLOWED_ATTENDEE_CHANGE: str = "{urn:ietf:params:xml:ns:caldav}allowed-attendee-scheduling-object-change"
 CALDAV_MAX_RESOURCE_SIZE: str = "{urn:ietf:params:xml:ns:caldav}max-resource-size"
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never

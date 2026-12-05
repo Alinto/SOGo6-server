@@ -1230,6 +1230,18 @@ CODE=$(dav GET "${HOME_PATH}personal/invitation-$CAL_KEY.ics")
 check_code "no copy of the invitation in the default calendar of the user, an attendee" "$CODE" "404"
 CODE=$(put "${CAL_PATH}invitation.ics" "${INVITATION/SUMMARY:Invitation/SUMMARY:Changed}")
 check_code "PUT of this event changed" "$CODE" "403"
+check_contains "condition" "$(body)" "allowed-attendee-scheduling-object-change"
+ANSWER="${INVITATION/ACCEPTED/DECLINED}"
+ANSWER="${ANSWER/END:VEVENT/BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER:-PT5M
+END:VALARM
+END:VEVENT}"
+CODE=$(put "${CAL_PATH}invitation.ics" "$ANSWER")
+check_code "PUT of the answer and the reminder of the user to this event" "$CODE" "204"
+CODE=$(dav GET "${CAL_PATH}invitation.ics")
+check_contains "answer of the user" "$(body)" "PARTSTAT=DECLINED"
+check_contains "reminder of the user" "$(body)" "TRIGGER:-PT5M"
 
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
 check_events "events after the refusals" <<< "$WRITTEN_EVENTS
