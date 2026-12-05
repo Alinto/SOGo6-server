@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +15,7 @@ from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.factory.share.RepositoryAcl import AclEntry
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
-from app.module.calendar.imip.ImipEmailBuilder import ImipEmailBuilder
+from app.module.calendar.imip.ImipSender import ImipSender
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.model.CalCalendar import CalCalendar
@@ -53,8 +52,6 @@ from app.utils.logger.logger import logger_api
 from app.utils import constants as cs
 
 if TYPE_CHECKING:
-    from email.message import EmailMessage
-
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalEvent import CalEvent
@@ -228,7 +225,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             created: CalEvent = self.module.create_event(calendar_user, calendar_key, event, organizer)
             imip_msg: ImipMessage | None = ImipBuilder.build_request(created, calendar_user)
             if imip_msg is not None:
-                self._send_imip(imip_msg)
+                ImipSender.send(self._mail_outgoing, imip_msg)
             return create_api_base_response(self._event_serializer.serialize(created), code=201)
         except RequestException as ex:
             logger_api.error("create_event failed for user %s calendar %s: %s", self.user.uid, calendar_key, ex)
@@ -236,26 +233,6 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         except (ValueError, KeyError) as exc:
             logger_api.error("Failed to parse event body for user %s calendar %s: %s", self.user.uid, calendar_key, exc)
             return create_api_base_response(None, ERROR_CALENDAR_JSON_PARSE_FAILED)
-
-    def _send_imip(self, imip_msg: ImipMessage) -> None:
-        """Send an iMIP message to each attendee individually, best-effort.
-
-        iTIP delivers one copy per recipient: the To header then matches the actual recipient and a
-        single unreachable address cannot sink the whole batch. The iCalendar payload still lists
-        every attendee, as the standard requires. A delivery failure must never break the calendar
-        operation that produced it - the event is already persisted, the invitation is a side effect.
-        Errors are logged and swallowed per recipient.
-        """
-        for recipient in imip_msg.to_emails:
-            try:
-                single: ImipMessage = replace(imip_msg, to_emails=[recipient])
-                email_message: EmailMessage = ImipEmailBuilder.build_email(single)
-                self._mail_outgoing.send_raw_message(cs.DEFAULT_IDENTITY_KEY_VALUE, email_message)
-            except Exception:  # pylint: disable=broad-exception-caught
-                logger_api.exception(
-                    "iMIP %s send failed for event %s to %s",
-                    imip_msg.method.value, imip_msg.event.uid, recipient,
-                )
 
     def get_event(self, event_key: str) -> tuple[dict[str, Any], int]:
         """Get a single event by key."""
@@ -281,7 +258,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             updated: CalEvent = self.module.update_event(calendar_user, event_key, event_update, organizer)
             imip_msg: ImipMessage | None = ImipBuilder.build_request(updated, calendar_user)
             if imip_msg is not None:
-                self._send_imip(imip_msg)
+                ImipSender.send(self._mail_outgoing, imip_msg)
             return create_api_base_response(self._event_serializer.serialize(updated))
         except RequestException as ex:
             logger_api.error("patch_event failed for user %s event %s: %s", self.user.uid, event_key, ex)
@@ -311,7 +288,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             )
             imip_msg: ImipMessage | None = ImipBuilder.build_reply(updated, calendar_user)
             if imip_msg is not None:
-                self._send_imip(imip_msg)
+                ImipSender.send(self._mail_outgoing, imip_msg)
             return create_api_base_response(self._event_serializer.serialize(updated))
         except RequestException as ex:
             logger_api.error("set_attendance_status failed for user %s event %s: %s", self.user.uid, event_key, ex)
@@ -327,7 +304,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             if cancelled is not None:
                 imip_msg: ImipMessage | None = ImipBuilder.build_cancel(cancelled)
                 if imip_msg is not None:
-                    self._send_imip(imip_msg)
+                    ImipSender.send(self._mail_outgoing, imip_msg)
             return create_api_base_response(None)
         except RequestException as ex:
             logger_api.error("delete_event failed for user %s event %s: %s", self.user.uid, event_key, ex)
