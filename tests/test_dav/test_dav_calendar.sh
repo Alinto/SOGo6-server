@@ -2,16 +2,17 @@
 # SOGo 6 DAV server - functional test script for the calendars
 #
 # Usage:
-#   ./test_dav_calendar.sh [OPTIONS] [base_url] [dav_url] [username] [password]
+#   ./test_dav_calendar.sh [OPTIONS] [base_url] [dav_url] [username] [password] [other_username]
 #
 # Defaults: http://localhost:5000/api/user/v1   http://localhost:5001   sogo-tests1@example.org   sogo
+#           sogo-tests2@example.org
 
 set -euo pipefail
 trap '' PIPE
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [OPTIONS] [base_url] [dav_url] [username] [password]
+Usage: $(basename "$0") [OPTIONS] [base_url] [dav_url] [username] [password] [other_username]
 
 Functional tests for the calendars of the SOGo 6 DAV server.
 
@@ -28,6 +29,8 @@ OPTIONS:
   -i          Interactive mode: pause before each test section.
               Press SPACE to continue, Q to quit.
   -n          No Thunderbird: skip its readings and writings.
+  -z ZONE     Time zone of Thunderbird (default: Europe/Paris, the one of the test calendar). The expected
+              lines are in UTC: the whole run passes in any other zone, America/New_York for instance.
   -h, --help  Show this help message and exit.
 
 POSITIONAL ARGUMENTS:
@@ -35,6 +38,8 @@ POSITIONAL ARGUMENTS:
   dav_url     DAV server    (default: http://localhost:5001)
   username    Test account  (default: sogo-tests1@example.org)
   password    Password      (default: sogo)
+  other_username  A second account, with the same password, which invites the user and is invited by it
+                  (default: sogo-tests2@example.org)
 
 Thunderbird is started headless on a temporary profile, removed at the end. Its checks are skipped when it is
 not installed; THUNDERBIRD names its binary when it is not in a usual place.
@@ -53,6 +58,10 @@ TEST COVERAGE:
   11  Deletion over DAV: conditions of the request, an event, a series with a moved occurrence, a task
   12  Writing over DAV: creation and replacement of an event, guests, tasks, refused objects, the default calendar,
       the writes of Thunderbird, series over a change of time, the occurrences of a series and of an invitation
+  13  Series written over REST: the usual kinds of rule, one occurrence, the following ones, all of them, deletions
+  14  Series written by Thunderbird and read over REST, time zones written over DAV
+  15  Invitations between two users: organized over REST and answered over DAV and by Thunderbird, then the
+      reverse; the iMIP mails, when the REST API serves the mailboxes
 EOF
     exit 0
 }
@@ -61,6 +70,7 @@ DEFAULT_BASE_URL="http://localhost:5000/api/user/v1"
 DEFAULT_DAV_URL="http://localhost:5001"
 DEFAULT_LOGIN="sogo-tests1@example.org"
 DEFAULT_PASSWORD="sogo"
+DEFAULT_OTHER_LOGIN="sogo-tests2@example.org"
 
 # Time zone of Thunderbird: the readings are in UTC, but for the dates of the all-day events, which must not depend
 # on it.
@@ -75,11 +85,12 @@ for arg in "$@"; do
     [ "$arg" = "--help" ] && usage
 done
 
-while getopts "dinh" opt; do
+while getopts "dinhz:" opt; do
     case $opt in
         d) DO_DELETE=true ;;
         i) INTERACTIVE=true ;;
         n) USE_THUNDERBIRD=false ;;
+        z) TB_TIMEZONE="$OPTARG" ;;
         h) usage ;;
         *) echo "Unknown option: -$OPTARG  (use -h for help)"; exit 1 ;;
     esac
@@ -90,6 +101,7 @@ BASE="${1:-$DEFAULT_BASE_URL}"
 DAV="${2:-$DEFAULT_DAV_URL}"
 USER="${3:-$DEFAULT_LOGIN}"
 PASS="${4:-$DEFAULT_PASSWORD}"
+OTHER="${5:-$DEFAULT_OTHER_LOGIN}"
 
 # Same fixed year as test_api_calendar.sh: June 1st is a Monday. A listing is limited to 45 days.
 FIXTURE_YEAR=2037
@@ -271,9 +283,10 @@ check_lines() {
 # Each one writes an event as "title|start|end": the dates in UTC, or the days of an all-day event, its end excluded.
 
 # The REST listing. An all-day event may be stored with an end at the last minute of its last day.
+# Arguments of the readings: the first and the last day of the range, its end excluded, $FROM and $TO when omitted.
 rest_events() {
-    local code
-    code=$(req "$BASE/calendars/$CAL_KEY/events?start_date_time=$(iso "$FROM")&end_date_time=$(iso "$TO")" -H "$H_AUTH")
+    local from="${1:-$FROM}" to="${2:-$TO}" code
+    code=$(req "$BASE/calendars/$CAL_KEY/events?start_date_time=$(iso "$from")&end_date_time=$(iso "$to")" -H "$H_AUTH")
     [ "$code" = "200" ] || { echo "HTTP $code"; return; }
     body | jq -r '
         def day: .[0:10] | gsub("-"; "");
@@ -286,12 +299,12 @@ iso() { echo "${1:0:4}-${1:4:2}-${1:6:2}T00:00:00Z"; }
 
 # The objects of the calendar, expanded by the DAV server.
 dav_events() {
-    local code members
+    local from="${1:-$FROM}" to="${2:-$TO}" code members
     code=$(propfind "$CAL_PATH" 1 D:getetag)
     [ "$code" = "207" ] || { echo "PROPFIND HTTP $code"; return; }
     members=$(hrefs | grep '\.ics$' || true)
     # shellcheck disable=SC2086 # one argument per href, none has a space
-    code=$(multiget "$CAL_PATH" "<C:expand start=\"${FROM}T000000Z\" end=\"${TO}T000000Z\"/>" $members)
+    code=$(multiget "$CAL_PATH" "<C:expand start=\"${from}T000000Z\" end=\"${to}T000000Z\"/>" $members)
     [ "$code" = "207" ] || { echo "REPORT HTTP $code"; return; }
     calendar_data | ics_events
 }
@@ -398,13 +411,14 @@ tb_check_some() {
     check_lines "$label" "$(printf '%s' "$TB_LINES" | grep "$names" || true)" "$want"
 }
 
-# Reads the events of the calendar in the three ways. Arguments: label. Expected lines on the standard input.
+# Reads the events of the calendar in the three ways. Arguments: label, and the range of the readings. Expected lines
+# on the standard input.
 check_events() {
-    local label="$1" want
+    local label="$1" from="${2:-$FROM}" to="${3:-$TO}" want
     want=$(cat)
-    check_lines "$label - REST" "$(rest_events)" "$want"
-    check_lines "$label - DAV" "$(dav_events)" "$want"
-    tb_check "$label - Thunderbird" "$want" events "$DAV$CAL_PATH" "$FROM" "$TO"
+    check_lines "$label - REST" "$(rest_events "$from" "$to")" "$want"
+    check_lines "$label - DAV" "$(dav_events "$from" "$to")" "$want"
+    tb_check "$label - Thunderbird" "$want" events "$DAV$CAL_PATH" "$from" "$to"
 }
 
 # Creates an event, or a task, and keeps its key and its UID. Arguments: label, JSON body, "tasks" for a task.
@@ -1445,9 +1459,412 @@ fi
 CODE=$(dav DELETE "${CAL_PATH}weekly-invitation.ics")
 check_code "DELETE of the series" "$CODE" "204"
 
+# -- 13. SERIES WRITTEN OVER REST ----------------------------------------------
+
+step "37. Series over REST - the usual kinds of rule"
+info "The usual kinds of rule the REST API accepts, read in the three ways. A series is computed in the time zone of its event, Europe/Paris: its local time stays the same over the change of time of October 25."
+
+W1_FROM=20371001; W1_TO=20371115
+create "daily, three times" '{"title": "Daily", "date_start": "2037-10-01T08:00:00Z", "date_end": "2037-10-01T09:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "daily", "count": 3}}'
+create "on Tuesdays and Thursdays" '{"title": "Tuesday and Thursday", "date_start": "2037-10-06T07:00:00Z", "date_end": "2037-10-06T08:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "weekly", "by_day": ["TU", "TH"], "count": 4}}'
+create "monthly" '{"title": "Monthly", "date_start": "2037-10-05T07:00:00Z", "date_end": "2037-10-05T08:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "monthly", "count": 2}}'
+MONTHLY_UID=$EVT_UID
+create "on the second Tuesday of the month" '{"title": "Second Tuesday", "date_start": "2037-10-13T16:00:00Z", "date_end": "2037-10-13T17:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "monthly", "by_day": ["2TU"], "count": 2}}'
+create "yearly, from the year before" '{"title": "Yearly", "date_start": "2036-10-20T12:00:00Z", "date_end": "2036-10-20T13:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "yearly", "count": 3}}'
+create "weekly until a date" '{"title": "Until", "date_start": "2037-10-12T07:00:00Z", "date_end": "2037-10-12T08:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "weekly", "until": "2037-10-26T23:59:59Z"}}'
+create "every other day" '{"title": "Every other day", "date_start": "2037-10-21T10:00:00Z", "date_end": "2037-10-21T11:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "daily", "interval": 2, "count": 3}}'
+create "all-day, weekly" '{"title": "Weekly day", "date_start": "2037-10-02T00:00:00Z", "date_end": "2037-10-03T00:00:00Z", "all_day": true, "recurrence_rule": {"frequency": "weekly", "count": 3}}'
+create "without end" '{"title": "Endless", "date_start": "2037-11-04T13:00:00Z", "date_end": "2037-11-04T14:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "weekly"}}'
+ENDLESS_KEY=$EVT_KEY; ENDLESS_UID=$EVT_UID
+create "with an occurrence cancelled" '{"title": "Cancelled once", "date_start": "2037-10-27T09:00:00Z", "date_end": "2037-10-27T10:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "daily", "count": 3}}'
+CODE=$(req -X PATCH "$BASE/events/$EVT_KEY" -H "$H_JSON" -H "$H_AUTH" -d '{"recurrence_exceptions": ["2037-10-28T09:00:00Z"]}')
+check_code "PATCH /events an occurrence cancelled" "$CODE" "200"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "series written over REST" "$W1_FROM" "$W1_TO" <<< "Daily|20371001T080000Z|20371001T090000Z
+Daily|20371002T080000Z|20371002T090000Z
+Daily|20371003T080000Z|20371003T090000Z
+Tuesday and Thursday|20371006T070000Z|20371006T080000Z
+Tuesday and Thursday|20371008T070000Z|20371008T080000Z
+Tuesday and Thursday|20371013T070000Z|20371013T080000Z
+Tuesday and Thursday|20371015T070000Z|20371015T080000Z
+Monthly|20371005T070000Z|20371005T080000Z
+Monthly|20371105T080000Z|20371105T090000Z
+Second Tuesday|20371013T160000Z|20371013T170000Z
+Second Tuesday|20371110T170000Z|20371110T180000Z
+Yearly|20371020T120000Z|20371020T130000Z
+Until|20371012T070000Z|20371012T080000Z
+Until|20371019T070000Z|20371019T080000Z
+Until|20371026T080000Z|20371026T090000Z
+Every other day|20371021T100000Z|20371021T110000Z
+Every other day|20371023T100000Z|20371023T110000Z
+Every other day|20371025T110000Z|20371025T120000Z
+Weekly day|20371002|20371003
+Weekly day|20371009|20371010
+Weekly day|20371016|20371017
+Endless|20371104T130000Z|20371104T140000Z
+Endless|20371111T130000Z|20371111T140000Z
+Cancelled once|20371027T090000Z|20371027T100000Z
+Cancelled once|20371029T090000Z|20371029T100000Z"
+CODE=$(dav GET "$CAL_PATH$MONTHLY_UID.ics")
+check_code "GET of the monthly series" "$CODE" "200"
+check_contains "rule of the monthly series" "$(unfold < "$TMPFILE")" "RRULE:FREQ=MONTHLY;COUNT=2"
+check_contains "time zone of the monthly series" "$(unfold < "$TMPFILE")" "DTSTART;TZID=Europe/Paris:20371005T090000"
+CODE=$(dav GET "$CAL_PATH$ENDLESS_UID.ics")
+check_code "GET of the series without end" "$CODE" "200"
+check_contains "rule of the series without end" "$(unfold < "$TMPFILE" | grep '^RRULE')" "RRULE:FREQ=WEEKLY"
+check_not_contains "rule of the series without end" "$(unfold < "$TMPFILE" | grep '^RRULE')" "COUNT"
+CODE=$(dav DELETE "$CAL_PATH$ENDLESS_UID.ics")
+check_code "DELETE of the series without end, created over REST" "$CODE" "204"
+CODE=$(req "$BASE/events/$ENDLESS_KEY" -H "$H_AUTH")
+check_code "GET /events of the deleted series" "$CODE" "404"
+
+step "38. Series over REST - one occurrence, the following ones, all of them"
+info "The three scopes of a change of a series in the REST API, read in the three ways after each change."
+
+W2_FROM=20371116; W2_TO=20371231
+create "weekly, five times" '{"title": "Weekly", "date_start": "2037-11-16T09:00:00Z", "date_end": "2037-11-16T10:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "weekly", "count": 5}}'
+EDITED_KEY=$EVT_KEY; EDITED_UID=$EVT_UID
+CODE=$(req -X PATCH "$BASE/events/$EDITED_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"recurrence_id": "2037-11-23T09:00:00Z", "title": "One occurrence renamed"}')
+check_code "PATCH /events one occurrence renamed" "$CODE" "200"
+CODE=$(req -X PATCH "$BASE/events/$EDITED_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"recurrence_id": "2037-11-30T09:00:00Z", "date_start": "2037-12-01T09:00:00Z", "date_end": "2037-12-01T10:00:00Z"}')
+check_code "PATCH /events one occurrence moved" "$CODE" "200"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "one occurrence renamed, another one moved" "$W2_FROM" "$W2_TO" <<< "Weekly|20371116T090000Z|20371116T100000Z
+One occurrence renamed|20371123T090000Z|20371123T100000Z
+Weekly|20371201T090000Z|20371201T100000Z
+Weekly|20371207T090000Z|20371207T100000Z
+Weekly|20371214T090000Z|20371214T100000Z"
+CODE=$(req -X PATCH "$BASE/events/$EDITED_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"title": "Weekly renamed", "date_start": "2037-11-16T10:00:00Z", "date_end": "2037-11-16T11:00:00Z"}')
+check_code "PATCH /events all the occurrences one hour later" "$CODE" "200"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "all the occurrences one hour later" "$W2_FROM" "$W2_TO" <<< "Weekly renamed|20371116T100000Z|20371116T110000Z
+One occurrence renamed|20371123T100000Z|20371123T110000Z
+Weekly|20371201T100000Z|20371201T110000Z
+Weekly renamed|20371207T100000Z|20371207T110000Z
+Weekly renamed|20371214T100000Z|20371214T110000Z"
+CODE=$(req -X PATCH "$BASE/events/$EDITED_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"recurrence_id": "2037-12-07T10:00:00Z", "recurrence_range": "THISANDFUTURE", "title": "The following ones"}')
+check_code "PATCH /events this occurrence and the following ones" "$CODE" "200"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "the following occurrences renamed" "$W2_FROM" "$W2_TO" <<< "Weekly renamed|20371116T100000Z|20371116T110000Z
+One occurrence renamed|20371123T100000Z|20371123T110000Z
+Weekly|20371201T100000Z|20371201T110000Z
+The following ones|20371207T100000Z|20371207T110000Z
+The following ones|20371214T100000Z|20371214T110000Z"
+CODE=$(dav GET "$CAL_PATH$EDITED_UID.ics")
+check_code "GET of the series cut before the following ones" "$CODE" "200"
+check_not_contains "series cut before the following ones" "$(unfold < "$TMPFILE")" "The following ones"
+
+step "39. Series over REST - deletions"
+info "An occurrence cancelled, a moved one deleted, the following ones deleted, then the series: the DAV server and Thunderbird follow."
+
+W3_FROM=20370101; W3_TO=20370215
+create "daily, five times" '{"title": "Daily", "date_start": "2037-01-05T09:00:00Z", "date_end": "2037-01-05T10:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "daily", "count": 5}}'
+CUT_KEY=$EVT_KEY; CUT_UID=$EVT_UID
+CODE=$(req -X PATCH "$BASE/events/$CUT_KEY" -H "$H_JSON" -H "$H_AUTH" -d '{"recurrence_exceptions": ["2037-01-06T09:00:00Z"]}')
+check_code "PATCH /events an occurrence cancelled" "$CODE" "200"
+CODE=$(req -X PATCH "$BASE/events/$CUT_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"recurrence_id": "2037-01-07T09:00:00Z", "title": "Detached"}')
+check_code "PATCH /events one occurrence renamed" "$CODE" "200"
+DETACHED_KEY=$(extract '.data.key')
+CODE=$(req -X DELETE "$BASE/events/$DETACHED_KEY" -H "$H_AUTH")
+check_code "DELETE /events of the renamed occurrence" "$CODE" "200"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "an occurrence cancelled, a renamed one deleted" "$W3_FROM" "$W3_TO" <<< "Daily|20370105T090000Z|20370105T100000Z
+Daily|20370108T090000Z|20370108T100000Z
+Daily|20370109T090000Z|20370109T100000Z"
+CODE=$(req -X PATCH "$BASE/events/$CUT_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"recurrence_id": "2037-01-09T09:00:00Z", "recurrence_range": "THISANDFUTURE"}')
+check_code "PATCH /events the following occurrences deleted" "$CODE" "200"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "the following occurrences deleted" "$W3_FROM" "$W3_TO" <<< "Daily|20370105T090000Z|20370105T100000Z
+Daily|20370108T090000Z|20370108T100000Z"
+CODE=$(req -X DELETE "$BASE/events/$CUT_KEY" -H "$H_AUTH")
+check_code "DELETE /events of the series" "$CODE" "200"
+CODE=$(dav GET "$CAL_PATH$CUT_UID.ics")
+check_code "GET of the deleted series" "$CODE" "404"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "the series deleted" "$W3_FROM" "$W3_TO" <<< ""
+
+# -- 14. THUNDERBIRD AND TIME ZONES --------------------------------------------
+
+step "40. Series written by Thunderbird"
+info "Thunderbird creates a series in Europe/Paris, renames, moves and deletes some of its occurrences, then moves a whole series of the REST API. The REST API reads the result. The change of time of March 29 keeps the local time."
+
+W4_FROM=20370215; W4_TO=20370401
+if $USE_THUNDERBIRD; then
+    TB_SERIES="tb-series-$CAL_KEY"
+    tb_check "Thunderbird creates a weekly series" "PUT 201" create_series "$DAV$CAL_PATH" "$TB_SERIES" \
+        Europe/Paris:20370216T100000 Europe/Paris:20370216T110000 "FREQ=WEEKLY;COUNT=7" "Series of Thunderbird"
+    check_events "series created by Thunderbird" "$W4_FROM" "$W4_TO" <<< "Series of Thunderbird|20370216T090000Z|20370216T100000Z
+Series of Thunderbird|20370223T090000Z|20370223T100000Z
+Series of Thunderbird|20370302T090000Z|20370302T100000Z
+Series of Thunderbird|20370309T090000Z|20370309T100000Z
+Series of Thunderbird|20370316T090000Z|20370316T100000Z
+Series of Thunderbird|20370323T090000Z|20370323T100000Z
+Series of Thunderbird|20370330T080000Z|20370330T090000Z"
+    tb_check "Thunderbird renames an occurrence" "PUT 204" \
+        retitle_occurrence "$DAV$CAL_PATH" "$TB_SERIES" 20370302T090000Z "Renamed by Thunderbird"
+    tb_check "Thunderbird moves an occurrence" "PUT 204" \
+        move_occurrence "$DAV$CAL_PATH" "$TB_SERIES" 20370309T090000Z 20370310T090000Z 20370310T100000Z
+    tb_check "Thunderbird deletes an occurrence" "PUT 204" \
+        delete_occurrence "$DAV$CAL_PATH" "$TB_SERIES" 20370316T090000Z
+    check_events "occurrences changed by Thunderbird" "$W4_FROM" "$W4_TO" <<< "Series of Thunderbird|20370216T090000Z|20370216T100000Z
+Series of Thunderbird|20370223T090000Z|20370223T100000Z
+Renamed by Thunderbird|20370302T090000Z|20370302T100000Z
+Series of Thunderbird|20370310T090000Z|20370310T100000Z
+Series of Thunderbird|20370323T090000Z|20370323T100000Z
+Series of Thunderbird|20370330T080000Z|20370330T090000Z"
+    create "weekly, to be moved by Thunderbird" '{"title": "Series of REST", "date_start": "2037-02-17T09:00:00Z", "date_end": "2037-02-17T10:00:00Z", "timezone": "Europe/Paris", "recurrence_rule": {"frequency": "weekly", "count": 3}}'
+    REST_SERIES_UID=$EVT_UID
+    tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+    tb_check "Thunderbird moves the whole series" "PUT 204" \
+        modify "$DAV$CAL_PATH" "$REST_SERIES_UID" 20370217T100000Z 20370217T110000Z "Moved by Thunderbird"
+    check_events "series of REST moved by Thunderbird" "$W4_FROM" "$W4_TO" <<< "Series of Thunderbird|20370216T090000Z|20370216T100000Z
+Series of Thunderbird|20370223T090000Z|20370223T100000Z
+Renamed by Thunderbird|20370302T090000Z|20370302T100000Z
+Series of Thunderbird|20370310T090000Z|20370310T100000Z
+Series of Thunderbird|20370323T090000Z|20370323T100000Z
+Series of Thunderbird|20370330T080000Z|20370330T090000Z
+Moved by Thunderbird|20370217T100000Z|20370217T110000Z
+Moved by Thunderbird|20370224T100000Z|20370224T110000Z
+Moved by Thunderbird|20370303T100000Z|20370303T110000Z"
+else
+    skip "series written by Thunderbird"
+fi
+
+step "41. Time zones written over DAV"
+info "Events written with the time zone of their client, read in UTC by the REST API and Thunderbird: summer time in New York and London, winter time in Sydney, a half-hour offset, a flight from one zone to another, a floating date in the zone of the calendar."
+
+W5_FROM=20370401; W5_TO=20370516
+# Writes an event with the dates its client gives. Arguments: name, title, value of DTSTART and of DTEND with their
+# parameters, other lines of the component.
+zoned() {
+    local name="$1" title="$2" start="$3" end="$4" line component
+    shift 4
+    component="BEGIN:VEVENT
+UID:tz-$name-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:$title
+DTSTART$start
+DTEND$end"
+    for line in "$@"; do
+        component="$component
+$line"
+    done
+    CODE=$(put "${CAL_PATH}tz-$name.ics" "$component
+END:VEVENT")
+    check_code "PUT of $title" "$CODE" "201"
+}
+zoned new-york "New York morning" ";TZID=America/New_York:20370406T090000" ";TZID=America/New_York:20370406T100000"
+zoned tokyo "Tokyo morning" ";TZID=Asia/Tokyo:20370406T090000" ";TZID=Asia/Tokyo:20370406T100000"
+zoned sydney "Sydney morning" ";TZID=Australia/Sydney:20370407T090000" ";TZID=Australia/Sydney:20370407T100000"
+zoned london "London noon" ";TZID=Europe/London:20370408T120000" ";TZID=Europe/London:20370408T130000"
+zoned kolkata "Kolkata morning" ";TZID=Asia/Kolkata:20370409T090000" ";TZID=Asia/Kolkata:20370409T100000"
+zoned utc "In UTC" ":20370410T090000Z" ":20370410T100000Z"
+zoned floating "Floating" ":20370411T090000" ":20370411T100000"
+zoned flight "Overnight flight" ";TZID=America/New_York:20370412T220000" ";TZID=Asia/Tokyo:20370414T050000"
+zoned day "Day in New York" ";VALUE=DATE:20370415" ";VALUE=DATE:20370416"
+zoned series "New York series" ";TZID=America/New_York:20370426T090000" ";TZID=America/New_York:20370426T100000" \
+    "RRULE:FREQ=WEEKLY;COUNT=3"
+tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+check_events "events in their time zones" "$W5_FROM" "$W5_TO" <<< "New York morning|20370406T130000Z|20370406T140000Z
+Tokyo morning|20370406T000000Z|20370406T010000Z
+Sydney morning|20370406T230000Z|20370407T000000Z
+London noon|20370408T110000Z|20370408T120000Z
+Kolkata morning|20370409T033000Z|20370409T043000Z
+In UTC|20370410T090000Z|20370410T100000Z
+Floating|20370411T070000Z|20370411T080000Z
+Overnight flight|20370413T020000Z|20370413T200000Z
+Day in New York|20370415|20370416
+New York series|20370426T130000Z|20370426T140000Z
+New York series|20370503T130000Z|20370503T140000Z
+New York series|20370510T130000Z|20370510T140000Z"
+CODE=$(dav GET "${CAL_PATH}tz-new-york.ics")
+check_code "GET of the event in New York" "$CODE" "200"
+check_contains "start of the event in New York" "$(unfold < "$TMPFILE")" "DTSTART;TZID=America/New_York:20370406T090000"
+check_contains "time zone of the event in New York" "$(unfold < "$TMPFILE")" "TZID:America/New_York"
+
+# -- 15. INVITATIONS BETWEEN TWO USERS -----------------------------------------
+
+step "42. Invitations - organized over REST, answered over DAV"
+info "$OTHER invites the user from the REST API: the server writes a copy in the default calendar of the user, who answers it over DAV and in Thunderbird. The organizer reads the answers, moves the event, cancels another one."
+
+RUN="${CAL_KEY:0:8}"
+PERSONAL="${HOME_PATH}personal/"
+CODE=$(req -X POST "$BASE/auth/login" -H "$H_JSON" -d "{\"username\":\"$OTHER\",\"password\":\"$PASS\"}")
+check_code "POST /auth/login of $OTHER" "$CODE" "200"
+H_OTHER="Authorization: Bearer $(extract '.data.jwt_token')"
+CODE=$(req "$BASE/calendars" -H "$H_OTHER")
+check_code "GET /calendars of $OTHER" "$CODE" "200"
+OTHER_CAL=$(extract '[.data.calendars[] | select(.is_default)][0].key')
+# The answer of an attendee to an event of the organizer. Arguments: key of the event, address of the attendee.
+status_of() {
+    req "$BASE/events/$1" -H "$H_OTHER" > /dev/null
+    extract "[.data.attendees[] | select(.email == \"$2\") | .status][0]"
+}
+# The organizer invites the user. Arguments: title, start, end, other fields of the JSON body.
+invite() {
+    CODE=$(req -X POST "$BASE/calendars/$OTHER_CAL/events" -H "$H_JSON" -H "$H_OTHER" -d "{\"title\": \"$1\", \"date_start\": \"$2\", \"date_end\": \"$3\", \"timezone\": \"Europe/Paris\", \"attendees\": [{\"email\": \"$USER\"}]${4:+, $4}}")
+    check_code "POST /events $1, organized by $OTHER" "$CODE" "201"
+    INVITED_KEY=$(extract '.data.key'); INVITED_UID=$(extract '.data.uid')
+}
+
+invite "Invited $RUN" "2037-08-20T08:00:00Z" "2037-08-20T09:00:00Z"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+check_code "GET of the copy in the default calendar" "$CODE" "200"
+check_contains "organizer of the copy" "$(unfold < "$TMPFILE" | grep '^ORGANIZER')" "mailto:$OTHER"
+check_contains "answer of the user in the copy" "$(unfold < "$TMPFILE" | grep "mailto:$USER")" "PARTSTAT=NEEDS-ACTION"
+tb_do "Thunderbird subscribes to the default calendar" open "$DAV$PERSONAL"
+tb_check_some "copy in Thunderbird" "organizer=mailto:$OTHER
+attendees=mailto:$USER NEEDS-ACTION" details "$DAV$PERSONAL" "Invited $RUN"
+
+CODE=$(dav GET "$COPY")
+ETAG=$(header etag)
+unfold < "$TMPFILE" | sed "/mailto:$USER/s/PARTSTAT=NEEDS-ACTION/PARTSTAT=ACCEPTED/" > "$WORKDIR/answer.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/answer.ics" -H "If-Match: $ETAG")
+check_code "PUT of the answer of the user" "$CODE" "204"
+check_equal "answer read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "accepted"
+if $USE_THUNDERBIRD; then
+    tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+    tb_check "Thunderbird answers the invitation" "PUT 204" answer "$DAV$PERSONAL" "$INVITED_UID" "$USER" TENTATIVE
+    check_equal "answer of Thunderbird read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "tentative"
+fi
+sed "s/^SUMMARY:.*/SUMMARY:Changed by the attendee/" "$WORKDIR/answer.ics" > "$WORKDIR/changed.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/changed.ics")
+check_code "PUT of the copy changed by the user" "$CODE" "403"
+check_contains "condition" "$(body)" "allowed-attendee-scheduling-object-change"
+
+CODE=$(req -X PATCH "$BASE/events/$INVITED_KEY" -H "$H_JSON" -H "$H_OTHER" \
+    -d "{\"title\": \"Moved $RUN\", \"date_start\": \"2037-08-21T08:00:00Z\", \"date_end\": \"2037-08-21T09:00:00Z\"}")
+check_code "PATCH /events moved by the organizer" "$CODE" "200"
+CODE=$(dav GET "$COPY")
+check_contains "copy moved" "$(unfold < "$TMPFILE" | grep '^DTSTART')" "20370821T100000"
+check_contains "copy renamed" "$(unfold < "$TMPFILE" | grep '^SUMMARY')" "Moved $RUN"
+check_contains "answer of the user asked again" "$(unfold < "$TMPFILE" | grep "mailto:$USER")" "PARTSTAT=NEEDS-ACTION"
+tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+tb_check_some "copy moved in Thunderbird" "title=Moved $RUN
+attendees=mailto:$USER NEEDS-ACTION" details "$DAV$PERSONAL" "Moved $RUN"
+CODE=$(dav DELETE "$COPY")
+check_code "DELETE of the copy by the user" "$CODE" "204"
+CODE=$(req "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "GET /events of the event of the organizer, kept" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events by the organizer" "$CODE" "200"
+
+invite "Cancelled $RUN" "2037-08-22T08:00:00Z" "2037-08-22T09:00:00Z"
+CODE=$(dav GET "$PERSONAL$INVITED_UID.ics")
+check_code "GET of the copy of an invitation" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events cancelled by the organizer" "$CODE" "200"
+CODE=$(dav GET "$PERSONAL$INVITED_UID.ics")
+check_code "GET of the copy of the cancelled invitation" "$CODE" "404"
+
+invite "Invited series $RUN" "2037-08-24T08:00:00Z" "2037-08-24T09:00:00Z" '"recurrence_rule": {"frequency": "weekly", "count": 3}'
+if $USE_THUNDERBIRD; then
+    tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+    tb_check "Thunderbird answers the second occurrence" "PUT 204" \
+        answer_occurrence "$DAV$PERSONAL" "$INVITED_UID" 20370831T080000Z "$USER" ACCEPTED
+    CODE=$(req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2037-08-24T00:00:00Z&end_date_time=2037-09-08T00:00:00Z" \
+        -H "$H_OTHER")
+    check_lines "answers read by the organizer, by occurrence" "$(body | jq -r --arg title "Invited series $RUN" \
+        --arg user "$USER" '.data.events[] | select(.title == $title)
+        | .date_start[0:16] + " " + ([.attendees[] | select(.email == $user) | .status][0])')" "2037-08-24T08:00 needs-action
+2037-08-31T08:00 accepted
+2037-09-07T08:00 needs-action"
+else
+    skip "an occurrence of an invitation answered by Thunderbird"
+fi
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events of the series by the organizer" "$CODE" "200"
+CODE=$(dav GET "$PERSONAL$INVITED_UID.ics")
+check_code "GET of the copy of the deleted series" "$CODE" "404"
+
+step "43. Invitations - organized over DAV, answered over REST"
+info "The user invites $OTHER from a DAV client: the server writes the copy of $OTHER, who answers from the REST API. The organizer reads the answer, moves the event, then deletes it."
+
+ORGANIZED="BEGIN:VEVENT
+UID:organized-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:Organized $RUN
+DTSTART:20370822T080000Z
+DTEND:20370822T090000Z
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT"
+CODE=$(put "${CAL_PATH}organized.ics" "$ORGANIZED")
+check_code "PUT of an event the user organizes" "$CODE" "201"
+# The key of the copy of the attendee, found by its title.
+copy_of() {
+    req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2037-08-20T00:00:00Z&end_date_time=2037-08-30T00:00:00Z" \
+        -H "$H_OTHER" > /dev/null
+    extract "[.data.events[] | select(.title == \"Organized $RUN\")][0].key"
+}
+OTHER_COPY=$(copy_of)
+[ -n "$OTHER_COPY" ] && ok "copy of $OTHER listed" || fail "copy of $OTHER listed - no event 'Organized $RUN'"
+CODE=$(req "$BASE/events/$OTHER_COPY" -H "$H_OTHER")
+check_code "GET /events of the copy of $OTHER" "$CODE" "200"
+check_equal "answer of $OTHER in the copy" "$(extract "[.data.attendees[] | select(.email == \"$OTHER\") | .status][0]")" "needs-action"
+SEQUENCE=$(extract '.data.sequence')
+CODE=$(req -X POST "$BASE/events/$OTHER_COPY/attendance" -H "$H_JSON" -H "$H_OTHER" \
+    -d "{\"status\": \"accepted\", \"sequence\": ${SEQUENCE:-0}}")
+check_code "POST /events/attendance of $OTHER" "$CODE" "200"
+CODE=$(dav GET "${CAL_PATH}organized.ics")
+ETAG=$(header etag)
+check_contains "answer read by the organizer over DAV" "$(unfold < "$TMPFILE" | grep "mailto:$OTHER")" "PARTSTAT=ACCEPTED"
+CODE=$(put "${CAL_PATH}organized.ics" "${ORGANIZED//20370822T/20370823T}" -H "If-Match: $ETAG")
+check_code "PUT of the event moved by the organizer" "$CODE" "204"
+CODE=$(req "$BASE/events/$OTHER_COPY" -H "$H_OTHER")
+check_contains "copy of $OTHER moved" "$(extract '.data.date_start')" "2037-08-23T08:00"
+CODE=$(dav DELETE "${CAL_PATH}organized.ics")
+check_code "DELETE of the event by the organizer" "$CODE" "204"
+CODE=$(req "$BASE/events/$OTHER_COPY" -H "$H_OTHER")
+check_code "GET /events of the copy of the deleted event" "$CODE" "404"
+
+step "44. iMIP - the mails of the invitations"
+info "With a real mail server, the invitation, the answer and the cancellation reach the mailbox of their recipient, read with the REST API. The harness of the DAV server has no mailbox: skipped there."
+
+# Waits for a mail of this subject in the inbox of a user. Arguments: authorization header, subject.
+mail_received() {
+    local auth="$1" subject="$2" box code
+    req "$BASE/mailboxes" -H "$auth" > /dev/null
+    box=$(extract '.data[0].id')
+    for _ in $(seq 1 20); do
+        code=$(req "$BASE/mailboxes/$box/folders/INBOX/mails?sort_by=date&sort_order=desc&page_size=50" -H "$auth")
+        if [ "$code" = "200" ] && body | jq -e --arg subject "$subject" 'any(.data[]; .subject == $subject)' > /dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+CODE=$(req "$BASE/mailboxes" -H "$H_AUTH")
+if [ "$CODE" = "200" ]; then
+    invite "Mailed $RUN" "2037-08-25T08:00:00Z" "2037-08-25T09:00:00Z"
+    mail_received "$H_AUTH" "Invitation: Mailed $RUN" && ok "invitation received by the user" \
+        || fail "invitation received by the user - no mail 'Invitation: Mailed $RUN'"
+    req "$BASE/calendars/$DEFAULT_KEY/events?start_date_time=2037-08-25T00:00:00Z&end_date_time=2037-08-26T00:00:00Z" \
+        -H "$H_AUTH" > /dev/null
+    MY_COPY=$(extract "[.data.events[] | select(.title == \"Mailed $RUN\")][0].key")
+    CODE=$(req -X POST "$BASE/events/$MY_COPY/attendance" -H "$H_JSON" -H "$H_AUTH" -d '{"status": "accepted", "sequence": 0}')
+    check_code "POST /events/attendance of the user" "$CODE" "200"
+    mail_received "$H_OTHER" "Re: Mailed $RUN" && ok "answer received by $OTHER" \
+        || fail "answer received by $OTHER - no mail 'Re: Mailed $RUN'"
+    CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+    check_code "DELETE /events cancelled by $OTHER" "$CODE" "200"
+    mail_received "$H_AUTH" "Cancelled: Mailed $RUN" && ok "cancellation received by the user" \
+        || fail "cancellation received by the user - no mail 'Cancelled: Mailed $RUN'"
+else
+    skip "iMIP mails: no mailbox served at $BASE (HTTP $CODE)"
+fi
+
 # -- END -----------------------------------------------------------------------
 
-step "37. Delete - test calendar"
+step "45. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

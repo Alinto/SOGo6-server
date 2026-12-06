@@ -9,11 +9,14 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     tasks <url>                 "title|start|due|status|percent" of its tasks
     details <url> <title>       "name=value" lines of the first item with this title
     create <url> <uid> <start> <end> <title>    create an event, dates in UTC (YYYYMMDDTHHMMSSZ)
+    create_series <url> <uid> <start> <end> <rule> <title>    create a series of a RRULE value (FREQ=...), dates
+                                                in UTC, or at the local time of a zone: Europe/Paris:20380215T100000
     modify <url> <uid> <start> <end> <title>    change the dates and the title of an event
     delete <url> <uid>                          delete an event
     answer <url> <uid> <mail> <status>          answer an invitation as the attendee of this address
     answer_occurrence <url> <uid> <rid> <mail> <status>    answer one occurrence of an invitation, RECURRENCE-ID in UTC
     move_occurrence <url> <uid> <rid> <start> <end>    move one occurrence of a series, RECURRENCE-ID in UTC
+    retitle_occurrence <url> <uid> <rid> <title>       change the title of one occurrence of a series
     delete_occurrence <url> <uid> <rid>                delete one occurrence of a series
     requests                    "METHOD status" of the requests sent since the last call
 
@@ -73,6 +76,7 @@ LIBRARY = r"""
 if (!globalThis.dav) {
   const { cal } = ChromeUtils.importESModule("resource:///modules/calendar/calUtils.sys.mjs");
   const { CalEvent } = ChromeUtils.importESModule("resource:///modules/CalEvent.sys.mjs");
+  const { CalRecurrenceInfo } = ChromeUtils.importESModule("resource:///modules/CalRecurrenceInfo.sys.mjs");
   const dav = { requests: [], lastRequest: 0, prefix: null, calendars: {} };
   Services.obs.addObserver({ observe(subject) {
     const channel = subject.QueryInterface(Ci.nsIHttpChannel);
@@ -118,6 +122,25 @@ if (!globalThis.dav) {
     return dav.write(() => dav.calendars[url].addItem(event));
   };
 
+  // A date in UTC with its final Z, else at the local time of the zone it follows: Europe/Paris:20380215T100000
+  dav.local = (text) => {
+    const [zone, time] = text.includes(":") ? text.split(":") : [null, text];
+    const date = cal.createDateTime(time);
+    if (zone) { date.timezone = cal.timezoneService.getTimezone(zone); }
+    return date;
+  };
+
+  dav.createSeries = (url, uid, start, end, rule, title) => {
+    const event = new CalEvent();
+    event.id = uid;
+    event.title = title;
+    event.startDate = dav.local(start);
+    event.endDate = dav.local(end);
+    event.recurrenceInfo = new CalRecurrenceInfo(event);
+    event.recurrenceInfo.appendRecurrenceItem(cal.createRecurrenceRule("RRULE:" + rule));
+    return dav.write(() => dav.calendars[url].addItem(event));
+  };
+
   dav.modify = async (url, uid, start, end, title) => {
     const item = await dav.item(url, uid);
     const changed = item.clone();
@@ -144,6 +167,13 @@ if (!globalThis.dav) {
     const changed = occurrence.clone();
     changed.startDate = cal.createDateTime(start);
     changed.endDate = cal.createDateTime(end);
+    return dav.write(() => dav.calendars[url].modifyItem(changed, occurrence));
+  };
+
+  dav.retitleOccurrence = async (url, uid, rid, title) => {
+    const occurrence = await dav.occurrence(url, uid, rid);
+    const changed = occurrence.clone();
+    changed.title = title;
     return dav.write(() => dav.calendars[url].modifyItem(changed, occurrence));
   };
 
@@ -187,11 +217,22 @@ if (!globalThis.dav) {
     if (!(await Services.logins.searchLoginsAsync({ origin: uri.prePath, httpRealm: "SOGo" })).length) {
       await Services.logins.addLoginAsync(new LoginInfo(uri.prePath, null, "SOGo", user, password, "", ""));
     }
-    const calendar = cal.manager.createCalendar("caldav", uri);
-    calendar.name = url;
-    calendar.setProperty("username", user);
-    calendar.setProperty("cache.enabled", true);
-    await dav.wait(() => cal.manager.registerCalendar(calendar));
+    // Right after its start, the calendar manager of Thunderbird may not be ready yet: registered again a little later
+    let calendar = null;
+    for (let attempt = 1; ; attempt++) {
+      calendar = cal.manager.createCalendar("caldav", uri);
+      calendar.name = url;
+      calendar.setProperty("username", user);
+      calendar.setProperty("cache.enabled", true);
+      try {
+        await dav.wait(() => cal.manager.registerCalendar(calendar));
+        break;
+      } catch (error) {
+        if (cal.manager.getCalendarById(calendar.id)) { cal.manager.unregisterCalendar(calendar); }
+        if (attempt == 3) { throw error; }
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      }
+    }
     dav.calendars[url] = cal.manager.getCalendarById(calendar.id);
     if (dav.calendars[url].getProperty("disabled")
         || !Components.isSuccessCode(dav.calendars[url].getProperty("currentStatus"))) {
@@ -391,6 +432,8 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("details", *rest.split(" ", 1))
     if command in ("create", "modify"):
         return thunderbird.call(command, *rest.split(" ", 4))
+    if command == "create_series":
+        return thunderbird.call("createSeries", *rest.split(" ", 5))
     if command == "delete":
         return thunderbird.call("remove", *rest.split(" "))
     if command == "answer":
@@ -399,6 +442,8 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("answerOccurrence", *rest.split(" "))
     if command == "move_occurrence":
         return thunderbird.call("moveOccurrence", *rest.split(" "))
+    if command == "retitle_occurrence":
+        return thunderbird.call("retitleOccurrence", *rest.split(" ", 3))
     if command == "delete_occurrence":
         return thunderbird.call("removeOccurrence", *rest.split(" "))
     if command == "requests":
