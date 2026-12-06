@@ -346,8 +346,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         Replace an event or a task found in the request (see get_event) by the VCALENDAR of a client, as the REST API
         does (see CalObjectDeserializerIcal.deserialize_with_update): the detached occurrences it no longer holds are
         deleted, then the series and each of its occurrences are updated, a new one as "this occurrence". The
-        calendar module writes only what changed. Its floating dates are read in the time zone of the event replaced.
-        No iMIP message is sent, as by delete_event.
+        calendar module writes only what changed, and takes from an attendee only what an attendee may change, on
+        each component. Its floating dates are read in the time zone of the event replaced. No iMIP message is sent,
+        as by delete_event.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -355,8 +356,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type object_name: str
         :param body: The VCALENDAR of the event
         :type body: str
-        :raises RequestException: ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED for an invitation with occurrences, the
-            errors of the deserializer, of CalEvent.validate, before anything is written, or of the calendar module
+        :raises RequestException: the errors of the deserializer, of CalEvent.validate, before anything is written, or
+            of the calendar module
         :raises BugException: for an event not found in the request
         """
         stored: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
@@ -367,17 +368,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         # The calendar module writes each component in turn: they are checked before the first write
         for event in events:
             event.validate()
-        series: CalEvent = events[0]
-        if series.component_type == ComponentType.TASK:
-            self.module.update_task(self._calendar_user, series.require_key, series)
+        if events[0].component_type == ComponentType.TASK:
+            self.module.update_task(self._calendar_user, events[0].require_key, events[0])
         else:
-            # As by create_event
-            with_occurrences: bool = len(stored) > 1 or len(events) > 1
-            if with_occurrences and series.organizer is not None and not self._calendar_user.organizes(series):
-                raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
             slots: set[datetime | None] = {event.recurrence_id for event in events}
-            for occurrence in stored[1:]:
-                if occurrence.recurrence_id not in slots:
+            for occurrence in stored:
+                if occurrence.recurrence_id is not None and occurrence.recurrence_id not in slots:
                     self.module.delete_event(calendar_user=self._calendar_user, event_key=occurrence.require_key)
             organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
             for event in events:

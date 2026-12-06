@@ -626,16 +626,38 @@ def test_update_invitation(interface):
     assert (written, key, event.organizer) == ("update event", "k-single", organizer)
 
 
-@pytest.mark.parametrize("stored", [EVENTS[:2], EVENTS[1:2]])
-def test_update_invitation_with_occurrences_refused(interface, stored):
-    interface.module.events = [replace(event, organizer=CalOrganizer(email="bob@example.org")) for event in stored]
-    days = [] if len(stored) > 1 else [9]
-    with pytest.raises(RequestException) as ex:
-        _updated(
-            interface, "weekly@example.org.ics", _series_ics("weekly@example.org", *days, organizer="bob@example.org")
+def test_update_invitation_with_occurrences(interface):
+    organizer = CalOrganizer(email="bob@example.org")
+    interface.module.events = [replace(event, organizer=organizer) for event in EVENTS[:2]]
+    ics = _series_ics("weekly@example.org", 9, 16, organizer="bob@example.org")
+    written = _updated(interface, "weekly@example.org.ics", ics)
+    # Each component to the calendar module, which takes from an attendee what an attendee may change
+    assert [(event[1], event[2].recurrence_id) for event in written] == [
+        ("k-master", None),
+        ("k-moved", _at(9, 9)),
+        ("k-master", _at(16, 9)),
+    ]
+    assert not interface.module.deleted
+
+
+def test_update_invitation_without_series(interface):
+    # An invitation to two occurrences of a series only, the first one no longer received
+    organizer = CalOrganizer(email="bob@example.org")
+    second = _event("k-second", "invited@example.org", 6, recurrence_id=_at(6, 9))
+    interface.module.events = [replace(event, organizer=organizer) for event in (EVENTS[3], second)]
+    ics = _ics(
+        _component(
+            "VEVENT",
+            "invited@example.org",
+            "RECURRENCE-ID:20261106T090000Z",
+            "DTSTART:20261106T090000Z",
+            "DTEND:20261106T100000Z",
+            "ORGANIZER:mailto:bob@example.org",
         )
-    assert ex.value.error is err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED
-    assert not interface.module.written and not interface.module.deleted
+    )
+    written = _updated(interface, "invited@example.org.ics", ics)
+    assert interface.module.deleted == [("event", USER, "k-invited")]
+    assert [(event[1], event[2].recurrence_id) for event in written] == [("k-second", _at(6, 9))]
 
 
 def test_update_event_refused(interface):

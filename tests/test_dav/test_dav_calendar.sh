@@ -52,7 +52,7 @@ TEST COVERAGE:
   10  Changes: what a client syncs after a change, a deletion and a creation
   11  Deletion over DAV: conditions of the request, an event, a series with a moved occurrence, a task
   12  Writing over DAV: creation and replacement of an event, guests, tasks, refused objects, the default calendar,
-      the writes of Thunderbird, series over a change of time, the occurrences of a series
+      the writes of Thunderbird, series over a change of time, the occurrences of a series and of an invitation
 EOF
     exit 0
 }
@@ -1392,9 +1392,62 @@ fi
 CODE=$(dav DELETE "${CAL_PATH}weekly-occurrences.ics")
 check_code "DELETE of the series" "$CODE" "204"
 
+step "36. Writing - the occurrences of an invitation"
+info "An attendee answers one occurrence of a series, which becomes a component of its own, as \"this occurrence\" of the REST API. The rest belongs to the organizer."
+
+INVITED_SERIES="BEGIN:VEVENT
+UID:weekly-invitation-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:Weekly invitation
+DTSTART:20370603T090000Z
+DTEND:20370603T100000Z
+RRULE:FREQ=WEEKLY;COUNT=3
+ORGANIZER:mailto:organizer@example.net
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:$USER
+END:VEVENT"
+INVITED_OCCURRENCE="${INVITED_SERIES/RRULE:FREQ=WEEKLY;COUNT=3/RECURRENCE-ID:20370610T090000Z}"
+INVITED_OCCURRENCE="${INVITED_OCCURRENCE//20370603T/20370610T}"
+CODE=$(put "${CAL_PATH}weekly-invitation.ics" "$INVITED_SERIES")
+check_code "PUT of a series organized by someone else" "$CODE" "201"
+CODE=$(put "${CAL_PATH}weekly-invitation.ics" "$INVITED_SERIES
+${INVITED_OCCURRENCE/NEEDS-ACTION/ACCEPTED}")
+check_code "PUT of the answer of the user to the second occurrence" "$CODE" "204"
+CODE=$(dav GET "${CAL_PATH}weekly-invitation.ics")
+FULL=$(unfold < "$TMPFILE")
+check_contains "occurrence answered" "$FULL" "RECURRENCE-ID"
+check_contains "answer of the user to the occurrence" "$FULL" "PARTSTAT=ACCEPTED"
+CODE=$(put "${CAL_PATH}weekly-invitation.ics" "$INVITED_SERIES
+${INVITED_OCCURRENCE/SUMMARY:Weekly invitation/SUMMARY:Changed}")
+check_code "PUT of an occurrence changed by the user" "$CODE" "403"
+check_contains "condition" "$(body)" "allowed-attendee-scheduling-object-change"
+NEW_INVITATION="$INVITED_SERIES
+$INVITED_OCCURRENCE"
+CODE=$(put "${CAL_PATH}new-invitation.ics" "${NEW_INVITATION//weekly-invitation-/new-invitation-}")
+check_code "PUT of a new invitation with an occurrence" "$CODE" "403"
+LAST_OCCURRENCE="${INVITED_OCCURRENCE//20370610T/20370617T}"
+ANSWERED="$INVITED_SERIES
+${INVITED_OCCURRENCE/NEEDS-ACTION/ACCEPTED}
+${LAST_OCCURRENCE/NEEDS-ACTION/DECLINED}"
+CODE=$(put "${CAL_PATH}weekly-invitation.ics" "$ANSWERED")
+check_code "PUT of the answer of the user to the last occurrence" "$CODE" "204"
+# The occurrence detached last keeps the EXDATE of its series in the database, which is not served
+CODE=$(put "${CAL_PATH}weekly-invitation.ics" "$ANSWERED")
+check_code "PUT of the same answers again" "$CODE" "204"
+if $USE_THUNDERBIRD; then
+    tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+    tb_check "Thunderbird changes the answer to the last occurrence" "PUT 204" \
+        answer_occurrence "$DAV$CAL_PATH" "weekly-invitation-$CAL_KEY" 20370617T090000Z "$USER" TENTATIVE
+    CODE=$(dav GET "${CAL_PATH}weekly-invitation.ics")
+    check_contains "answer of Thunderbird to the occurrence" "$(unfold < "$TMPFILE")" "PARTSTAT=TENTATIVE"
+else
+    skip "occurrence of an invitation answered by Thunderbird"
+fi
+CODE=$(dav DELETE "${CAL_PATH}weekly-invitation.ics")
+check_code "DELETE of the series" "$CODE" "204"
+
 # -- END -----------------------------------------------------------------------
 
-step "36. Delete - test calendar"
+step "37. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

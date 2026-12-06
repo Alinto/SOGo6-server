@@ -105,7 +105,9 @@ def _reminder():
 def test_process_attendee_edit_applies_reminder_to_series():
     master = _make_event(recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"))
     update = _merge_update(master, reminders=[_reminder()])
-    result = RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update)
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
     assert result.reminders == update.reminders
     assert result.title == master.title
 
@@ -116,15 +118,31 @@ def test_process_attendee_edit_occurrence_scope_applies_to_series_without_403():
                          recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"))
     update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9),
                            date_start=_dt(2026, 6, 3, 9), date_end=_dt(2026, 6, 3, 10), reminders=[_reminder()])
-    result = RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update)
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
     assert result.reminders == update.reminders
+
+
+def test_process_attendee_edit_occurrence_without_recurrence():
+    """An occurrence has no recurrence of its own: sent without the one of its series, it changes nothing."""
+    master = _make_event(date_start=_dt(2026, 6, 1, 9), date_end=_dt(2026, 6, 1, 10), recurrence_rule=_daily_rule(),
+                         recurrence_exceptions=[_dt(2026, 6, 2, 9)], organizer=CalOrganizer(email="boss@example.com"))
+    update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9), date_start=_dt(2026, 6, 3, 9),
+                           date_end=_dt(2026, 6, 3, 10), recurrence_rule=None, recurrence_exceptions=[],
+                           reminders=[_reminder()])
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert result.reminders == update.reminders
+    assert (result.recurrence_rule, result.recurrence_exceptions) == (_daily_rule(), [_dt(2026, 6, 2, 9)])
 
 
 def test_process_attendee_edit_on_existing_detached_occurrence():
     occ = _make_event(recurrence_id=_dt(2026, 6, 3, 9), date_start=_dt(2026, 6, 3, 9),
                       date_end=_dt(2026, 6, 3, 10), organizer=CalOrganizer(email="boss@example.com"))
     update = _merge_update(occ, reminders=[_reminder()])
-    result = RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), occ, update)
+    result = RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), occ, update, attendee_email="me@example.com")
     assert result.reminders == update.reminders
 
 
@@ -132,7 +150,7 @@ def test_process_attendee_edit_rejects_content_change():
     master = _make_event(recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"))
     update = _merge_update(master, title="Hacked", reminders=[_reminder()])
     with pytest.raises(RequestException):
-        RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update)
+        RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update, attendee_email="me@example.com")
 
 
 def test_process_attendee_edit_lenient_ignores_content_when_flag_off():
@@ -140,7 +158,9 @@ def test_process_attendee_edit_lenient_ignores_content_when_flag_off():
     master = _make_event(recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"))
     update = _merge_update(master, title="Hacked", reminders=[_reminder()])
     with patch("app.module.calendar.rrule.RecurrenceScopeProcessor.REJECT_ATTENDEE_CONTENT_CHANGE", False):
-        result = RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update)
+        result = RecurrenceScopeProcessor.process_attendee_edit(
+            FakeSource(), master, update, attendee_email="me@example.com"
+        )
     assert result.reminders == update.reminders   # personal field applied
     assert result.title != "Hacked"               # organizer content ignored, not applied
 
@@ -149,7 +169,9 @@ def test_process_attendee_edit_ignores_what_a_client_rewrites():
     """A client raises the SEQUENCE and keeps its own X- properties in the copy it sends back."""
     master = _make_event(sequence=2, organizer=CalOrganizer(email="boss@example.com"))
     update = _merge_update(master, sequence=3, extra_properties={"X-MOZ-GENERATION": "1"}, reminders=[_reminder()])
-    result = RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update)
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
     assert (result.reminders, result.sequence, result.extra_properties) == ([_reminder()], 2, {})
 
 

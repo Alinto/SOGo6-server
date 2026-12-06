@@ -1,4 +1,5 @@
 """Unit tests for ModuleCalendar event CRUD methods."""
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
@@ -872,6 +873,56 @@ def test_update_event_invitation_reminders_and_answer():
     result, _ = _answered_by_client(declined)
     assert result.attendance_status_for("alice@example.org") == AttendeeStatus.DECLINED
     assert [reminder.minutes_before for reminder in result.reminders] == [5]
+
+
+class OccurrenceSource(FakeCalendarSource):
+    def get_or_create_occurrence(self, master, recurrence_id):
+        occurrence = replace(master, key="occurrence-key", recurrence_id=recurrence_id, recurrence_rule=None)
+        occurrence.attendees = [replace(attendee) for attendee in master.attendees]
+        return self.insert_event(occurrence)
+
+
+def _weekly_invitation(**kwargs):
+    """The weekly series alice is invited to, in a source detaching its occurrences as the database does."""
+    invitation = _invitation_stored()
+    invitation.recurrence_rule = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    for name, value in kwargs.items():
+        setattr(invitation, name, value)
+    source = OccurrenceSource(CalCalendar(key="cal-key", user_uid="user@example.com", name="My Cal", ctag=0),
+                              events=[invitation])
+    return invitation, source, _build_module({"cal-key": source})
+
+
+def _second_week_answered(ics):
+    """The series served, then its second week answered by alice: a component without recurrence of its own."""
+    lines = ics.split("BEGIN:VEVENT")[1].split("END:VEVENT")[0].split("\r\n")
+    occurrence = "\r\n".join(line for line in lines if not line.startswith(("RRULE", "EXDATE")))
+    occurrence = occurrence.replace(":20260301T", ":20260308T").replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
+    occurrence = occurrence.replace("DTSTART", "RECURRENCE-ID;TZID=Europe/Paris:20260308T100000\r\nDTSTART", 1)
+    return ics.replace("END:VCALENDAR", f"BEGIN:VEVENT{occurrence}END:VEVENT\r\nEND:VCALENDAR")
+
+
+def _sent_back_by_alice(module, stored, ics):
+    for event in _sent_back(stored, ics):
+        module.update_event(_fake_user("alice@example.org"), event.require_key, event, CalOrganizer(email="a@b.c"))
+
+
+def test_update_event_invitation_occurrence_answered_by_its_client():
+    invitation, source, module = _weekly_invitation()
+    _sent_back_by_alice(module, [invitation], _second_week_answered(_served([invitation])))
+    answered = source.get_event("occurrence-key")
+    assert answered.recurrence_id == _dt(2026, 3, 8, 9)
+    assert answered.attendance_status_for("alice@example.org") == AttendeeStatus.ACCEPTED
+    assert source.get_event("evt-key").attendance_status_for("alice@example.org") == AttendeeStatus.NEEDS_ACTION
+
+
+def test_update_event_invitation_occurrence_answered_then_sent_back():
+    # The third week cancelled: the occurrence detached by the answer keeps this EXDATE, which is not served
+    invitation, source, module = _weekly_invitation(recurrence_exceptions=[_dt(2026, 3, 15, 9)])
+    _sent_back_by_alice(module, [invitation], _second_week_answered(_served([invitation])))
+    stored = [source.get_event("evt-key"), source.get_event("occurrence-key")]
+    _sent_back_by_alice(module, stored, _served(stored))
+    assert source.get_event("occurrence-key").attendance_status_for("alice@example.org") == AttendeeStatus.ACCEPTED
 
 
 @pytest.mark.parametrize(

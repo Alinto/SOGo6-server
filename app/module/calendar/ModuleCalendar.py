@@ -321,7 +321,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             answer: AttendeeStatus | None = event_update.attendance_status_for(mail)
             if answer is None or answer == edited.attendance_status_for(mail):
                 return edited
-            # A client may raise the SEQUENCE when it answers: its next answer would be refused as older
+            # An answer never records a SEQUENCE above the event's: the next answers would be refused as older
             return self.set_attendance_status(
                 calendar_user=calendar_user,
                 event_key=event_key,

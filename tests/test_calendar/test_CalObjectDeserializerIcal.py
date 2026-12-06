@@ -163,6 +163,14 @@ def test_update_occurrences_on_their_components():
     assert (new.key, new.recurrence_id, new.title) == ("k-series", _at(4), "New")
 
 
+def test_update_occurrence_keeps_exceptions_of_its_series():
+    # The database keeps the EXDATE of its series in a detached occurrence, which is not served
+    detached = replace(DETACHED, recurrence_exceptions=[_at(2)])
+    ics = _ics(_component("VEVENT", "series@example.org", _RRULE), _occurrence("series@example.org", 3))
+    _, occurrence = _deserializer().deserialize_with_update([SERIES, detached], ics)
+    assert occurrence.recurrence_exceptions == [_at(2)]
+
+
 def test_update_keeps_slots_of_detached_occurrences():
     # The database keeps the slot of a detached occurrence in the EXDATE of its series, which is not served
     stored = replace(SERIES, recurrence_exceptions=[_at(3), _at(2)])
@@ -200,6 +208,21 @@ def test_update_refused(stored, ics, error):
     with pytest.raises(RequestException) as ex:
         _deserializer().deserialize_with_update(stored, ics)
     assert ex.value.error is error
+
+
+def test_update_occurrences_without_series():
+    # An invitation to some occurrences of a series only: each component on its own
+    second = replace(DETACHED, key="k-second", recurrence_id=_at(4), date_start=_at(4), date_end=_at(4, 10))
+    ics = _ics(_occurrence("series@example.org", 3, "SUMMARY:Answered"), _occurrence("series@example.org", 4))
+    first, fourth = _deserializer().deserialize_with_update([DETACHED, second], ics)
+    assert (first.key, first.recurrence_id, first.title) == ("k-detached", _at(3), "Answered")
+    assert (fourth.key, fourth.recurrence_id) == ("k-second", _at(4))
+
+
+def test_update_unknown_occurrence_without_series_refused():
+    with pytest.raises(RequestException) as ex:
+        _deserializer().deserialize_with_update([DETACHED], _ics(_occurrence("series@example.org", 4)))
+    assert ex.value.error is err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED
 
 
 def test_update_without_stored_components():

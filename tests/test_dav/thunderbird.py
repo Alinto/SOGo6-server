@@ -12,6 +12,7 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     modify <url> <uid> <start> <end> <title>    change the dates and the title of an event
     delete <url> <uid>                          delete an event
     answer <url> <uid> <mail> <status>          answer an invitation as the attendee of this address
+    answer_occurrence <url> <uid> <rid> <mail> <status>    answer one occurrence of an invitation, RECURRENCE-ID in UTC
     move_occurrence <url> <uid> <rid> <start> <end>    move one occurrence of a series, RECURRENCE-ID in UTC
     delete_occurrence <url> <uid> <rid>                delete one occurrence of a series
     requests                    "METHOD status" of the requests sent since the last call
@@ -155,8 +156,7 @@ if (!globalThis.dav) {
   };
 
   // As the invitation bar of Thunderbird: the status of the attendee, and the attendee who answered.
-  dav.answer = async (url, uid, mail, status) => {
-    const item = await dav.item(url, uid);
+  dav.answered = (item, mail, status) => {
     const changed = item.clone();
     const attendee = changed.getAttendees().find((a) => a.id.toLowerCase() == "mailto:" + mail.toLowerCase());
     if (!attendee) { throw "no attendee " + mail; }
@@ -165,7 +165,18 @@ if (!globalThis.dav) {
     changed.removeAttendee(attendee);
     changed.addAttendee(answer);
     changed.setProperty("X-MOZ-INVITED-ATTENDEE", answer.id);
-    return dav.write(() => dav.calendars[url].modifyItem(changed, item));
+    return changed;
+  };
+
+  dav.answer = async (url, uid, mail, status) => {
+    const item = await dav.item(url, uid);
+    return dav.write(() => dav.calendars[url].modifyItem(dav.answered(item, mail, status), item));
+  };
+
+  // "This occurrence" of the invitation bar: the occurrence becomes a component of its own
+  dav.answerOccurrence = async (url, uid, rid, mail, status) => {
+    const occurrence = await dav.occurrence(url, uid, rid);
+    return dav.write(() => dav.calendars[url].modifyItem(dav.answered(occurrence, mail, status), occurrence));
   };
 
   dav.open = async (url, user, password) => {
@@ -384,6 +395,8 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("remove", *rest.split(" "))
     if command == "answer":
         return thunderbird.call("answer", *rest.split(" "))
+    if command == "answer_occurrence":
+        return thunderbird.call("answerOccurrence", *rest.split(" "))
     if command == "move_occurrence":
         return thunderbird.call("moveOccurrence", *rest.split(" "))
     if command == "delete_occurrence":
