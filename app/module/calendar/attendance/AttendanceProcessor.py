@@ -105,6 +105,7 @@ class AttendanceProcessor:
 
         if prior is None:
             raise RequestException(error=err.ERROR_CALENDAR_NOT_ATTENDEE)
+        previous: AttendeeStatus = prior.status
 
         if recurrence_id is not None and target is event:
             target = source.get_or_create_occurrence(event, recurrence_id)
@@ -114,5 +115,14 @@ class AttendanceProcessor:
             reply_sequence=incoming_sequence, reply_dtstamp=incoming_dtstamp,
         )
         source.update_event_or_fail(target, "applying an attendance response")
+        if target.recurrence_id is None:
+            # An answer to the series is the one of the occurrences the attendee has not answered apart
+            for occurrence in source.get_all_occurrences_by_uid(target.require_uid):
+                if occurrence.attendance_status_for(attendee_email) == previous:
+                    occurrence.set_attendance(
+                        email=attendee_email, status=status,
+                        reply_sequence=incoming_sequence, reply_dtstamp=incoming_dtstamp,
+                    )
+                    source.update_event_or_fail(occurrence, "applying an attendance response to an occurrence")
         source.propagate_partstat_to_copies(event=target, attendee_email=attendee_email, status=status)
         return target

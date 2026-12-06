@@ -434,6 +434,10 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         """Return the detached occurrence matching uid + recurrence_id, or None."""
         return None
 
+    def get_all_occurrences_by_uid(self, uid: str) -> list[CalEvent]:
+        """Return the detached occurrences of the series of the given UID: none on a source without rows."""
+        return []
+
     def get_sync_metadata(self) -> list:
         """Return lightweight sync metadata for every event. Empty on sources without sync support."""
         return []

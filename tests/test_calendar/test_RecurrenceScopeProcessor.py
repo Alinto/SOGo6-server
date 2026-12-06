@@ -14,6 +14,7 @@ from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFreque
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, RecurrenceScopeProcessor
+from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils.exceptions import RequestException
 
@@ -383,6 +384,36 @@ def test_split_series_creates_new_master():
     assert result.date_start == _dt(2026, 6, 3, 9)
     assert result.sequence == 0
     assert result.key is not None
+
+
+def _split_starts(update):
+    """The starts of the occurrences of the series split from a daily series of five, at its third occurrence."""
+    master = _make_event(recurrence_rule=_daily_rule(5))
+    result = RecurrenceScopeProcessor.split_series(FakeSource(), master, update(master))
+    assert master.recurrence_rule.count == 5
+    return [occurrence.date_start for occurrence in RruleEngine().expand(result, _dt(2026, 6, 1), _dt(2026, 7, 1))]
+
+
+def test_split_series_keeps_the_occurrences_left():
+    starts = _split_starts(lambda master: _merge_update(
+        master, recurrence_id=_dt(2026, 6, 3, 9), recurrence_range="THISANDFUTURE", title="New",
+    ))
+    assert starts == [_dt(2026, 6, 3, 9), _dt(2026, 6, 4, 9), _dt(2026, 6, 5, 9)]
+
+
+def test_split_series_moved_keeps_the_occurrences_left():
+    starts = _split_starts(lambda master: _merge_update(
+        master, recurrence_id=_dt(2026, 6, 3, 9), recurrence_range="THISANDFUTURE",
+        date_start=_dt(2026, 6, 3, 11), date_end=_dt(2026, 6, 3, 12),
+    ))
+    assert starts == [_dt(2026, 6, 3, 11), _dt(2026, 6, 4, 11), _dt(2026, 6, 5, 11)]
+
+
+def test_split_series_new_rule_counts_from_the_split():
+    starts = _split_starts(lambda master: _merge_update(
+        master, recurrence_id=_dt(2026, 6, 3, 9), recurrence_range="THISANDFUTURE", recurrence_rule=_daily_rule(2),
+    ))
+    assert starts == [_dt(2026, 6, 3, 9), _dt(2026, 6, 4, 9)]
 
 
 def test_split_series_new_master_without_object_name():

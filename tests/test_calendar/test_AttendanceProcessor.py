@@ -299,3 +299,28 @@ def test_gates_read_the_master_until_the_occurrence_exists():
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=4, recurrence_id=_OCC,
     )
     assert applied.recurrence_id == _OCC
+
+
+# ========== A series answer and its occurrences ==========
+
+class OccurrencesSource(FakeSource):
+    def __init__(self, calendar, occurrences):
+        super().__init__(calendar)
+        self.occurrences = occurrences
+
+    def get_all_occurrences_by_uid(self, uid):
+        return self.occurrences
+
+
+def test_series_answer_reaches_the_occurrences_not_answered_apart():
+    pending = _make_event(key="pending-key", recurrence_id=_OCC)
+    declined = _make_event(key="declined-key", recurrence_id=_dt(2037, 6, 15, 9),
+                           attendees=[_attendee(status=AttendeeStatus.DECLINED)])
+    source = OccurrencesSource(CalCalendar(key="cal-key", user_uid="alice@example.com", name="Cal", ctag=0),
+                               [pending, declined])
+    AttendanceProcessor.apply_response(
+        source=source, event=_make_event(), attendee_email="bob@example.com",
+        status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0,
+    )
+    assert pending.attendance_status_for("bob@example.com") == AttendeeStatus.ACCEPTED
+    assert declined.attendance_status_for("bob@example.com") == AttendeeStatus.DECLINED

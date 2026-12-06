@@ -289,12 +289,17 @@ class RecurrenceScopeProcessor:
         if rescheduled:
             new_master.reset_attendee_responses()
 
-        # Convert COUNT to UNTIL on the new series
+        # Convert COUNT to UNTIL on the new series, on a rule of its own. The rule of the original series counts its
+        # occurrences from its start: the new series keeps the ones left, moved with it. A new rule counts from the
+        # split.
         if new_master.recurrence_rule is not None and new_master.recurrence_rule.count is not None:
-            max_date: datetime | None = RruleEngine().get_max_date(new_master)
-            if max_date is not None:
-                new_master.recurrence_rule.until = max_date
-            new_master.recurrence_rule.count = None
+            unchanged: bool = event_update.recurrence_rule == original.recurrence_rule
+            max_date: datetime | None = RruleEngine().get_max_date(original if unchanged else new_master)
+            new_master.recurrence_rule = dataclasses.replace(
+                new_master.recurrence_rule,
+                until=None if max_date is None else max_date + (new_start - from_dt if unchanged else timedelta(0)),
+                count=None,
+            )
 
         created: CalEvent = source.insert_event(new_master)
         logger_calendar.info("Split series uid=%s at %s -> new master uid=%s", original.uid, from_dt, created.uid)

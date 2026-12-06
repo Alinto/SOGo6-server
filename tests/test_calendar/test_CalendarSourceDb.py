@@ -3,6 +3,7 @@
 Focused on _upsert_reminder_if_relevant - the future-occurrence filter that keeps
 sogo_calendar_reminders free of triggers that can never fire.
 """
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
@@ -13,6 +14,7 @@ from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
@@ -50,6 +52,91 @@ def test_propagate_partstat_of_occurrence_does_not_touch_master():
     source.propagate_partstat_to_copies(occ, "bob@example.com", AttendeeStatus.ACCEPTED)
     _, kwargs = source._repo_event.find_all_by_uid.call_args
     assert kwargs["recurrence_id"] == _dt(2026, 6, 25, 8)
+
+
+def test_propagate_partstat_of_occurrence_detaches_it_for_the_organizer():
+    """The organizer holds the series without the occurrence answered: it is detached there to carry the answer.
+    A calendar whose series cancelled this slot is left as is."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    slot = _dt(2026, 6, 25, 8)
+    master = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="org-k", recurrence_rule=weekly,
+                    attendees=[CalAttendee(email="bob@example.com")])
+    cancelled = replace(master, calendar_key="other-k", recurrence_exceptions=[slot])
+    def copies(uid, exclude_organizer_calendar_key=None, recurrence_id=None):
+        # The series of the other calendars, none of which has detached the occurrence
+        return [] if recurrence_id else [master, cancelled]
+
+    source._repo_event.find_all_by_uid.side_effect = copies
+    detached = replace(master, key="occ-k", recurrence_id=slot, recurrence_rule=None,
+                       attendees=[CalAttendee(email="bob@example.com")])
+    organizer_source = MagicMock()
+    organizer_source.get_or_create_occurrence.return_value = detached
+    source._source_of = MagicMock(return_value=organizer_source)
+    occurrence = _event(slot, _dt(2026, 6, 25, 9), recurrence_id=slot,
+                        attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
+
+    source.propagate_partstat_to_copies(occurrence, "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    source._source_of.assert_called_once_with("org-k")
+    organizer_source.get_or_create_occurrence.assert_called_once_with(master, slot)
+    assert detached.attendees[0].status == AttendeeStatus.ACCEPTED
+    assert source._repo_event.update.call_args[0][0] is detached
+
+
+def test_propagate_partstat_of_occurrence_not_generated_by_the_series():
+    """A date the series of the other calendar does not give is never detached there."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    master = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="org-k", recurrence_rule=weekly,
+                    attendees=[CalAttendee(email="bob@example.com")])
+
+    def copies(uid, exclude_organizer_calendar_key=None, recurrence_id=None):
+        return [] if recurrence_id else [master]
+
+    source._repo_event.find_all_by_uid.side_effect = copies
+    source._source_of = MagicMock()
+    slot = _dt(2026, 6, 26, 8)
+    occurrence = _event(slot, _dt(2026, 6, 26, 9), recurrence_id=slot,
+                        attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
+    source.propagate_partstat_to_copies(occurrence, "bob@example.com", AttendeeStatus.ACCEPTED)
+    source._source_of.assert_not_called()
+
+
+def test_source_of_a_subscribed_calendar():
+    """A calendar subscribed to a feed is read only: no source to write in it."""
+    source = _build_source()
+    source._db = MagicMock()
+    source._repo_calendar = MagicMock()
+    source._repo_calendar.find_by_key_only.return_value = CalCalendar(
+        user_uid="u", name="Feed", key="feed-k", source_type=CalendarSourceType.ICS
+    )
+    assert source._source_of("feed-k") is None
+
+
+def test_propagate_partstat_of_series_reaches_occurrences_not_answered_apart():
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    copy = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="org-k",
+                  attendees=[CalAttendee(email="bob@example.com")])
+    pending = replace(copy, key="pending-k", recurrence_id=_dt(2026, 6, 25, 8),
+                      attendees=[CalAttendee(email="bob@example.com")])
+    declined = replace(copy, key="declined-k", recurrence_id=_dt(2026, 7, 2, 8),
+                       attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.DECLINED)])
+    source._repo_event.find_all_by_uid.return_value = [copy]
+    source._repo_event.find_detached_occurrences.return_value = [pending, declined]
+    series = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9),
+                    attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
+
+    source.propagate_partstat_to_copies(series, "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    assert pending.attendance_status_for("bob@example.com") == AttendeeStatus.ACCEPTED
+    assert declined.attendance_status_for("bob@example.com") == AttendeeStatus.DECLINED
 
 
 def test_propagate_partstat_carries_the_reply_couple():

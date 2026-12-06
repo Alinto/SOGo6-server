@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from app.module.calendar.CalendarConst import CALENDAR_OBJECT_EXTENSION
+from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
 from app.module.calendar.repository.RepositoryEvent import RepositoryEvent
@@ -29,6 +30,7 @@ class CalendarSourceDb(CalendarSource):
 
     def __init__(self, db: ClientSQL, calendar: CalCalendar) -> None:
         super().__init__(calendar)
+        self._db: ClientSQL = db
         self._repo_calendar = RepositoryCalendar(db)
         self._repo_event = RepositoryEvent(db)
         self._repo_reminder = RepositoryReminder(db)
@@ -110,6 +112,10 @@ class CalendarSourceDb(CalendarSource):
         if event is not None and self._calendar.timezone:
             event.calendar_timezone = self._calendar.timezone
         return event
+
+    def get_all_occurrences_by_uid(self, uid: str) -> list[CalEvent]:
+        """Return the detached occurrences of the series of the given UID within this calendar."""
+        return self._repo_event.find_detached_occurrences(self._calendar.require_key, uid)
 
     def get_event_by_recurrence_id(self, uid: str, recurrence_id: datetime) -> CalEvent | None:
         """Return the detached occurrence matching uid + recurrence_id within this calendar, or None."""
@@ -270,20 +276,60 @@ class CalendarSourceDb(CalendarSource):
                 logger_calendar.warning("Could not realign detached occurrence key=%s (uid=%s)", occ.key, uid)
         return touched
 
-    def propagate_partstat_to_copies(self, event: CalEvent, attendee_email: str, status: AttendeeStatus) -> None:
+    def propagate_partstat_to_copies(  # pylint: disable=too-many-locals
+        self, event: CalEvent, attendee_email: str, status: AttendeeStatus
+    ) -> None:
         """Mirror a single attendee's PARTSTAT change to the matching local copies of the event.
 
         Called after an attendee updates their status so the organizer and other local
         attendees see the updated status immediately, without waiting for an iMIP REPLY.
         Scope is respected via the recurrence_id: accepting a single occurrence only touches
-        the matching detached occurrence on other calendars, never the master series.
+        the matching detached occurrence on other calendars, never the master series. A calendar holding the
+        series without this occurrence, the one of the organizer for instance, detaches it, as the calendar of
+        the answer did, when its series gives this slot. An answer to the series is also the one of the detached
+        occurrences the attendee has not answered apart, which kept the answer of the series.
         The ctag of every calendar whose copy is updated is incremented, as for a write on its own source.
         """
+        masters: list[CalEvent] = []
+        if event.recurrence_id is not None:
+            masters = self._repo_event.find_all_by_uid(
+                event.require_uid, exclude_organizer_calendar_key=self._calendar.require_key
+            )
         other_copies: list[CalEvent] = self._repo_event.find_all_by_uid(
             event.require_uid,
             exclude_organizer_calendar_key=self._calendar.require_key,
             recurrence_id=event.recurrence_id,
         )
+        if event.recurrence_id is None:
+            for copy in list(other_copies):
+                previous: AttendeeStatus | None = copy.attendance_status_for(attendee_email)
+                occurrences: list[CalEvent] = self._repo_event.find_detached_occurrences(
+                    copy.require_calendar_key, copy.require_uid
+                )
+                other_copies.extend(
+                    occurrence
+                    for occurrence in occurrences
+                    if occurrence.attendance_status_for(attendee_email) == previous
+                )
+        holding: set[str] = {copy.require_calendar_key for copy in other_copies}
+        for master in masters:
+            # A slot the series of the other calendar gives, and did not cancel
+            instances: list[CalEvent] = RruleEngine().expand(
+                master, event.require_recurrence_id, event.require_recurrence_id
+            )
+            if master.require_calendar_key in holding or event.recurrence_id not in {
+                instance.recurrence_id for instance in instances
+            }:
+                continue
+            other: CalendarSourceDb | None = self._source_of(master.require_calendar_key)
+            if other is None:
+                continue
+            try:
+                other_copies.append(other.get_or_create_occurrence(master, event.require_recurrence_id))
+            except RequestException:
+                logger_calendar.warning(
+                    "Could not detach the occurrence answered in calendar %s (uid=%s)", master.calendar_key, event.uid
+                )
         # The reply-ordering couple travels with the status: without it, a copy updated through
         # propagation would accept a later out-of-order response the origin row already refused.
         origin: CalAttendee | None = event.attendee_for(attendee_email)
@@ -303,6 +349,14 @@ class CalendarSourceDb(CalendarSource):
                 )
         for calendar_key in sorted(updated_calendar_keys):
             self._bump_ctag_of(calendar_key)
+
+    def _source_of(self, calendar_key: str) -> CalendarSourceDb | None:
+        """Return the source of another calendar of the database, or None for a calendar deleted since, or for a
+        calendar subscribed to a feed, which is read only."""
+        calendar: CalCalendar | None = self._repo_calendar.find_by_key_only(calendar_key)
+        if calendar is None or calendar.source_type != CalendarSourceType.LOCAL:
+            return None
+        return CalendarSourceDb(self._db, calendar)
 
     def split_event(self, uid: str, until: datetime, from_dt: datetime) -> list[tuple[CalEvent, EventAction]]:
         """Truncate a recurring series within this calendar at `until` and soft-delete future detached occurrences.
