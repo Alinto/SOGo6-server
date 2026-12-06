@@ -109,6 +109,11 @@ class DavResource(ABC):
         """Return the reports served on the resource, in Clark notation, listed in its supported-report-set."""
         return DAV_RESOURCE_REPORTS
 
+    def schedules(self) -> bool:
+        """Return whether the server sends the iMIP messages of the writes on the resource (RFC 6638 section 2):
+        not on a resource that holds no calendar."""
+        return False
+
     def has_content(self) -> bool:
         """Return whether the resource has a content, answered by GET: a collection has none."""
         return False
@@ -151,8 +156,9 @@ class DavResource(ABC):
         """
         raise RequestException(error=err.ERROR_DAV_PARENT_NOT_FOUND)
 
-    def delete(self) -> None:
-        """Delete the resource, for a resource whose methods() hold DELETE."""
+    def delete(self, reply: bool = True) -> None:
+        """Delete the resource, for a resource whose methods() hold DELETE. ``reply`` False asks an attendee removing
+        an invitation not to reply to its organizer (RFC 6638 section 8.1, Schedule-Reply)."""
         raise BugException(f"DELETE of {self.path}, which does not serve it")
 
     def _own_properties(self) -> dict[str, DavPropValue]:

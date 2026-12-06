@@ -88,14 +88,17 @@ class DavCalendarObjectResource(DavResource):
                 raise
             raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_WRITE_CONTENT) from ex
 
-    def delete(self) -> None:
-        """Delete the object, with all its events and tasks (see InterfaceDavCalendar.delete_event).
+    def delete(self, reply: bool = True) -> None:
+        """Delete the object, with all its events and tasks (see InterfaceDavCalendar.delete_event), with the reply of
+        an attendee unless ``reply`` is False.
 
         :raises DavPrivilegeException: when the calendar module refuses it for lack of rights, naming DAV:unbind on
             the calendar of the object (RFC 3744 appendix B)
         """
         try:
-            self._calendar_interface.delete_event(calendar_name=self._calendar_name, object_name=self._object_name)
+            self._calendar_interface.delete_event(
+                calendar_name=self._calendar_name, object_name=self._object_name, reply=reply
+            )
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise
@@ -120,6 +123,11 @@ class DavCalendarObjectResource(DavResource):
 
     def has_content(self) -> bool:
         return True
+
+    def schedules(self) -> bool:
+        """Return whether the server sends the iMIP messages of the writes of the user (see
+        InterfaceDavCalendar.schedules)."""
+        return self._calendar_interface.schedules()
 
     def reports(self) -> tuple[str, ...]:
         return DAV_OBJECT_REPORTS

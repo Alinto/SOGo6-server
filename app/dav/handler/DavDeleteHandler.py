@@ -34,5 +34,6 @@ class DavDeleteHandler(DavHandler):
             return self._not_allowed(resource)
         etag: str = str(resource.properties(names=frozenset({DAV_GETETAG}))[DAV_GETETAG])
         self._check_conditions(request=request, etag=etag)
-        resource.delete()
+        # Schedule-Reply: F asks an attendee removing its copy not to reply to the organizer (RFC 6638 section 8.1)
+        resource.delete(reply=request.headers.get("schedule-reply", "T").strip().upper() != "F")
         return DavResponse(status=HTTPStatus.NO_CONTENT)

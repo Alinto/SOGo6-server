@@ -9,12 +9,14 @@ from app.auth.User import User
 from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
+from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventStatus import EventStatus
@@ -123,6 +125,7 @@ class FakeModuleCalendar:
 
     def update_event(self, calendar_user, event_key, event_update, organizer):
         self.written.append(("update event", event_key, event_update, organizer))
+        return event_update
 
     def update_task(self, calendar_user, task_key, task_update):
         self.written.append(("update task", task_key, task_update))
@@ -159,13 +162,32 @@ class FakeEventsSerializer:
         return {GETETAG: "+".join(event.key for event in data)}
 
 
+class FakeUserProfile:
+    def __init__(self):
+        self.calendar_preferences = {}
+
+    def get_partial_user_preferences(self, uid, part):
+        return {part.upper(): self.calendar_preferences}
+
+
+class FakeMailOutgoing:
+    def __init__(self):
+        self.sent = []
+
+    def send_raw_message(self, identity, message):
+        self.sent.append((message["To"], message["Subject"]))
+
+
 @pytest.fixture
 def interface(monkeypatch):
     module = FakeModuleCalendar([DEFAULT, ICS])
     monkeypatch.setattr(interface_module, "ModuleCalendar", lambda process_setting, cache: module)
+    monkeypatch.setattr(interface_module, "ModuleMailOutgoing", lambda user, settings: FakeMailOutgoing())
+    monkeypatch.setattr(interface_module, "ModuleUserProfile", lambda process_setting, settings: FakeUserProfile())
     return InterfaceDavCalendar(
         process_setting=None,
         user=USER,
+        user_domain_settings={"MAIL_SETTINGS": {}},
         cache=None,
         calendar_serializer=FakeCalendarSerializer(),
         events_serializer=FakeEventsSerializer(),
@@ -687,3 +709,101 @@ def test_create_series_refused_before_writing(interface):
         interface.create_event(calendar_name="personal", object_name="client.ics", body=ics)
     assert ex.value.error is err.ERROR_CALENDAR_END_BEFORE_START
     assert not interface.module.written
+
+
+# ========== iMIP messages of the writes ==========
+
+
+def _sent(interface):
+    return interface._mail_outgoing.sent
+
+
+def test_create_event_sends_request(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    ics = _event_ics(
+        "meeting", "SUMMARY:Meeting", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org"
+    )
+    interface.create_event(calendar_name="personal", object_name="meeting.ics", body=ics)
+    assert _sent(interface) == [("bob@example.org", "Invitation: Meeting")]
+
+
+def test_create_event_scheduled_by_the_client(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface._user_module.calendar_preferences["SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV"] = True
+    ics = _event_ics(
+        "meeting", "SUMMARY:Meeting", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org"
+    )
+    interface.create_event(calendar_name="personal", object_name="meeting.ics", body=ics)
+    assert not interface.schedules()
+    assert _sent(interface) == []
+
+
+@pytest.mark.parametrize(
+    "sequence, sent", [("SEQUENCE:0", []), ("SEQUENCE:1", [("bob@example.org", "Invitation: Single")])]
+)
+def test_update_event_sends_request_of_new_revision(interface, monkeypatch, sequence, sent):
+    # A client sends its whole object back on any change: a REQUEST for a new revision only
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    organizer = CalOrganizer(email="alice@example.org")
+    interface.module.events = [
+        replace(EVENTS[2], organizer=organizer, attendees=[CalAttendee(email="bob@example.org")])
+    ]
+    ics = _event_ics(
+        "single@example.org",
+        "SUMMARY:Single",
+        sequence,
+        "ORGANIZER:mailto:alice@example.org",
+        "ATTENDEE:mailto:bob@example.org",
+    )
+    _updated(interface, "single@example.org.ics", ics)
+    assert _sent(interface) == sent
+
+
+def test_update_invitation_answered_sends_reply(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    organizer = CalOrganizer(email="bob@example.org")
+    interface.module.events = [
+        replace(EVENTS[2], organizer=organizer, attendees=[CalAttendee(email="alice@example.org")])
+    ]
+    ics = _event_ics(
+        "single@example.org",
+        "SUMMARY:k-single",
+        "ORGANIZER:mailto:bob@example.org",
+        "ATTENDEE;PARTSTAT=TENTATIVE:mailto:alice@example.org",
+    )
+    _updated(interface, "single@example.org.ics", ics)
+    assert _sent(interface) == [("bob@example.org", "Re: k-single")]
+
+
+def test_delete_invitation_sends_decline(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    answered = CalAttendee(email="alice@example.org", status=AttendeeStatus.ACCEPTED)
+    interface.module.events = [
+        replace(EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[answered])
+    ]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert _sent(interface) == [("bob@example.org", "Re: k-single")]
+
+
+def test_delete_event_organized_sends_cancel(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    event = replace(
+        EVENTS[2], organizer=CalOrganizer(email="alice@example.org"), attendees=[CalAttendee(email="bob@example.org")]
+    )
+    interface.module.events = [event]
+    monkeypatch.setattr(interface.module, "delete_event", lambda calendar_user, event_key: event)
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert _sent(interface) == [("bob@example.org", "Cancelled: k-single")]
+
+
+def test_delete_invitation_without_reply(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    answered = CalAttendee(email="alice@example.org", status=AttendeeStatus.ACCEPTED)
+    interface.module.events = [
+        replace(EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[answered])
+    ]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics", reply=False)
+    assert _sent(interface) == []

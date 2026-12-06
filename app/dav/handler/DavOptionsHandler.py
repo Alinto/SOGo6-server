@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 
 from http import HTTPStatus
 
-from app.dav.DavConst import DAV_COMPLIANCE_CLASSES
+from app.dav.DavConst import DAV_AUTO_SCHEDULE_CLASS, DAV_COMPLIANCE_CLASSES
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavResourceResolver import DavResourceResolver
@@ -31,8 +31,11 @@ class DavOptionsHandler(DavHandler):
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path
         """
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
+        classes: tuple[str, ...] = DAV_COMPLIANCE_CLASSES
+        if resource.schedules():
+            classes += (DAV_AUTO_SCHEDULE_CLASS,)
         headers: dict[str, str] = {
-            "DAV": ", ".join(DAV_COMPLIANCE_CLASSES),
+            "DAV": ", ".join(classes),
             "Allow": ", ".join(sorted(resource.methods())),
         }
         return DavResponse(status=HTTPStatus.OK, headers=headers)

@@ -25,8 +25,9 @@ class FakeResource:
     def properties(self, names=None):
         return {GETETAG: self._etag}
 
-    def delete(self):
+    def delete(self, reply=True):
         self.deleted = True
+        self.reply = reply
 
 
 def _process(resource=None, error=None, headers=None):
@@ -69,3 +70,12 @@ def test_delete_unknown_path():
     with pytest.raises(RequestException) as ex:
         _process(error=RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND))
     assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+def test_delete_without_reply():
+    # Schedule-Reply: F asks an attendee removing its copy not to reply (RFC 6638 section 8.1)
+    resource = FakeResource()
+    _process(resource, headers={"schedule-reply": "F"})
+    assert resource.reply is False
+    _process(resource)
+    assert resource.reply is True

@@ -36,7 +36,16 @@ OBJECTS = {
 class FakeCalendarInterface:
     instances = []
 
-    def __init__(self, process_setting, user, cache, calendar_serializer, events_serializer, default_calendar_name):
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        process_setting,
+        user,
+        user_domain_settings,
+        cache,
+        calendar_serializer,
+        events_serializer,
+        default_calendar_name,
+    ):
         self.built_with = (process_setting, user, cache)
         self.calendar_serializer = calendar_serializer
         self.events_serializer = events_serializer

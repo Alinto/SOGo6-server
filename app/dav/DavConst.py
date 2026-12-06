@@ -77,15 +77,22 @@ DAV_CALENDAR_REPORTS: tuple[str, ...] = (CALDAV_FREE_BUSY_QUERY,) + DAV_OBJECT_R
 # Content-Type of the XML bodies: multistatus and error responses.
 DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"
 
-# Compliance classes announced in the DAV header of OPTIONS responses (RFC 4918 section 18). "calendar-access" (RFC
-# 4791 section 5.1) is required by the Apple clients to add an account. It promises every MUST of CalDAV, of which a
-# gap is accepted: some occurrences are not written (of an invitation, without their series, removed without EXDATE, or
-# of a series moved with them), the METHOD of an object is not refused, a VJOURNAL alone is refused as invalid data and
-# not as a component the calendar does not support, and a UID conflict does not name the other object. The properties
-# of WebDAV ACL but the privileges (acl, owner, acl-restrictions, inherited-acl-set, principal-collection-set) and their
-# reports, the collations of text-match and limit-recurrence-set are not served either. The If header of WebDAV (RFC
-# 4918 section 10.4) is not evaluated: a write is conditioned by If-Match and If-None-Match only.
+# Compliance classes announced in the DAV header of OPTIONS responses (RFC 4918 section 18). "calendar-access" (RFC 4791
+# section 5.1) is required by the Apple clients to add an account. It promises every MUST of CalDAV, of which a gap is
+# accepted: some occurrences are not written (of a new invitation, without their series but the ones of an invitation,
+# or of a series moved with them), the METHOD of an object is not refused, a VJOURNAL alone is refused as invalid data
+# and not as a component the calendar does not support, and a UID conflict does not name the other object. The
+# properties of WebDAV ACL but the privileges (acl, owner, acl-restrictions, inherited-acl-set,
+# principal-collection-set) and their reports, the collations of text-match and limit-recurrence-set are not served
+# either. The If header of WebDAV (RFC 4918 section 10.4) is not evaluated: a write is conditioned by If-Match and
+# If-None-Match only.
 DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access")
+
+# Compliance class announced by the calendar resources when the server sends the iMIP messages of the writes of the
+# user (RFC 6638 section 2), unless the user lets its client send them: a client then leaves the scheduling to the
+# server. There is no scheduling inbox nor outbox, no Schedule-Tag, and no SCHEDULE-STATUS on the attendees (RFC 6638
+# sections 2, 3.2.10 and 7.3).
+DAV_AUTO_SCHEDULE_CLASS: str = "calendar-auto-schedule"
 
 # Protection space announced in the Basic challenge (RFC 7617 section 2).
 DAV_AUTH_REALM: str = "SOGo"

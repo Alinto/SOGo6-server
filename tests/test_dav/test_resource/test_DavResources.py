@@ -92,9 +92,10 @@ class FakeCalendarInterface:
     def get_freebusy_ics(self, calendar_name, start, end, objects):
         return f"VFREEBUSY {calendar_name} {start.year}-{end.year} {objects}"
 
-    def delete_event(self, calendar_name, object_name):
+    def delete_event(self, calendar_name, object_name, reply=True):
         self._refuse()
         self.deleted.append((calendar_name, object_name))
+        self.reply = reply
 
     def create_event(self, calendar_name, object_name, body):
         self._refuse()
@@ -533,3 +534,9 @@ def test_write_refused_before_the_interface():
         _calendar(interface).create_member(name="new.ics", body=b"VCALENDAR", media_type="text/vcard", charset=None)
     assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED
     assert not interface.written
+
+
+def test_calendar_object_deleted_without_reply():
+    interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
+    _calendar_object(interface).delete(reply=False)
+    assert interface.reply is False

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from app.module.calendar.imip.ImipMessage import ImipMessage
 from app.module.calendar.imip.ImipMethod import ImipMethod
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 
@@ -100,6 +101,28 @@ class ImipBuilder:
         )
 
     @staticmethod
+    def build_decline(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
+        """Build the METHOD:REPLY declining an event its attendee removes from its calendar (RFC 6638 section
+        3.2.2.4), on the conditions of build_reply."""
+        owner_mail: str = calendar_user.owner.mail
+        declined: CalEvent = dataclasses.replace(
+            event,
+            attendees=[
+                dataclasses.replace(attendee, status=AttendeeStatus.DECLINED)
+                if attendee.email == owner_mail
+                else attendee
+                for attendee in event.attendees
+            ],
+        )
+        return ImipBuilder.build_reply(declined, calendar_user)
+
+    @staticmethod
     def _recipients(event: CalEvent) -> list[str]:
-        """Return the addresses of the attendees the server schedules."""
-        return [attendee.email for attendee in event.attendees if attendee.schedule_agent == ScheduleAgent.SERVER]
+        """Return the addresses of the attendees the server schedules, but the organizer, who some clients list
+        among the attendees."""
+        organizer: str | None = event.organizer.email if event.organizer else None
+        return [
+            attendee.email
+            for attendee in event.attendees
+            if attendee.schedule_agent == ScheduleAgent.SERVER and attendee.email != organizer
+        ]

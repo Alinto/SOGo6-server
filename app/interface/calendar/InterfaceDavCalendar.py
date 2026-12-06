@@ -8,9 +8,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
+from app.config.settings.UserSettings import UserCalendarGeneralSettings
 from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_TIMEZONE
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
+from app.module.calendar.imip.ImipBuilder import ImipBuilder
+from app.module.calendar.imip.ImipSender import ImipSender
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -25,6 +29,8 @@ from app.module.calendar.serializer.CalFreeBusyPeriodsSerializerIcal import CalF
 from app.module.calendar.serializer.CalObjectDeserializerIcal import CalObjectDeserializerIcal
 from app.module.calendar.serializer.CalObjectInstancesSerializerIcal import CalObjectInstancesSerializerIcal
 from app.module.calendar.serializer.CalObjectSerializerIcal import CalObjectSerializerIcal
+from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
+from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 
@@ -38,6 +44,7 @@ if TYPE_CHECKING:
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
     from app.utils.serializer.Serializer import Serializer
 
@@ -59,19 +66,26 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self,
         process_setting: ProcessSetting,
         user: User,
+        user_domain_settings: dict,
         cache: ClientRedis,
         calendar_serializer: Serializer[CalCalendar, dict[str, DavPropValue]],
         events_serializer: Serializer[list[CalEvent], dict[str, DavPropValue]],
         default_calendar_name: str,
     ) -> None:
         """The choices of the DAV server are given by DavResourceResolver, so that the interface does not depend on
-        it: ``calendar_serializer`` converts a calendar into the properties of its collection
-        (CalCalendarSerializerDavProps), ``events_serializer`` the components of an event into the properties of
-        its resource (CalEventsSerializerDavProps), ``default_calendar_name`` is the name of the default calendar in the
-        paths.
+        it. ``user_domain_settings`` are the settings of the user and its domain, as for the REST API: the outgoing
+        mails of the iMIP messages, the preferences of the user. ``calendar_serializer`` converts a calendar into the
+        properties of its collection (CalCalendarSerializerDavProps), ``events_serializer`` the components of an event
+        into the properties of its resource (CalEventsSerializerDavProps), ``default_calendar_name`` is the name of the
+        default calendar in the paths.
         """
         self.user: User = user
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=cache)
+        self._mail_outgoing: ModuleMailOutgoing = ModuleMailOutgoing(
+            user, MailSettingsObj(user_domain_settings[MailSettings.subparent])
+        )
+        self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
+        self._schedules: bool | None = None
         self._calendar_user: CalendarUser = CalendarUser(user=user, owner=user)
         self._calendar_serializer: Serializer[CalCalendar, dict[str, DavPropValue]] = calendar_serializer
         self._events_serializer: Serializer[list[CalEvent], dict[str, DavPropValue]] = events_serializer
@@ -296,11 +310,24 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         )
         return serializer.serialize(found)
 
+    def schedules(self) -> bool:
+        """Return whether the server sends the iMIP messages of the writes of the user over DAV (RFC 6638): unless
+        the user lets its DAV client send them (SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV). Read once in the request."""
+        if self._schedules is None:
+            preferences: dict = self._user_module.get_partial_user_preferences(
+                self.user.uid, UserCalendarGeneralSettings.subparent.lower()
+            )
+            self._schedules = not preferences.get(UserCalendarGeneralSettings.subparent, {}).get(
+                "SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV", False
+            )
+        return self._schedules
+
     def create_event(self, calendar_name: str, object_name: str, body: str) -> None:
         """
         Create an event or a task in a calendar from the VCALENDAR of a client, as the REST API does: the series, then
         each of its modified occurrences as "this occurrence" (see CalObjectDeserializerIcal). Its floating dates are
-        read in the time zone of the calendar. No iMIP message is sent, as by delete_event.
+        read in the time zone of the calendar. When the server schedules (see schedules), each component of an event
+        the user organizes sends its REQUEST, as by the REST API.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -333,13 +360,15 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         created: CalEvent = self.module.create_event(
             calendar_user=self._calendar_user, calendar_key=calendar.require_key, event=series, organizer=organizer
         )
+        self._send(ImipBuilder.build_request(created, self._calendar_user))
         for occurrence in deserializer.deserialize_with_update([created], body)[1:]:
-            self.module.update_event(
+            written: CalEvent = self.module.update_event(
                 calendar_user=self._calendar_user,
                 event_key=occurrence.require_key,
                 event_update=occurrence,
                 organizer=organizer,
             )
+            self._send(ImipBuilder.build_request(written, self._calendar_user))
 
     def update_event(self, calendar_name: str, object_name: str, body: str) -> None:
         """
@@ -347,8 +376,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         does (see CalObjectDeserializerIcal.deserialize_with_update): the detached occurrences it no longer holds are
         deleted, then the series and each of its occurrences are updated, a new one as "this occurrence". The
         calendar module writes only what changed, and takes from an attendee only what an attendee may change, on
-        each component. Its floating dates are read in the time zone of the event replaced. No iMIP message is sent,
-        as by delete_event.
+        each component. Its floating dates are read in the time zone of the event replaced. When the server schedules
+        (see schedules), the iMIP messages are sent as by the REST API, by component: the CANCEL of an occurrence
+        deleted, the REQUEST of a new revision of an event the user organizes, the REPLY of a new answer of the user.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -374,28 +404,38 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             slots: set[datetime | None] = {event.recurrence_id for event in events}
             for occurrence in stored:
                 if occurrence.recurrence_id is not None and occurrence.recurrence_id not in slots:
-                    self.module.delete_event(calendar_user=self._calendar_user, event_key=occurrence.require_key)
+                    cancelled: CalEvent | None = self.module.delete_event(
+                        calendar_user=self._calendar_user, event_key=occurrence.require_key
+                    )
+                    self._send(None if cancelled is None else ImipBuilder.build_cancel(cancelled))
+            by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
             organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
             for event in events:
-                self.module.update_event(
+                written: CalEvent = self.module.update_event(
                     calendar_user=self._calendar_user,
                     event_key=event.require_key,
                     event_update=event,
                     organizer=organizer,
                 )
+                # A new occurrence is compared with its series
+                self._send(self._message(stored=by_slot.get(event.recurrence_id, stored[0]), written=written))
         del self._events_by_name[(calendar_name, object_name)]
 
-    def delete_event(self, calendar_name: str, object_name: str) -> None:
+    def delete_event(self, calendar_name: str, object_name: str, reply: bool = True) -> None:
         """
         Delete an event found in the request (see get_event), with all its components: the master of a series, which
         takes its detached occurrences along, a task, or each occurrence of an invitation to some occurrences only.
         The calendar module propagates the deletion to the copies of the attendees when the user organizes the
-        event. No iMIP message is sent: a DAV client schedules by itself.
+        event. When the server schedules (see schedules), it sends the CANCEL of an event the user organizes, else
+        the REPLY declining the invitation the user deletes (RFC 6638 section 3.2.2.4), unless its client asked for no
+        reply.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
         :param object_name: The name of the event in the path
         :type object_name: str
+        :param reply: False when the client asks for no reply (Schedule-Reply: F, RFC 6638 section 8.1)
+        :type reply: bool
         :raises RequestException: the error of the calendar module, as ERROR_CALENDAR_ACCESS_DENIED
         :raises BugException: for an event not found in the request
         """
@@ -405,8 +445,30 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             self.module.delete_task(self._calendar_user, events[0].require_key)
         else:
             for event in events[:1] if events[0].recurrence_id is None else events:
-                self.module.delete_event(self._calendar_user, event.require_key)
+                cancelled: CalEvent | None = self.module.delete_event(self._calendar_user, event.require_key)
+                if cancelled is not None:
+                    self._send(ImipBuilder.build_cancel(cancelled))
+                elif reply:
+                    self._send(ImipBuilder.build_decline(event, self._calendar_user))
         del self._events_by_name[(calendar_name, object_name)]
+
+    def _message(self, stored: CalEvent, written: CalEvent) -> ImipMessage | None:
+        """Return the iMIP message of a component written, compared with the one it replaced: the REQUEST of a new
+        revision of an event the user organizes, a client sending its whole object back on any change, else the
+        REPLY of a new answer of the user."""
+        if self._calendar_user.organizes(written):
+            if written.sequence <= stored.sequence:
+                return None
+            return ImipBuilder.build_request(written, self._calendar_user)
+        mail: str = self._calendar_user.owner.mail
+        if written.attendance_status_for(mail) == stored.attendance_status_for(mail):
+            return None
+        return ImipBuilder.build_reply(written, self._calendar_user)
+
+    def _send(self, message: ImipMessage | None) -> None:
+        """Send the iMIP message of a write, when the server schedules (see schedules)."""
+        if message is not None and self.schedules():
+            ImipSender.send(self._mail_outgoing, message)
 
     def _require_calendar(self, name: str) -> CalCalendar:
         """Return the owned calendar named in a path: by its name, or the default calendar by its key. The name is

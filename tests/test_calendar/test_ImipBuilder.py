@@ -183,3 +183,19 @@ def test_build_reply_by_client():
     organizer = CalOrganizer(email="alice@example.com", schedule_agent=ScheduleAgent.CLIENT)
     event = _make_event(organizer=organizer, attendees=[_attendee(status=AttendeeStatus.ACCEPTED)])
     assert ImipBuilder.build_reply(event, _fake_user("bob@example.com")) is None
+
+
+def test_build_request_not_to_the_organizer_among_the_attendees():
+    attendees = [_attendee(), CalAttendee(email="alice@example.com")]
+    event = _make_event(organizer=_organizer(), attendees=attendees)
+    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
+    assert msg.to_emails == ["bob@example.com"]
+
+
+def test_build_decline():
+    event = _make_event(organizer=_organizer(), attendees=[_attendee(status=AttendeeStatus.ACCEPTED)])
+    msg = ImipBuilder.build_decline(event, _fake_user("bob@example.com"))
+    assert (msg.method, msg.to_emails) == (ImipMethod.REPLY, ["alice@example.com"])
+    assert "PARTSTAT=DECLINED" in msg.ical_content
+    # The event deleted is left as is
+    assert event.attendance_status_for("bob@example.com") == AttendeeStatus.ACCEPTED

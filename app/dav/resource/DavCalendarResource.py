@@ -158,6 +158,11 @@ class DavCalendarResource(DavResource):
             calendar_interface=self._calendar_interface,
         )
 
+    def schedules(self) -> bool:
+        """Return whether the server sends the iMIP messages of the writes of the user (see
+        InterfaceDavCalendar.schedules)."""
+        return self._calendar_interface.schedules()
+
     def reports(self) -> tuple[str, ...]:
         return DAV_CALENDAR_REPORTS
 

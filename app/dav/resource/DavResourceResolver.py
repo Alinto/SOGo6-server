@@ -51,6 +51,7 @@ class DavResourceResolver:
         calendar_interface: InterfaceDavCalendar = InterfaceDavCalendar(
             process_setting=context.process_settings,
             user=account.user,
+            user_domain_settings=context.user_domain_settings,
             cache=context.cache,
             calendar_serializer=CalCalendarSerializerDavProps(),
             events_serializer=CalEventsSerializerDavProps(),

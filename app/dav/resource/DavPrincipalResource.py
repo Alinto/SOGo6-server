@@ -32,6 +32,11 @@ class DavPrincipalResource(DavResource):
         super().__init__(path=DavPath.principal(account), account=account)
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
+    def schedules(self) -> bool:
+        """Return whether the server sends the iMIP messages of the writes of the user (see
+        InterfaceDavCalendar.schedules)."""
+        return self._calendar_interface.schedules()
+
     def children(self) -> list[DavResource]:
         """Return the home of the calendars and the home of the address books."""
         return [

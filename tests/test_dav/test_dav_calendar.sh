@@ -543,17 +543,22 @@ check_equal "paths of another root" "$(hrefs | grep -vc '^/SOGo/dav/' || true)" 
 # -- 3. METHODS ----------------------------------------------------------------
 
 step "6. Methods - OPTIONS"
-info "Allow lists the methods of the resource. The Apple clients need calendar-access to add an account."
+info "Allow lists the methods of the resource. The Apple clients need calendar-access to add an account. The calendar resources announce that the server sends the iMIP messages of the writes (RFC 6638): the clients leave the scheduling to it."
 
 for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
     CODE=$(dav OPTIONS "$path")
     check_code "OPTIONS $path" "$CODE" "200"
     check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND REPORT "
+    if [ "$path" = /dav/ ]; then
+        check_equal "DAV" "$(header DAV)" "1, calendar-access"
+    else
+        check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule"
+    fi
 done
 CODE=$(dav OPTIONS "$CAL_PATH")
 check_code "OPTIONS of a calendar" "$CODE" "200"
 check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND REPORT "
-check_equal "DAV" "$(header DAV)" "1, calendar-access"
+check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule"
 
 step "7. Methods - refused and unknown"
 info "Only PUT and DELETE write, on a calendar object: the other writing methods, and PUT and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501."
@@ -1826,7 +1831,7 @@ CODE=$(req "$BASE/events/$OTHER_COPY" -H "$H_OTHER")
 check_code "GET /events of the copy of the deleted event" "$CODE" "404"
 
 step "44. iMIP - the mails of the invitations"
-info "With a real mail server, the invitation, the answer and the cancellation reach the mailbox of their recipient, read with the REST API. The harness of the DAV server has no mailbox: skipped there."
+info "With a real mail server, the invitation, the answer and the cancellation reach the mailbox of their recipient, read with the REST API, for the writes of the REST API and of the DAV server. The harness of the DAV server has no mailbox: skipped there."
 
 # Waits for a mail of this subject in the inbox of a user. Arguments: authorization header, subject.
 mail_received() {
@@ -1858,6 +1863,48 @@ if [ "$CODE" = "200" ]; then
     check_code "DELETE /events cancelled by $OTHER" "$CODE" "200"
     mail_received "$H_AUTH" "Cancelled: Mailed $RUN" && ok "cancellation received by the user" \
         || fail "cancellation received by the user - no mail 'Cancelled: Mailed $RUN'"
+
+    # The writes over DAV: the server sends their messages, as for the REST API
+    MAILED="BEGIN:VEVENT
+UID:mailed-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:Mailed over DAV $RUN
+DTSTART:20370826T080000Z
+DTEND:20370826T090000Z
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT"
+    CODE=$(put "${CAL_PATH}mailed.ics" "$MAILED")
+    check_code "PUT of an event the user organizes" "$CODE" "201"
+    mail_received "$H_OTHER" "Invitation: Mailed over DAV $RUN" && ok "invitation of the DAV write received by $OTHER" \
+        || fail "invitation of the DAV write received by $OTHER - no mail 'Invitation: Mailed over DAV $RUN'"
+    CODE=$(put "${CAL_PATH}mailed.ics" "${MAILED/SUMMARY:Mailed over DAV/SUMMARY:Renamed over DAV}")
+    check_code "PUT of the event renamed" "$CODE" "204"
+    mail_received "$H_OTHER" "Invitation: Renamed over DAV $RUN" && ok "new revision received by $OTHER" \
+        || fail "new revision received by $OTHER - no mail 'Invitation: Renamed over DAV $RUN'"
+    CODE=$(dav DELETE "${CAL_PATH}mailed.ics")
+    check_code "DELETE of the event" "$CODE" "204"
+    mail_received "$H_OTHER" "Cancelled: Renamed over DAV $RUN" \
+        && ok "cancellation of the DAV delete received by $OTHER" \
+        || fail "cancellation of the DAV delete received by $OTHER - no mail 'Cancelled: Renamed over DAV $RUN'"
+
+    invite "Answered over DAV $RUN" "2037-08-27T08:00:00Z" "2037-08-27T09:00:00Z"
+    CODE=$(dav GET "$PERSONAL$INVITED_UID.ics")
+    unfold < "$TMPFILE" | sed "/mailto:$USER/s/PARTSTAT=NEEDS-ACTION/PARTSTAT=ACCEPTED/" > "$WORKDIR/answer.ics"
+    CODE=$(put_file "$PERSONAL$INVITED_UID.ics" "$WORKDIR/answer.ics")
+    check_code "PUT of the answer of the user" "$CODE" "204"
+    mail_received "$H_OTHER" "Re: Answered over DAV $RUN" && ok "answer of the DAV write received by $OTHER" \
+        || fail "answer of the DAV write received by $OTHER - no mail 'Re: Answered over DAV $RUN'"
+    CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+    check_code "DELETE /events by $OTHER" "$CODE" "200"
+
+    invite "Declined over DAV $RUN" "2037-08-28T08:00:00Z" "2037-08-28T09:00:00Z"
+    CODE=$(dav DELETE "$PERSONAL$INVITED_UID.ics")
+    check_code "DELETE of the copy by the user" "$CODE" "204"
+    mail_received "$H_OTHER" "Re: Declined over DAV $RUN" && ok "decline of the copy deleted received by $OTHER" \
+        || fail "decline of the copy deleted received by $OTHER - no mail 'Re: Declined over DAV $RUN'"
+    CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+    check_code "DELETE /events by $OTHER" "$CODE" "200"
 else
     skip "iMIP mails: no mailbox served at $BASE (HTTP $CODE)"
 fi
