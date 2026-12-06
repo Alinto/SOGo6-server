@@ -12,6 +12,7 @@ from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, RecurrenceScopeProcessor
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils.exceptions import RequestException
@@ -523,3 +524,14 @@ def test_allday_normalizes_zero_duration():
     source = FakeSource()
     scope_result = RecurrenceScopeProcessor.process(source, master, update)
     assert scope_result.result.date_end == _dt(2026, 4, 29)
+
+
+def test_process_attendee_edit_keeps_schedule_agent():
+    """The client of an attendee chooses who sends its replies (RFC 6638 section 3.2.2.2)."""
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"))
+    client = CalOrganizer(email="boss@example.com", schedule_agent=ScheduleAgent.CLIENT)
+    update = _merge_update(master, organizer=client)
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert result.organizer.schedule_agent == ScheduleAgent.CLIENT

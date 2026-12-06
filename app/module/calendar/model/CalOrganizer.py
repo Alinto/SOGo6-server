@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from app.module.calendar.model.enums.AttendeeRole import AttendeeRole
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 
 
 @dataclass
@@ -23,3 +24,5 @@ class CalOrganizer:
     sent_by: str | None = None
     # RFC 5545 §3.2.6 DIR parameter - URI to a directory entry (e.g. ldap://...)
     dir_ref: str | None = None
+    # RFC 6638 §7.1 SCHEDULE-AGENT parameter - on the copy of an attendee, who sends its replies to the organizer
+    schedule_agent: ScheduleAgent = ScheduleAgent.SERVER

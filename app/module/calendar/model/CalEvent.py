@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
@@ -15,6 +15,7 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.CalendarConst import (DEFAULT_REMINDER_MINUTES, MAX_EVENT_DESCRIPTION_LENGTH,
                                                MAX_EVENT_DURATION_HOURS, MAX_EVENT_ALL_DAY_DURATION_HOURS,
@@ -391,8 +392,21 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         self._copy_fields(source, self._PERSONAL_FIELDS)
 
     def apply_propagatable_fields(self, source: CalEvent) -> None:
-        """Copy the organizer-controlled fields from the master copy onto an attendee copy."""
-        self._copy_fields(source, self._PROPAGATABLE_FIELDS)
+        """Copy the organizer-controlled fields from the master copy onto an attendee copy. The SCHEDULE-AGENT of the
+        organizer stays the one the attendee chose, those of the master copy are not delivered."""
+        agent: ScheduleAgent = self.organizer.schedule_agent if self.organizer else ScheduleAgent.SERVER
+        self._copy_fields(source.without_schedule_agent(), self._PROPAGATABLE_FIELDS)
+        if self.organizer is not None:
+            self.organizer.schedule_agent = agent
+
+    def without_schedule_agent(self) -> CalEvent:
+        """Return a copy of the event as the server delivers it to a calendar user: without the SCHEDULE-AGENT of its
+        organizer and its attendees, which a scheduling message never carries (RFC 6638 section 7.1)."""
+        return replace(
+            self,
+            organizer=replace(self.organizer, schedule_agent=ScheduleAgent.SERVER) if self.organizer else None,
+            attendees=[replace(attendee, schedule_agent=ScheduleAgent.SERVER) for attendee in self.attendees],
+        )
 
     def apply_organizer_content(self, source: CalEvent) -> None:
         """Copy the shared content fields from an organizer update, leaving personal fields untouched."""

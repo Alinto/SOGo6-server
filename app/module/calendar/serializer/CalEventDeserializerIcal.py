@@ -25,6 +25,7 @@ from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.RelationType import RelationType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventDeserializer import CalEventDeserializer
 from app.utils.datetime.DateTimeUtils import anchor_to_utc, to_utc
@@ -65,6 +66,13 @@ _CUTYPE_MAP: dict[str, CalUserType] = {
     "RESOURCE": CalUserType.RESOURCE,
     "ROOM": CalUserType.ROOM,
     "UNKNOWN": CalUserType.UNKNOWN,
+}
+
+# SCHEDULE-AGENT (RFC 6638 section 7.1): absent, the server schedules; a value it does not know is read as NONE
+_SCHEDULE_AGENT_MAP: dict[str, ScheduleAgent] = {
+    "SERVER": ScheduleAgent.SERVER,
+    "CLIENT": ScheduleAgent.CLIENT,
+    "NONE": ScheduleAgent.NONE,
 }
 
 _STATUS_MAP: dict[str, EventStatus] = {
@@ -495,6 +503,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             name=params.get("CN") or None,
             sent_by=self._strip_mailto(sent_by_raw) if sent_by_raw else None,
             dir_ref=params.get("DIR") or None,
+            schedule_agent=_SCHEDULE_AGENT_MAP.get(params.get("SCHEDULE-AGENT", "SERVER").upper(), ScheduleAgent.NONE),
         )
 
     def _parse_attendee(self, prop: Any) -> CalAttendee:
@@ -514,6 +523,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             delegated_to=self._strip_mailto(delegated_to_raw) if delegated_to_raw else None,
             sent_by=self._strip_mailto(sent_by_raw) if sent_by_raw else None,
             dir_ref=params.get("DIR") or None,
+            schedule_agent=_SCHEDULE_AGENT_MAP.get(params.get("SCHEDULE-AGENT", "SERVER").upper(), ScheduleAgent.NONE),
         )
 
     def _parse_attach(self, prop: Any) -> CalAttachment:

@@ -21,6 +21,7 @@ from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
@@ -868,3 +869,23 @@ def test_extra_property_uri(serializer):
         "END:VCALENDAR\r\n"
     )
     assert _has_line(serializer.serialize(CalEventDeserializerIcal().deserialize(ics)), line)
+
+
+def test_schedule_agent(serializer):
+    event = CalEvent(
+        uid="agent@test.com",
+        title="Meeting",
+        date_start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        date_end=datetime(2024, 1, 1, 1, tzinfo=timezone.utc),
+        organizer=CalOrganizer(email="boss@example.com", schedule_agent=ScheduleAgent.CLIENT),
+        attendees=[
+            CalAttendee(email="bob@example.com", schedule_agent=ScheduleAgent.NONE),
+            CalAttendee(email="carol@example.com"),
+        ],
+    )
+    output = serializer.serialize(event)
+    assert _has_line(output, "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:boss@example.com")
+    attendees = [line for line in _unfolded_lines(output) if line.startswith("ATTENDEE")]
+    assert "SCHEDULE-AGENT=NONE" in attendees[0]
+    # The default is not written
+    assert "SCHEDULE-AGENT" not in attendees[1]

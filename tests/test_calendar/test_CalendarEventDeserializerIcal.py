@@ -13,6 +13,7 @@ from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
 from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
 from tests.test_calendar.ical_examples import (
@@ -630,3 +631,27 @@ def test_vtodo_dates(deserializer, lines, expected_start, expected_end, expected
 def test_vtodo_timezone_of_due(deserializer):
     task = deserializer.deserialize(_component_ics("VTODO", "DUE;TZID=Europe/Paris:20261211T100000"))
     assert (task.date_end, task.timezone) == (_utc(2026, 12, 11, 9), "Europe/Paris")
+
+
+# ========== Tests for SCHEDULE-AGENT ==========
+
+
+@pytest.mark.parametrize(
+    ("parameter", "expected"),
+    # Absent, the server schedules; a value the server does not know is read as NONE (RFC 6638 section 7.1)
+    [
+        ("", ScheduleAgent.SERVER),
+        (";SCHEDULE-AGENT=CLIENT", ScheduleAgent.CLIENT),
+        (";SCHEDULE-AGENT=X-A", ScheduleAgent.NONE),
+    ],
+)
+def test_schedule_agent(parameter, expected):
+    event = CalEventDeserializerIcal().deserialize(
+        _component_ics(
+            "VEVENT",
+            "DTSTART:20261210T100000Z",
+            f"ORGANIZER{parameter}:mailto:alice@example.org",
+            f"ATTENDEE{parameter}:mailto:bob@example.org",
+        )
+    )
+    assert (event.organizer.schedule_agent, event.attendees[0].schedule_agent) == (expected, expected)

@@ -11,6 +11,7 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 
 
 _UTC = timezone.utc
@@ -154,3 +155,31 @@ def test_build_reply_delegated_replies_for_owner_not_acting_user():
     assert msg is not None
     assert msg.from_email == "bob@example.com"      # the owner (invitee), not the acting delegate
     assert msg.to_emails == ["alice@example.com"]
+
+
+# ========== Tests for SCHEDULE-AGENT (RFC 6638 section 7.1) ==========
+
+def test_build_request_skips_client_attendees():
+    attendees = [
+        _attendee(),
+        CalAttendee(email="carol@example.com", schedule_agent=ScheduleAgent.CLIENT),
+        CalAttendee(email="dave@example.com", schedule_agent=ScheduleAgent.NONE),
+    ]
+    event = _make_event(organizer=_organizer(), attendees=attendees)
+    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
+    assert msg.to_emails == ["bob@example.com"]
+    # Never in a scheduling message
+    assert "SCHEDULE-AGENT" not in msg.ical_content
+
+
+def test_build_request_and_cancel_all_by_client():
+    attendees = [CalAttendee(email="carol@example.com", schedule_agent=ScheduleAgent.CLIENT)]
+    event = _make_event(organizer=_organizer(), attendees=attendees)
+    assert ImipBuilder.build_request(event, _fake_user("alice@example.com")) is None
+    assert ImipBuilder.build_cancel(event) is None
+
+
+def test_build_reply_by_client():
+    organizer = CalOrganizer(email="alice@example.com", schedule_agent=ScheduleAgent.CLIENT)
+    event = _make_event(organizer=organizer, attendees=[_attendee(status=AttendeeStatus.ACCEPTED)])
+    assert ImipBuilder.build_reply(event, _fake_user("bob@example.com")) is None

@@ -6,6 +6,7 @@ from datetime import datetime
 from app.module.calendar.model.enums.AttendeeRole import AttendeeRole
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalUserType import CalUserType
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 
 
 @dataclass
@@ -33,6 +34,8 @@ class CalAttendee:  # pylint: disable=too-many-instance-attributes
     sent_by: str | None = None
     # RFC 5545 §3.2.6 DIR parameter - URI to directory entry (e.g. LDAP)
     dir_ref: str | None = None
+    # RFC 6638 §7.1 SCHEDULE-AGENT parameter - who sends the scheduling messages to this attendee
+    schedule_agent: ScheduleAgent = field(default=ScheduleAgent.SERVER)
 
     # Organizer-side bookkeeping mandated by RFC 5546 §2.1.5: the SEQUENCE and DTSTAMP of this
     # attendee's last applied response, so an earlier response delivered out of order can be

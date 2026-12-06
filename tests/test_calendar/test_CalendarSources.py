@@ -11,6 +11,7 @@ from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, ScopeResult
 from app.module.calendar.source.CalendarSources import CalendarSources
 from app.utils import errors as err
@@ -282,3 +283,49 @@ def test_get_freebusy_events_of_an_unknown_calendar():
         sources.get_freebusy_events("u", calendar_key="cal-k")
 
     assert ex.value.error is err.ERROR_CALENDAR_NOT_FOUND
+
+
+# ========== propagate - SCHEDULE-AGENT, never delivered (RFC 6638 section 7.1) ==========
+
+
+def _scheduled_by_clients():
+    event = _organized_event()
+    event.organizer.schedule_agent = ScheduleAgent.CLIENT
+    event.attendees[0].schedule_agent = ScheduleAgent.NONE
+    return event
+
+
+def test_apply_action_insert_without_schedule_agent():
+    sources = object.__new__(CalendarSources)
+    att_source = MagicMock()
+    att_source.calendar.key = "att-cal"
+    event = _scheduled_by_clients()
+    sources._apply_action(att_source, event, EventAction.INSERT)
+    inserted = att_source.insert_event.call_args[0][0]
+    assert (inserted.organizer.schedule_agent, inserted.attendees[0].schedule_agent) == (ScheduleAgent.SERVER,) * 2
+    assert event.organizer.schedule_agent == ScheduleAgent.CLIENT
+
+
+def test_propagate_update_keeps_schedule_agent():
+    sources = object.__new__(CalendarSources)
+    att_copy = _organized_event()
+    att_copy.organizer.schedule_agent = ScheduleAgent.NONE
+    att_source = MagicMock()
+    att_source.get_master_event_by_uid.return_value = att_copy
+    sources._resolve_attendee_source = MagicMock(return_value=att_source)
+    updated = _scheduled_by_clients()
+    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]))
+    assert (att_copy.organizer.schedule_agent, att_copy.attendees[0].schedule_agent) == (
+        ScheduleAgent.NONE,
+        ScheduleAgent.SERVER,
+    )
+
+
+def test_sync_attendee_list_added_without_schedule_agent():
+    sources = object.__new__(CalendarSources)
+    att_source = MagicMock()
+    att_source.calendar.key = "att-cal"
+    sources._resolve_attendee_source = MagicMock(return_value=att_source)
+    sources._sync_attendee_list(original=_organized_event(attendees=()), updated=_scheduled_by_clients())
+    inserted = att_source.insert_event.call_args[0][0]
+    assert (inserted.organizer.schedule_agent, inserted.attendees[0].schedule_agent) == (ScheduleAgent.SERVER,) * 2

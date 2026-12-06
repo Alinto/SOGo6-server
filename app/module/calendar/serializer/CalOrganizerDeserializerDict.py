@@ -5,6 +5,7 @@ from typing import Any
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.enums.AttendeeRole import AttendeeRole
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.utils.logger.logger import logger_calendar
 from app.utils.serializer.Deserializer import Deserializer
 
@@ -21,6 +22,7 @@ class CalOrganizerDeserializerDict(Deserializer[dict[str, Any], CalOrganizer]):
             status=self._parse_enum(AttendeeStatus, data.get("status")),
             sent_by=data.get("sent_by"),
             dir_ref=data.get("dir_ref"),
+            schedule_agent=self._parse_enum(ScheduleAgent, data.get("schedule_agent")) or ScheduleAgent.SERVER,
         )
 
     @staticmethod

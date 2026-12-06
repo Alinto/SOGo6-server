@@ -22,6 +22,7 @@ from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.RelationType import RelationType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventSerializer import CalEventSerializer
 from app.utils.datetime.DateTimeUtils import to_utc
@@ -65,6 +66,12 @@ _CUTYPE_OUT: dict[CalUserType, str] = {
     CalUserType.RESOURCE: "RESOURCE",
     CalUserType.ROOM: "ROOM",
     CalUserType.UNKNOWN: "UNKNOWN",
+}
+
+_SCHEDULE_AGENT_OUT: dict[ScheduleAgent, str] = {
+    ScheduleAgent.SERVER: "SERVER",
+    ScheduleAgent.CLIENT: "CLIENT",
+    ScheduleAgent.NONE: "NONE",
 }
 
 _FREQ_OUT: dict[RecurrenceFrequency, str] = {
@@ -385,6 +392,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             addr.params["SENT-BY"] = f"mailto:{organizer.sent_by}"
         if organizer.dir_ref:
             addr.params["DIR"] = organizer.dir_ref
+        if organizer.schedule_agent != ScheduleAgent.SERVER:
+            addr.params["SCHEDULE-AGENT"] = _SCHEDULE_AGENT_OUT[organizer.schedule_agent]
         return addr
 
     @staticmethod
@@ -408,6 +417,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             addr.params["SENT-BY"] = f"mailto:{attendee.sent_by}"
         if attendee.dir_ref:
             addr.params["DIR"] = attendee.dir_ref
+        if attendee.schedule_agent != ScheduleAgent.SERVER:
+            addr.params["SCHEDULE-AGENT"] = _SCHEDULE_AGENT_OUT[attendee.schedule_agent]
         return addr
 
     @staticmethod

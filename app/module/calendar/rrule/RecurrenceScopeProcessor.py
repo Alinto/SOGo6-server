@@ -144,7 +144,8 @@ class RecurrenceScopeProcessor:
         is projected onto that slot so the occurrence date is not mistaken for a content change, and
         compared without recurrence, which an occurrence does not have, whether the edit carries the one of
         the series or none. The SEQUENCE and the X- properties are not organizer content, nor the answer of
-        attendee_email, which the caller applies.
+        attendee_email, which the caller applies, nor the SCHEDULE-AGENT of the organizer, which the attendee
+        chooses on its copy (RFC 6638 section 3.2.2.2) and which is kept.
         """
         baseline: CalEvent = original
         compared: CalEvent = event_update
@@ -166,10 +167,19 @@ class RecurrenceScopeProcessor:
                 else attendee
                 for attendee in event_update.attendees
             ],
+            organizer=(
+                dataclasses.replace(compared.organizer, schedule_agent=baseline.organizer.schedule_agent)
+                if compared.organizer is not None and baseline.organizer is not None
+                else compared.organizer
+            ),
         )
         if REJECT_ATTENDEE_CONTENT_CHANGE and baseline.has_organizer_content_changes(compared):
             raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
         original.apply_personal_fields(event_update)
+        if original.organizer is not None and event_update.organizer is not None:
+            original.organizer = dataclasses.replace(
+                original.organizer, schedule_agent=event_update.organizer.schedule_agent
+            )
         return source.update_event_or_fail(original, "applying attendee personal update")
 
     @staticmethod

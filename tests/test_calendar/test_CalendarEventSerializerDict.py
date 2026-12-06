@@ -21,6 +21,7 @@ from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RelationType import RelationType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
@@ -366,3 +367,24 @@ def test_occurrence_deserialize_preserves_recurrence_id():
     restored = CalEventDeserializerDict().deserialize(data)
     assert restored.recurrence_id == datetime(2026, 3, 9, 9, 0, tzinfo=_UTC)
     assert restored.recurrence_rule is None
+
+
+def test_schedule_agent_roundtrips(serializer):
+    event = CalEvent(
+        uid="u@e.com", title="T",
+        date_start=datetime(2026, 1, 1, tzinfo=_UTC), date_end=datetime(2026, 1, 1, 1, tzinfo=_UTC),
+        organizer=CalOrganizer(email="alice@example.com", schedule_agent=ScheduleAgent.CLIENT),
+        attendees=[CalAttendee(email="bob@example.com", schedule_agent=ScheduleAgent.NONE)],
+    )
+    blob = serializer.serialize(event)
+    back = CalEventDeserializerDict().deserialize(blob)
+    assert back.organizer.schedule_agent == ScheduleAgent.CLIENT
+    assert back.attendees[0].schedule_agent == ScheduleAgent.NONE
+    # The default is not written: the stored form of the other events does not change
+    default = serializer.serialize(CalEvent(
+        uid="v@e.com", title="T",
+        date_start=datetime(2026, 1, 1, tzinfo=_UTC), date_end=datetime(2026, 1, 1, 1, tzinfo=_UTC),
+        organizer=CalOrganizer(email="alice@example.com"), attendees=[CalAttendee(email="bob@example.com")],
+    ))
+    assert "schedule_agent" not in default["organizer"] and "schedule_agent" not in default["attendees"][0]
+    assert CalAttendeeDeserializerDict().deserialize(default["attendees"][0]).schedule_agent == ScheduleAgent.SERVER

@@ -296,7 +296,8 @@ class CalendarSources:
                     reminders = origin.reminders
             # The name of an object belongs to the calendar it was created in: the copy is named when stored
             copy: CalEvent = dataclasses.replace(
-                evt, key=None, calendar_key=att_source.calendar.key, object_name=None, reminders=reminders,
+                evt.without_schedule_agent(),
+                key=None, calendar_key=att_source.calendar.key, object_name=None, reminders=reminders,
             )
             att_source.insert_event(copy)
         elif action == EventAction.UPDATE:
@@ -347,7 +348,8 @@ class CalendarSources:
                 continue
             try:
                 copy: CalEvent = dataclasses.replace(
-                    updated, key=None, calendar_key=source.calendar.key, object_name=None, reminders=[]
+                    updated.without_schedule_agent(),
+                    key=None, calendar_key=source.calendar.key, object_name=None, reminders=[],
                 )
                 source.insert_event(copy)
                 logger_calendar.info("Propagated event uid=%s to local attendee %s", updated.uid, email)
