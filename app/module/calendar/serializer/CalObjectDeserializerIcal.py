@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import dataclasses
+from typing import TYPE_CHECKING
+
+from app.module.calendar.CalendarConst import MAX_EVENT_ICS_OCCURRENCES
+from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.serializer.CalEventsDeserializer import CalEventsDeserializer
+from app.utils import errors as err
+from app.utils.exceptions import BugException, RequestException
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    from app.module.calendar.model.CalAttendee import CalAttendee
+    from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
+
+
+class CalObjectDeserializerIcal(CalEventsDeserializer[str]):
+    """Deserializes the VCALENDAR of one event and its modified occurrences, or of one task, as a client of a calendar
+    keeps it (RFC 4791 section 4.1): the reverse of CalObjectSerializerIcal. Delegates the components to an injected
+    CalEventsDeserializerIcal.
+    """
+
+    def __init__(self, events_deserializer: CalEventsDeserializerIcal) -> None:
+        self._events_deserializer: CalEventsDeserializerIcal = events_deserializer
+
+    def deserialize(self, text: str) -> list[CalEvent]:  # pylint: disable=arguments-renamed
+        """
+        Return the components of the VCALENDAR, but its time zones: an event, a task, or a series then its modified
+        occurrences by RECURRENCE-ID.
+
+        :raises RequestException: ERROR_CALENDAR_ICS_PARSE_FAILED for a text that is not iCalendar, without component
+            or with a component without UID; ERROR_CALENDAR_ICS_EVENTS_INVALID for components of several UIDs or
+            types, two series or two occurrences of one RECURRENCE-ID; ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED for
+            occurrences without series, of a series without recurrence rule or of a task, or more than
+            MAX_EVENT_ICS_OCCURRENCES of them
+        :return: The components, the series first: never empty
+        :rtype: list[CalEvent]
+        """
+        events: list[CalEvent] = self._events_deserializer.deserialize(text)
+        if not events or not all(event.uid for event in events):
+            raise RequestException(error=err.ERROR_CALENDAR_ICS_PARSE_FAILED)
+        if len({(event.uid, event.component_type) for event in events}) > 1:
+            raise RequestException(error=err.ERROR_CALENDAR_ICS_EVENTS_INVALID)
+        series: list[CalEvent] = [event for event in events if event.recurrence_id is None]
+        occurrences: list[CalEvent] = sorted(
+            (event for event in events if event.recurrence_id is not None),
+            key=lambda event: event.require_recurrence_id,
+        )
+        if len(series) > 1 or len({event.recurrence_id for event in occurrences}) < len(occurrences):
+            raise RequestException(error=err.ERROR_CALENDAR_ICS_EVENTS_INVALID)
+        if occurrences and (
+            not series
+            or series[0].recurrence_rule is None
+            or series[0].component_type == ComponentType.TASK
+            or len(occurrences) > MAX_EVENT_ICS_OCCURRENCES
+        ):
+            raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
+        return series + occurrences
+
+    def deserialize_with_update(self, origin: list[CalEvent], update: str | list[CalEvent]) -> list[CalEvent]:
+        """
+        Apply the VCALENDAR of an event to its stored components, as CalEventDeserializerDict.deserialize_with_update
+        does for one event: each component received on the stored one of its RECURRENCE-ID, a new occurrence on the
+        series, which the calendar module then writes as "this occurrence". A stored component keeps what the
+        iCalendar does not hold (see _applied), and the series the slots of its detached occurrences still received,
+        which the database keeps in its EXDATE without serving them (see CalEventsSerializerIcal). Components already
+        read replace the stored ones as they are.
+
+        :param origin: The stored components of the event, the series first then its detached occurrences
+        :type origin: list[CalEvent]
+        :param update: The VCALENDAR received, or its components
+        :type update: str | list[CalEvent]
+        :raises RequestException: the errors of deserialize; ERROR_CALENDAR_EVENT_DUPLICATE for another UID,
+            ERROR_CALENDAR_EVENT_TYPE_CHANGED for a task replacing an event or the reverse,
+            ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED for stored components without series, or for a series with
+            detached occurrences whose start moves: their RECURRENCE-ID no longer name the same slots
+        :raises BugException: for an event without stored components
+        :return: The components updated, the series first then the occurrences received by RECURRENCE-ID
+        :rtype: list[CalEvent]
+        """
+        if isinstance(update, list):
+            return update
+        if not origin:
+            raise BugException("An event is updated from its stored components")
+        stored: list[CalEvent] = origin
+        received: list[CalEvent] = self.deserialize(update)
+        series: CalEvent = stored[0]
+        if received[0].uid != series.uid:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_DUPLICATE)
+        if received[0].component_type != series.component_type:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_TYPE_CHANGED)
+        if series.recurrence_id is not None or (len(stored) > 1 and received[0].date_start != series.date_start):
+            raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
+        by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
+        updated: list[CalEvent] = [
+            CalObjectDeserializerIcal._applied(stored=by_slot.get(component.recurrence_id, series), received=component)
+            for component in received
+        ]
+        kept: set[datetime] = {component.require_recurrence_id for component in received[1:]} & set(by_slot)
+        exceptions: list[datetime] = list(updated[0].recurrence_exceptions)
+        exceptions += [slot for slot in series.recurrence_exceptions if slot in kept and slot not in exceptions]
+        # The same slots in another order are a change of the recurrence for the calendar module
+        if set(exceptions) == set(series.recurrence_exceptions):
+            exceptions = list(series.recurrence_exceptions)
+        updated[0].recurrence_exceptions = exceptions
+        return updated
+
+    @staticmethod
+    def _applied(stored: CalEvent, received: CalEvent) -> CalEvent:
+        """Return a stored component taking a component received. It keeps what the iCalendar does not hold: its key,
+        its calendar and its name, its conference, the revision and the date of the last answer of each attendee, the
+        order of its attendees, which the order of the ATTENDEE properties does not give, and its organizer when the
+        component names none."""
+        update: CalEvent = dataclasses.replace(stored)
+        update.apply_organizer_content(received)
+        update.reminders = received.reminders
+        update.organizer = received.organizer or stored.organizer
+        update.recurrence_id = received.recurrence_id
+        answers: dict[str, CalAttendee] = {attendee.email: attendee for attendee in stored.attendees}
+        order: dict[str, int] = {email: index for index, email in enumerate(answers)}
+        attendees: list[CalAttendee] = sorted(
+            received.attendees, key=lambda attendee: order.get(attendee.email, len(order))
+        )
+        update.attendees = [
+            (
+                attendee
+                if attendee.email not in answers
+                else dataclasses.replace(
+                    attendee,
+                    reply_sequence=answers[attendee.email].reply_sequence,
+                    reply_dtstamp=answers[attendee.email].reply_dtstamp,
+                )
+            )
+            for attendee in attendees
+        ]
+        return update

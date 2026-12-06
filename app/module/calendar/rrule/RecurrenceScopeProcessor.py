@@ -14,6 +14,7 @@ from app.utils.logger.logger import logger_calendar
 from app.utils.maths.sogo_hash import generate_uuid
 
 if TYPE_CHECKING:
+    from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
@@ -86,6 +87,10 @@ class RecurrenceScopeProcessor:
 
         # Branch 3: "All events" (or standalone/detached event) - standard update
         event_update.normalize_all_day()
+        # Nothing changed but the SEQUENCE a client may raise: no new revision, which would make the answers to the
+        # current one obsolete
+        if not original.has_content_changes(dataclasses.replace(event_update, sequence=original.sequence)):
+            return ScopeResult(result=original, touched=[])
         event_update.sequence = (original.sequence or 0) + 1
         # A reschedule by the organizer invalidates prior replies (RFC 5546 2.1.4): reset attendee
         # PARTSTAT so the re-sent REQUEST prompts a fresh confirmation. Same-entity comparison here,
@@ -128,13 +133,17 @@ class RecurrenceScopeProcessor:
         return ScopeResult(result=event, touched=[(event, EventAction.DELETE)])
 
     @staticmethod
-    def process_attendee_edit(source: CalendarSource, original: CalEvent, event_update: CalEvent) -> CalEvent:
+    def process_attendee_edit(
+        source: CalendarSource, original: CalEvent, event_update: CalEvent, attendee_email: str | None = None
+    ) -> CalEvent:
         """Apply a non-organizer attendee's personal-field edit to the row being edited.
 
         The attendee never creates structure: the personal fields land on the row event_key points to
         (the master = whole series, or an existing detached occurrence). Any organizer-content change
         is rejected. When the client scopes to an occurrence of a non-detached series, the row's date
-        is projected onto that slot so the occurrence date is not mistaken for a content change.
+        is projected onto that slot so the occurrence date is not mistaken for a content change. A client
+        sending its whole copy back may raise its SEQUENCE and keep its own X- properties in it: neither is
+        an organizer change, nor the answer of attendee_email, which the caller applies.
         """
         baseline: CalEvent = original
         if event_update.recurrence_id is not None and original.recurrence_id is None:
@@ -142,7 +151,21 @@ class RecurrenceScopeProcessor:
             baseline = dataclasses.replace(
                 original, date_start=event_update.recurrence_id, date_end=event_update.recurrence_id + duration,
             )
-        if REJECT_ATTENDEE_CONTENT_CHANGE and baseline.has_organizer_content_changes(event_update):
+        stored_answer: AttendeeStatus | None = (
+            None if attendee_email is None else baseline.attendance_status_for(attendee_email)
+        )
+        compared: CalEvent = dataclasses.replace(
+            event_update,
+            sequence=baseline.sequence,
+            extra_properties=baseline.extra_properties,
+            attendees=[
+                dataclasses.replace(attendee, status=stored_answer)
+                if stored_answer is not None and attendee.email == attendee_email
+                else attendee
+                for attendee in event_update.attendees
+            ],
+        )
+        if REJECT_ATTENDEE_CONTENT_CHANGE and baseline.has_organizer_content_changes(compared):
             raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
         original.apply_personal_fields(event_update)
         return source.update_event_or_fail(original, "applying attendee personal update")

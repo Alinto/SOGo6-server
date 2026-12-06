@@ -252,6 +252,9 @@ ERROR_CALENDAR_END_BEFORE_START              = E("S000627", "End Time Must Be Af
 ERROR_CALENDAR_IMIP_REPLY_SENDER_MISMATCH    = E("S000628", "iMIP Sender Is Not The Replying Attendee", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_EVENT_REVISION_OBSOLETE       = E("S000629", "Event Has Been Revised Since It Was Read", HTTPStatus.CONFLICT)
 ERROR_CALENDAR_NOT_ATTENDEE                  = E("S000630", "Not An Attendee Of This Event", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED     = E("S000631", "These Occurrences Of An Event Cannot Be Written", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_EVENT_TYPE_CHANGED            = E("S000632", "An Event Cannot Be Replaced By A Task Or The Reverse", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_ICS_EVENTS_INVALID            = E("S000633", "ICS Must Hold One Event With Its Occurrences Or One Task", HTTPStatus.UNPROCESSABLE_ENTITY)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -319,13 +322,10 @@ ERROR_DAV_DEPTH_INVALID           = E("S001206", "Depth Header Must Be 0, 1 Or I
 ERROR_DAV_REPORT_NOT_SUPPORTED    = E("S001207", "Report Not Supported", HTTPStatus.FORBIDDEN)
 ERROR_DAV_FILTER_NOT_SUPPORTED    = E("S001208", "Filter Of A Report Not Supported", HTTPStatus.FORBIDDEN)
 ERROR_DAV_FILTER_INVALID          = E("S001209", "Filter Of A Report Invalid", HTTPStatus.FORBIDDEN)
-ERROR_DAV_TIMEZONE_INVALID        = E("S001210", "Time Zone Of A Report Invalid", HTTPStatus.FORBIDDEN)
 ERROR_DAV_PRECONDITION_FAILED     = E("S001211", "Condition Of The Request Not Met", HTTPStatus.PRECONDITION_FAILED)
 ERROR_DAV_PARENT_NOT_FOUND        = E("S001212", "Parent Collection Of The DAV Resource Not Found", HTTPStatus.CONFLICT)
 ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED = E("S001213", "Calendar Object Is Not Sent As iCalendar", HTTPStatus.FORBIDDEN)
 ERROR_DAV_CALENDAR_DATA_INVALID       = E("S001214", "Calendar Object Is Not Valid iCalendar", HTTPStatus.FORBIDDEN)
-ERROR_DAV_CALENDAR_OBJECT_INVALID     = E("S001215", "Calendar Object Must Hold Components Of One UID And One Type", HTTPStatus.FORBIDDEN)
-ERROR_DAV_OCCURRENCES_NOT_SUPPORTED   = E("S001216", "These Occurrences Of A Series Cannot Be Written", HTTPStatus.FORBIDDEN)
 ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE   = E("S001217", "Calendar Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
 
 #the bugs

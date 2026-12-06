@@ -296,7 +296,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return self._acl.get_permissions(source.calendar, calendar_user)
 
     def update_event(self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer) -> CalEvent:
-        """Update an event, handling recurrence scope and attendee propagation."""
+        """Update an event, handling recurrence scope and attendee propagation. An update changing nothing but the
+        SEQUENCE writes nothing (see RecurrenceScopeProcessor.process). An attendee changes only their personal
+        fields and their answer, applied with set_attendance_status."""
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=event, calendar_user=calendar_user)
@@ -310,9 +312,23 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         is_organizer: bool = not event.organizer or calendar_user.organizes(event)
         if not is_organizer:
             # An attendee edits only their personal fields, on the row they target (master or an
-            # existing detached occurrence). Organizer-content changes are rejected; scope handling
-            # lives in the processor, not here.
-            return RecurrenceScopeProcessor.process_attendee_edit(source=source, original=event, event_update=event_update)
+            # existing detached occurrence), and their answer. Organizer-content changes are rejected;
+            # scope handling lives in the processor, not here.
+            mail: str = calendar_user.owner.mail
+            edited: CalEvent = RecurrenceScopeProcessor.process_attendee_edit(
+                source=source, original=event, event_update=event_update, attendee_email=mail
+            )
+            answer: AttendeeStatus | None = event_update.attendance_status_for(mail)
+            if answer is None or answer == edited.attendance_status_for(mail):
+                return edited
+            # A client may raise the SEQUENCE when it answers: its next answer would be refused as older
+            return self.set_attendance_status(
+                calendar_user=calendar_user,
+                event_key=event_key,
+                status=answer,
+                sequence=min(event_update.sequence, event.sequence),
+                recurrence_id=event_update.recurrence_id if event.recurrence_id is None else None,
+            )
 
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process(source=source, original=event, event_update=event_update)
@@ -409,6 +425,37 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
                 object_names=object_names,
             )
             logger_calendar.debug("returned %d events (calendar=%s)", len(events), calendar_key or "all")
+            return self._sanitize_listing(calendar_user, events, calendar_key)
+        except RequestException:
+            raise
+        except Exception as exc:
+            logger_calendar.exception("Unexpected error fetching events (calendar=%s)", calendar_key)
+            raise RequestException(error=err.ERROR_UNKOWN) from exc
+
+    def get_all_events_overlapping(
+        self,
+        calendar_user: CalendarUser,
+        calendar_key: str,
+        start: datetime | None,
+        end: datetime | None,
+        expand: bool,
+        object_names: list[str] | None = None,
+    ) -> list[CalEvent]:
+        """
+        Return the events of a calendar overlapping [start, end[, the end excluded, a bound None being open (see
+        CalendarSource.get_all_events_overlapping): with expand, their instances, over MAX_EVENT_FETCH_DAYS at most;
+        without, all their rows, a series selected by its occurrences.
+
+        :raises RequestException: ERROR_CALENDAR_DATE_RANGE_TOO_LARGE for instances over a range left open or longer
+            than MAX_EVENT_FETCH_DAYS, ERROR_CALENDAR_NOT_FOUND for an unknown calendar
+        """
+        if expand and (start is None or end is None or end - start > timedelta(days=MAX_EVENT_FETCH_DAYS)):
+            raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
+        source: CalendarSource | None = self._sources.get_by_key(calendar_user.owner.uid, calendar_key)
+        if source is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+        try:
+            events: list[CalEvent] = source.get_all_events_overlapping(start, end, expand, object_names)
             return self._sanitize_listing(calendar_user, events, calendar_key)
         except RequestException:
             raise
@@ -603,6 +650,31 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
                 object_names=object_names,
             )
             logger_calendar.debug("returned %d tasks (calendar=%s)", len(tasks), calendar_key or "all")
+            return self._sanitize_listing(calendar_user, tasks, calendar_key)
+        except RequestException:
+            raise
+        except Exception as exc:
+            logger_calendar.exception("Unexpected error fetching tasks (calendar=%s)", calendar_key)
+            raise RequestException(error=err.ERROR_UNKOWN) from exc
+
+    def get_all_tasks_overlapping(
+        self,
+        calendar_user: CalendarUser,
+        calendar_key: str,
+        start: datetime | None,
+        end: datetime | None,
+        expand: bool,
+        object_names: list[str] | None = None,
+    ) -> list[CalEvent]:
+        """Return the tasks of a calendar overlapping [start, end[, as get_all_events_overlapping, their instances over
+        MAX_TASK_FETCH_DAYS at most."""
+        if expand and (start is None or end is None or end - start > timedelta(days=MAX_TASK_FETCH_DAYS)):
+            raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
+        source: CalendarSource | None = self._sources.get_by_key(calendar_user.owner.uid, calendar_key)
+        if source is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+        try:
+            tasks: list[CalEvent] = source.get_all_tasks_overlapping(start, end, expand, object_names)
             return self._sanitize_listing(calendar_user, tasks, calendar_key)
         except RequestException:
             raise

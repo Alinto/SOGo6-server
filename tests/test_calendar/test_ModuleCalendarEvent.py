@@ -1,5 +1,5 @@
 """Unit tests for ModuleCalendar event CRUD methods."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -15,9 +15,18 @@ from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalReminder import CalReminder
+from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
+from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
+from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
+from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
+from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
+from app.module.calendar.serializer.CalObjectDeserializerIcal import CalObjectDeserializerIcal
+from app.module.calendar.serializer.CalObjectSerializerIcal import CalObjectSerializerIcal
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -377,6 +386,43 @@ def test_update_event_attendee_content_change_rejected():
     assert exc_info.value.error == err.ERROR_CALENDAR_NOT_ORGANIZER
 
 
+def _invitation(sequence):
+    return _make_event(
+        key="evt-key",
+        sequence=sequence,
+        organizer=CalOrganizer(email="organizer@example.com"),
+        attendees=[CalAttendee(email="attendee@example.com")],
+    )
+
+
+def _answered(event, sequence):
+    return _merge(
+        event, sequence=sequence, attendees=[CalAttendee(email="attendee@example.com", status=AttendeeStatus.ACCEPTED)]
+    )
+
+
+def test_update_event_attendee_answer():
+    """An attendee sending back their copy with their answer changed answers the invitation."""
+    event = _invitation(sequence=2)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    result = module.update_event(
+        _fake_user("attendee@example.com"), "evt-key", _answered(event, sequence=3), CalOrganizer(email="a@example.com")
+    )
+    assert result.attendance_status_for("attendee@example.com") == AttendeeStatus.ACCEPTED
+    # A client may raise the SEQUENCE when it answers: the answer is the one of the revision stored
+    assert result.attendee_for("attendee@example.com").reply_sequence == 2
+
+
+def test_update_event_attendee_answer_to_an_older_revision():
+    event = _invitation(sequence=3)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    with pytest.raises(RequestException) as exc_info:
+        module.update_event(
+            _fake_user("attendee@example.com"), "evt-key", _answered(event, sequence=2), CalOrganizer(email="a@b.c")
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_EVENT_REVISION_OBSOLETE
+
+
 def test_update_event_reschedule_resets_attendee_responses():
     """Moving an event resets attendee PARTSTAT to needs-action (RFC 5546)."""
     organizer = CalOrganizer(email="user@example.com")
@@ -717,3 +763,147 @@ def test_non_allday_event_date_end_unchanged():
     event = _make_event(all_day=False, date_start=start, date_end=end)
     result = module.create_event(_fake_user(), "cal-key", event, CalOrganizer(email="user@example.com"))
     assert result.date_end == end
+
+
+# ========== get_all_events_overlapping ==========
+
+
+def test_get_all_events_overlapping():
+    event = _make_event(key="evt-key", object_name="evt.ics")
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    found = module.get_all_events_overlapping(_fake_user(), "cal-key", _dt(2026, 3, 1), _dt(2026, 3, 2), False)
+    assert found == [event]
+    # The end of the event excluded
+    assert module.get_all_events_overlapping(_fake_user(), "cal-key", _dt(2026, 3, 1, 10), None, False) == []
+
+
+@pytest.mark.parametrize(
+    "start, end",
+    [(None, _dt(2026, 3, 2)), (_dt(2026, 3, 1), None), (_dt(2026, 3, 1), _dt(2026, 3, 1) + timedelta(days=46))],
+)
+def test_get_all_events_overlapping_instances_over_a_range_too_large(start, end):
+    module = _build_module({"cal-key": _make_source()})
+    with pytest.raises(RequestException) as exc_info:
+        module.get_all_events_overlapping(_fake_user(), "cal-key", start, end, True)
+    assert exc_info.value.error == err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE
+
+
+def test_get_all_events_overlapping_unknown_calendar():
+    module = _build_module({"cal-key": _make_source()})
+    with pytest.raises(RequestException) as exc_info:
+        module.get_all_events_overlapping(_fake_user(), "unknown", None, None, False)
+    assert exc_info.value.error == err.ERROR_CALENDAR_NOT_FOUND
+
+
+# ========== update_event - an event sent back whole by a calendar client ==========
+
+
+def _served(rows):
+    """The iCalendar of the rows as a calendar client reads it, its long lines unfolded."""
+    ics = CalObjectSerializerIcal(CalEventsSerializerIcal(CalEventSerializerIcal())).serialize(rows)
+    return ics.replace("\r\n ", "")
+
+
+def _sent_back(rows, ics):
+    """The rows taking the iCalendar a client sends back, one per component."""
+    deserializer = CalObjectDeserializerIcal(CalEventsDeserializerIcal(CalEventDeserializerIcal(rows[0].timezone)))
+    return deserializer.deserialize_with_update(rows, ics)
+
+
+def _stored(**kwargs):
+    stored = dict(
+        key="evt-key", object_name="evt.ics", component_type=ComponentType.EVENT, sequence=2, timezone="Europe/Paris"
+    )
+    stored.update(kwargs)
+    event = _make_event(**stored)
+    event.apply_defaults(default_visibility=None, default_duration_min=60)
+    return event
+
+
+def _invitation_stored():
+    # The answer of carol has been recorded with its revision, which the iCalendar does not hold
+    return _stored(
+        organizer=CalOrganizer(email="bob@example.org"),
+        attendees=[
+            CalAttendee(email="carol@example.org", status=AttendeeStatus.ACCEPTED, reply_sequence=2),
+            CalAttendee(email="alice@example.org"),
+        ],
+    )
+
+
+def _answered_by_client(ics):
+    """The invitation sent back by its attendee, alice, with what its client writes in it."""
+    invitation = _invitation_stored()
+    module = _build_module({"cal-key": _make_source(events=[invitation])})
+    (event,) = _sent_back([invitation], ics(_served([invitation])))
+    result = module.update_event(_fake_user("alice@example.org"), "evt-key", event, CalOrganizer(email="a@b.c"))
+    return result, module
+
+
+def test_update_event_invitation_answered_by_its_client():
+    def answered(ics):
+        # A client raises the SEQUENCE when it answers, and keeps its own properties in the event
+        ics = ics.replace("SEQUENCE:2", "SEQUENCE:3").replace("END:VEVENT", "X-MOZ-GENERATION:1\r\nEND:VEVENT")
+        return ics.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
+
+    result, _ = _answered_by_client(answered)
+    alice = result.attendee_for("alice@example.org")
+    assert (alice.status, alice.reply_sequence) == (AttendeeStatus.ACCEPTED, 2)
+    assert result.attendee_for("carol@example.org").reply_sequence == 2
+
+
+def test_update_event_invitation_answered_with_its_attendees_reordered():
+    def reordered(ics):
+        lines = ics.split("\r\n")
+        attendees = [index for index, line in enumerate(lines) if line.startswith("ATTENDEE")]
+        for index, line in zip(attendees, reversed([lines[index] for index in attendees])):
+            lines[index] = line
+        return "\r\n".join(lines).replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=TENTATIVE")
+
+    result, _ = _answered_by_client(reordered)
+    assert result.attendance_status_for("alice@example.org") == AttendeeStatus.TENTATIVE
+
+
+def test_update_event_invitation_reminders_and_answer():
+    def declined(ics):
+        alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT"
+        return ics.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=DECLINED").replace("END:VEVENT", alarm)
+
+    result, _ = _answered_by_client(declined)
+    assert result.attendance_status_for("alice@example.org") == AttendeeStatus.DECLINED
+    assert [reminder.minutes_before for reminder in result.reminders] == [5]
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("SUMMARY:Test", "SUMMARY:Changed"),
+        ("END:VEVENT", "DESCRIPTION:Added\r\nEND:VEVENT"),
+        ("PARTSTAT=ACCEPTED", "PARTSTAT=DECLINED"),
+        ("mailto:carol@example.org", "mailto:dave@example.org"),
+        ("mailto:alice@example.org", "mailto:dave@example.org"),
+        ("mailto:bob@example.org", "mailto:alice@example.org"),
+    ],
+)
+def test_update_event_invitation_changed_by_its_client_refused(old, new):
+    def changed(ics):
+        assert old in ics
+        return ics.replace(old, new, 1)
+
+    with pytest.raises(RequestException) as exc_info:
+        _answered_by_client(changed)
+    assert exc_info.value.error == err.ERROR_CALENDAR_NOT_ORGANIZER
+
+
+def test_update_event_series_sent_back_unchanged():
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    series = _stored(recurrence_rule=weekly, recurrence_exceptions=[_dt(2026, 3, 8, 9)])
+    moved = _stored(
+        key="moved-key", date_start=_dt(2026, 3, 8, 11), date_end=_dt(2026, 3, 8, 12), recurrence_id=_dt(2026, 3, 8, 9)
+    )
+    source = _make_source(events=[series, moved])
+    module = _build_module({"cal-key": source})
+    # Nothing written: neither a new revision nor the answers to it made obsolete
+    for event in _sent_back([series, moved], _served([series, moved]).replace("SEQUENCE:2", "SEQUENCE:3")):
+        module.update_event(_fake_user(), event.require_key, event, CalOrganizer(email="user@example.com"))
+    assert source.updated == []

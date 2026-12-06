@@ -96,7 +96,8 @@ def test_filter_invalid_named_in_body():
 
 
 def test_timezone_invalid_named_in_body():
-    response = _dispatch(FakePropfindHandler(error=err.ERROR_DAV_TIMEZONE_INVALID), DavRequest("PROPFIND", ""))
+    # The time zone of a report refused by the calendar module, which answers 422
+    response = _dispatch(FakePropfindHandler(error=err.ERROR_CALENDAR_ICS_PARSE_FAILED), DavRequest("PROPFIND", ""))
     assert response.status == HTTPStatus.FORBIDDEN
     assert b"<C:valid-calendar-data />" in response.body
 
@@ -141,7 +142,11 @@ def test_failure_log_level(caplog, error, level):
     [
         (err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED, HTTPStatus.FORBIDDEN, b"<C:supported-calendar-data />"),
         (err.ERROR_DAV_CALENDAR_DATA_INVALID, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-data />"),
-        (err.ERROR_DAV_CALENDAR_OBJECT_INVALID, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-object-resource />"),
+        (err.ERROR_CALENDAR_ICS_EVENTS_INVALID, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-object-resource />"),
+        (err.ERROR_CALENDAR_EVENT_TYPE_CHANGED, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-object-resource />"),
+        (err.ERROR_CALENDAR_END_BEFORE_START, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-data />"),
+        (err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-data />"),
+        (err.ERROR_CALENDAR_JSON_PARSE_FAILED, HTTPStatus.FORBIDDEN, b"<C:valid-calendar-data />"),
         (err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE, HTTPStatus.FORBIDDEN, b"<C:max-resource-size />"),
         (err.ERROR_CALENDAR_EVENT_DUPLICATE, HTTPStatus.CONFLICT, b"<C:no-uid-conflict />"),
         (

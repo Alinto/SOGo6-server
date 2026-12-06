@@ -4,6 +4,7 @@ Unit tests for CalendarSource base class.
 Covers: filter_date_start, filter_date_end, search (case + accent insensitive),
 filter pipeline, get_all_events UTC normalization and default bounds.
 """
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -12,7 +13,9 @@ import pytest
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
+from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
+from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.module.calendar.source.CalendarSource import CalendarSource, _DEFAULT_START
 
 _UTC = timezone.utc
@@ -316,3 +319,198 @@ def test_expand_last_slot_before_the_time_of_the_first_day():
     rule = CalRecurrenceRule(frequency=RecurrenceFrequency.MONTHLY, by_month_day=[1], by_hour=[8, 9])
     moved = _moved(_dt(2026, 12, 1, 8))
     assert _listed_moved(rule, _dt(2026, 11, 1, 9), [moved]) == [moved]
+
+
+# ========== get_all_events_overlapping ==========
+
+
+class StoredSource(CalendarSource):
+    """A source reading its rows as the database does: the ones running in the range read, of the names given."""
+
+    def __init__(self, rows):
+        super().__init__(CalCalendar(user_uid="test", name="Test", key="k-cal"))
+        self.rows = rows
+        # The type, the bounds and the names of each read
+        self.reads = []
+
+    def _fetch_events(self, start, end, search=None, object_names=None):
+        return self._read(ComponentType.EVENT, start, end, object_names)
+
+    def _fetch_tasks(self, start, end, search=None, object_names=None):
+        return self._read(ComponentType.TASK, start, end, object_names)
+
+    def _read(self, component_type, start, end, object_names):
+        self.reads.append((component_type, start, end, object_names))
+        return [
+            replace(row)
+            for row in self.rows
+            if row.component_type == component_type
+            and (object_names is None or row.object_name in object_names)
+            and row.date_start <= end
+            and (row.recurrence_rule is None or (row.recurrence_rule.until or RruleEngine().get_max_date(row) or end)
+                 >= start)
+        ]
+
+
+def _nov(day, hour=0):
+    return _dt(2026, 11, day, hour)
+
+
+def _stored(uid, day, recurrence_id=None, rule=None, component_type=ComponentType.EVENT):
+    return _event(
+        uid,
+        _nov(day, 9),
+        _nov(day, 10),
+        key=f"k-{uid}",
+        component_type=component_type,
+        recurrence_id=recurrence_id,
+        recurrence_rule=rule,
+    )
+
+
+def _weekly(count=None):
+    return CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, count=count)
+
+
+# A weekly meeting of three weeks moved on its second week, a single event, an invitation to one occurrence only, a task
+MASTER = _stored("weekly", 2, rule=_weekly(count=3))
+MOVED = _stored("weekly", 10, recurrence_id=_nov(9, 9))
+SINGLE = _stored("single", 3)
+STORED = [
+    replace(MASTER, recurrence_exceptions=[_nov(9, 9)]),
+    MOVED,
+    SINGLE,
+    _stored("invited", 5, recurrence_id=_nov(5, 9)),
+    _stored("task", 4, component_type=ComponentType.TASK),
+]
+
+
+def _overlapping(rows, start=None, end=None, object_names=None, tasks=False):
+    source = StoredSource(rows)
+    getter = source.get_all_tasks_overlapping if tasks else source.get_all_events_overlapping
+    return sorted({row.uid for row in getter(start, end, False, object_names)})
+
+
+def test_overlapping_by_type():
+    assert _overlapping(STORED) == ["invited", "single", "weekly"]
+    assert _overlapping(STORED, tasks=True) == ["task"]
+
+
+def test_overlapping_of_object_names():
+    assert _overlapping(STORED, object_names=["task.ics", "single.ics"]) == ["single"]
+
+
+@pytest.mark.parametrize(
+    "start, end, uids",
+    [
+        (_nov(3), _nov(4), ["single"]),
+        # The end of an event and the end of the range are excluded
+        (_nov(3, 10), _nov(4), []),
+        (_nov(1), _nov(3, 9), ["weekly"]),
+        (_nov(1), _nov(2, 9), []),
+        # A series by its occurrences, the moved one included
+        (_nov(10), _nov(11), ["weekly"]),
+        (_nov(16), _nov(17), ["weekly"]),
+        (_nov(17), _nov(30), []),
+        (_nov(5, 9), None, ["invited", "weekly"]),
+        (None, _nov(4), ["single", "weekly"]),
+    ],
+)
+def test_overlapping_time_range(start, end, uids):
+    assert _overlapping(STORED, start, end) == uids
+
+
+def test_overlapping_series_with_all_its_rows():
+    rows = StoredSource(STORED).get_all_events_overlapping(_nov(16), _nov(17), False)
+    # Its moved occurrence ended before the range
+    assert sorted((row.uid, str(row.recurrence_id)) for row in rows) == [
+        ("weekly", "2026-11-09 09:00:00+00:00"),
+        ("weekly", "None"),
+    ]
+
+
+def test_overlapping_series_over_kept_for_its_moved_occurrence():
+    over = replace(MASTER, recurrence_rule=_weekly(count=2), recurrence_exceptions=[_nov(9, 9)])
+    source = StoredSource([over, MOVED])
+    assert len(source.get_all_events_overlapping(_nov(10), _nov(11), False)) == 2
+    assert source.get_all_events_overlapping(_nov(11), None, False) == []
+
+
+def test_overlapping_series_read_from_their_start():
+    source = StoredSource([MASTER])
+    assert len(source.get_all_events_overlapping(_dt(2026, 9, 1), _nov(2, 12), False)) == 1
+    # From the start of the range, then its instances from the start of the series, then its rows
+    assert [read[1] for read in source.reads] == [_dt(2026, 9, 1), _nov(2, 9), _DEFAULT_START]
+
+
+def test_overlapping_series_expanded_until_found():
+    december = replace(MASTER, uid="december", object_name="december.ics", date_start=_dt(2026, 12, 20, 9),
+                       date_end=_dt(2026, 12, 20, 10))
+    source = StoredSource([MASTER, december])
+    rows = source.get_all_events_overlapping(_dt(2026, 9, 1), _dt(2026, 12, 31), False)
+    assert sorted({row.uid for row in rows}) == ["december", "weekly"]
+    # The weekly meeting is found in the first slice, the second one is expanded for the other series only
+    assert [read[3] for read in source.reads[1:-1]] == [["december.ics", "weekly.ics"], ["december.ics"]]
+
+
+def test_overlapping_series_past_the_slices():
+    march = _dt(2028, 3, 6, 9)
+    series = replace(MASTER, date_start=march, date_end=march + timedelta(hours=1), recurrence_rule=_weekly())
+    assert _overlapping([series], _nov(20), _dt(2029, 1, 20)) == ["weekly"]
+    # Over an open end, as far as a series is expanded
+    assert _overlapping([series], _nov(20)) == ["weekly"]
+    # Over an open start, from its first row
+    assert _overlapping([series], None, march + timedelta(hours=1)) == ["weekly"]
+    assert _overlapping([series], None, march) == []
+
+
+def test_overlapping_series_far_apart():
+    # Twelve years apart, more than a series is expanded
+    later = replace(
+        MASTER, uid="later", object_name="later.ics", date_start=_dt(2038, 11, 2, 9),
+        date_end=_dt(2038, 11, 2, 10), recurrence_rule=_weekly(),
+    )
+    weekly = replace(MASTER, recurrence_rule=_weekly())
+    assert _overlapping([weekly, later], _nov(1)) == ["later", "weekly"]
+    # Without time range, every series, none expanded
+    source = StoredSource([weekly, later])
+    assert len(source.get_all_events_overlapping(None, None, False)) == 2
+    assert len(source.reads) == 1
+
+
+def test_overlapping_series_starting_after_the_range():
+    assert _overlapping([MASTER], _dt(2024, 9, 1), _dt(2026, 10, 30)) == []
+
+
+ALL_DAY = replace(SINGLE, all_day=True, date_start=_nov(3), date_end=_nov(4))
+
+
+@pytest.mark.parametrize(
+    "start, end, found",
+    [
+        (_nov(3, 10), _nov(3, 11), True),
+        # Stored from midnight UTC to midnight UTC
+        (_nov(2, 23), _nov(3), False),
+        (_nov(4), _nov(4, 1), False),
+        (_nov(3), None, True),
+        (None, _nov(3), False),
+    ],
+)
+def test_overlapping_all_day_in_utc(start, end, found):
+    assert _overlapping([ALL_DAY], start, end) == (["single"] if found else [])
+
+
+def test_overlapping_series_at_the_end_of_the_calendar():
+    december = _dt(9999, 12, 10)
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, until=_dt(9999, 12, 17))
+    series = replace(ALL_DAY, date_start=december, date_end=december + timedelta(days=1), recurrence_rule=weekly)
+    # Its slice would end past the last day of the calendar
+    assert _overlapping([series], _dt(9999, 12, 1), _dt(9999, 12, 31)) == ["single"]
+    assert _overlapping([series], _dt(9999, 12, 1)) == ["single"]
+
+
+def test_overlapping_instances():
+    source = StoredSource(STORED)
+    instances = source.get_all_events_overlapping(_nov(1), _nov(16, 9), True, ["weekly.ics", "single.ics"])
+    # The end of the range excluded: the third week starts at its end
+    assert [instance.date_start for instance in instances] == [_nov(2, 9), _nov(3, 9), _nov(10, 9)]

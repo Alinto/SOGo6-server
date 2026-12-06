@@ -80,7 +80,7 @@ class DavReportHandler(DavHandler):
         :type context: DavContext
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path, ERROR_DAV_REPORT_NOT_SUPPORTED
             for a report the resource does not serve, ERROR_DAV_XML_INVALID for an invalid body,
-            ERROR_DAV_FILTER_INVALID, ERROR_DAV_FILTER_NOT_SUPPORTED or ERROR_DAV_TIMEZONE_INVALID for an invalid
+            ERROR_DAV_FILTER_INVALID, ERROR_DAV_FILTER_NOT_SUPPORTED or ERROR_CALENDAR_ICS_PARSE_FAILED for an invalid
             calendar-query, ERROR_DAV_DEPTH_INVALID for a Depth other than 0, 1 or infinity, or other than 0 for
             expand-property, ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE for a free-busy-query over more than
             MAX_FREEBUSY_DAYS

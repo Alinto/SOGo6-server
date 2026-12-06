@@ -12,6 +12,7 @@ from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
 from app.module.calendar.serializer.CalEventsSerializerDict import CalEventsSerializerDict
@@ -332,3 +333,17 @@ def test_create_event_one_failed_recipient_does_not_block_others():
     assert response["error_code"] == "S000000"
     assert code == 201
     assert inter._mail_outgoing.send_raw_message.call_count == 2
+
+
+def test_patch_event_answered_by_an_attendee_sends_reply():
+    module = MagicMock()
+    module.get_event.return_value = _make_event(attendees=[CalAttendee(email="user@example.com")])
+    answered = CalAttendee(email="user@example.com", status=AttendeeStatus.ACCEPTED)
+    organizer = CalOrganizer(email="bob@example.com")
+    module.update_event.return_value = _make_event(organizer=organizer, attendees=[answered])
+    inter = _build_interface(module)
+    with patch(_BUILD_REPLY, return_value=_imip_message(recipients=("bob@example.com",))) as build_reply:
+        response, _ = inter.patch_event("evt-key", {"title": "Test"})
+    assert response["error_code"] == "S000000"
+    build_reply.assert_called_once()
+    inter._mail_outgoing.send_raw_message.assert_called_once()

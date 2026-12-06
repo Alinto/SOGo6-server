@@ -314,3 +314,33 @@ def test_normalize_all_day_keeps_due_date_of_task():
     task = _make_event(component_type=ComponentType.TASK, all_day=True, date_start=start, date_end=start)
     task.normalize_all_day()
     assert task.date_end == start
+
+
+# ========== overlaps ==========
+
+@pytest.mark.parametrize(
+    "date_start, date_end, component_type, overlaps",
+    [
+        ((11, 9, 23), (11, 10, 0), ComponentType.EVENT, False),
+        ((11, 10, 9), (11, 10, 10), ComponentType.EVENT, True),
+        ((11, 11, 0), (11, 11, 1), ComponentType.EVENT, False),
+        ((11, 10, 0), (11, 10, 0), ComponentType.EVENT, True),
+        ((11, 9, 9), None, ComponentType.TASK, False),
+        ((11, 10, 9), None, ComponentType.TASK, True),
+        ((11, 1, 9), (11, 10, 0), ComponentType.TASK, False),
+        ((11, 1, 9), (11, 10, 9), ComponentType.TASK, True),
+    ],
+)
+def test_overlaps_as_rfc_4791(date_start, date_end, component_type, overlaps):
+    event = _make_event(
+        component_type=component_type,
+        date_start=datetime(2026, *date_start, tzinfo=_UTC),
+        date_end=datetime(2026, *date_end, tzinfo=_UTC) if date_end else None,
+    )
+    assert event.overlaps(start=_dt(2026, 11, 10), end=_dt(2026, 11, 11)) is overlaps
+
+
+@pytest.mark.parametrize("start, end", [(None, _dt(2026, 11, 11)), (_dt(2026, 11, 10), None), (None, None)])
+def test_overlaps_open_range(start, end):
+    event = _make_event(date_start=_dt(2026, 11, 10, 9), date_end=_dt(2026, 11, 10, 10))
+    assert event.overlaps(start=start, end=end)

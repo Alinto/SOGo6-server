@@ -145,6 +145,34 @@ def test_process_attendee_edit_lenient_ignores_content_when_flag_off():
     assert result.title != "Hacked"               # organizer content ignored, not applied
 
 
+def test_process_attendee_edit_ignores_what_a_client_rewrites():
+    """A client raises the SEQUENCE and keeps its own X- properties in the copy it sends back."""
+    master = _make_event(sequence=2, organizer=CalOrganizer(email="boss@example.com"))
+    update = _merge_update(master, sequence=3, extra_properties={"X-MOZ-GENERATION": "1"}, reminders=[_reminder()])
+    result = RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update)
+    assert (result.reminders, result.sequence, result.extra_properties) == ([_reminder()], 2, {})
+
+
+def test_process_attendee_edit_ignores_the_answer_of_the_attendee():
+    attendees = [CalAttendee(email="me@example.com")]
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=attendees)
+    update = _merge_update(master, attendees=[CalAttendee(email="me@example.com", status=AttendeeStatus.ACCEPTED)])
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    # The answer is applied by the caller, through AttendanceProcessor
+    assert result.attendees[0].status == AttendeeStatus.NEEDS_ACTION
+
+
+def test_process_attendee_edit_rejects_the_answer_of_another_attendee():
+    attendees = [CalAttendee(email="me@example.com"), CalAttendee(email="other@example.com")]
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=attendees)
+    declined = CalAttendee(email="other@example.com", status=AttendeeStatus.DECLINED)
+    update = _merge_update(master, attendees=[attendees[0], declined])
+    with pytest.raises(RequestException):
+        RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update, attendee_email="me@example.com")
+
+
 # ========== process - dispatch ==========
 
 def test_process_standard_update():
@@ -158,6 +186,14 @@ def test_process_standard_update():
     assert scope_result.touched[0][1] == EventAction.UPDATE
     assert len(source.inserted) == 0
     assert len(source.updated) == 1
+
+
+def test_process_unchanged_writes_nothing():
+    """An update changing nothing but the SEQUENCE a client raises is no new revision: the answers to it stay valid."""
+    master = _make_event(key="evt-key", sequence=2)
+    source = FakeSource()
+    scope_result = RecurrenceScopeProcessor.process(source, master, _merge_update(master, sequence=5))
+    assert (scope_result.result.sequence, scope_result.touched, source.updated) == (2, [], [])
 
 
 def test_process_dispatches_to_split_occurrence():

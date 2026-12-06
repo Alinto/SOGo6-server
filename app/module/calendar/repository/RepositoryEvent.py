@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from itertools import batched
 from typing import TYPE_CHECKING
 
 from app.config.db import tables as tbl
@@ -32,6 +33,9 @@ _deserializer = CalEventDeserializerDict()
 
 class RepositoryEvent:
     """Handles all DB reads and writes for sogo_events."""
+
+    # Names of objects read by one query: a report naming many objects never builds one huge query
+    _VALUES_PER_READ: int = 200
 
     def __init__(self, db: ClientSQL) -> None:
         self._db = db
@@ -88,10 +92,19 @@ class RepositoryEvent:
         When search is provided, a full-text filter is applied against the search_vector column
         (word/token match via the database full-text index, not a substring match), and results
         are ordered by relevance first, then by date_start as a tiebreaker.
-        When object_names is provided, only the rows of these objects are returned, none for an empty list.
+        When object_names is provided, only the rows of these objects are returned, none for an empty list. More
+        than _VALUES_PER_READ names are read by batches of names, each sorted on its own.
         """
         if object_names == []:
             return []
+        if object_names is not None and len(object_names) > RepositoryEvent._VALUES_PER_READ:
+            return [
+                event
+                for batch in batched(object_names, RepositoryEvent._VALUES_PER_READ)
+                for event in self.find_by_calendar(
+                    calendar_key, start, end, search, component_type=component_type, object_names=list(batch)
+                )
+            ]
         non_recurring = AndCondition(
             EqualCondition(tbl.COL_EVT_IS_RECURRING.name, False),
             AndCondition(

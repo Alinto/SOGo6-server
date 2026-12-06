@@ -40,8 +40,9 @@ class DavDispatcher:
     instead of dropping the account. The WSGI layer lets through the methods of ``DAV_RECOGNIZED_METHODS``: a
     method without handler goes to ``not_allowed_handler``, which answers 405 with the methods of the resource. A
     ``RequestException`` raised by a handler, authentication included, is turned into the HTTP status of
-    its error, with an XML body naming the condition the request failed when the error has one (RFC 4918
-    section 16); unexpected exceptions are left to the WSGI layer, which logs them.
+    its error, 403 for the data of a client the calendar module refuses, with an XML body naming the condition the
+    request failed when the error has one (RFC 4918 section 16); unexpected exceptions are left to the WSGI layer,
+    which logs them.
     """
 
     # Condition named in the body of an error response, by error raised
@@ -50,15 +51,31 @@ class DavDispatcher:
         err.ERROR_DAV_REPORT_NOT_SUPPORTED: DAV_SUPPORTED_REPORT,
         err.ERROR_DAV_FILTER_NOT_SUPPORTED: CALDAV_SUPPORTED_FILTER,
         err.ERROR_DAV_FILTER_INVALID: CALDAV_VALID_FILTER,
-        err.ERROR_DAV_TIMEZONE_INVALID: CALDAV_VALID_CALENDAR_DATA,
         err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED: CALDAV_SUPPORTED_CALENDAR_DATA,
         err.ERROR_DAV_CALENDAR_DATA_INVALID: CALDAV_VALID_CALENDAR_DATA,
-        err.ERROR_DAV_CALENDAR_OBJECT_INVALID: CALDAV_VALID_CALENDAR_OBJECT_RESOURCE,
         err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE: CALDAV_MAX_RESOURCE_SIZE,
+        err.ERROR_CALENDAR_ICS_PARSE_FAILED: CALDAV_VALID_CALENDAR_DATA,
+        err.ERROR_CALENDAR_END_BEFORE_START: CALDAV_VALID_CALENDAR_DATA,
+        err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG: CALDAV_VALID_CALENDAR_DATA,
+        err.ERROR_CALENDAR_JSON_PARSE_FAILED: CALDAV_VALID_CALENDAR_DATA,
+        err.ERROR_CALENDAR_ICS_EVENTS_INVALID: CALDAV_VALID_CALENDAR_OBJECT_RESOURCE,
+        err.ERROR_CALENDAR_EVENT_TYPE_CHANGED: CALDAV_VALID_CALENDAR_OBJECT_RESOURCE,
         err.ERROR_CALENDAR_EVENT_DUPLICATE: CALDAV_NO_UID_CONFLICT,
         err.ERROR_CALENDAR_NOT_ORGANIZER: CALDAV_ALLOWED_ATTENDEE_CHANGE,
         err.ERROR_CALENDAR_ACCESS_DENIED: DAV_NEED_PRIVILEGES,
     }
+    # Errors of the calendar module refusing the data of a client, the end of an event before its start or a text
+    # over its limit included: a failed precondition, answered with 403 rather than their own 400 or 422 (RFC 4791
+    # section 1.3)
+    _PRECONDITIONS_FAILED: frozenset[err.E] = frozenset(
+        {
+            err.ERROR_CALENDAR_ICS_PARSE_FAILED,
+            err.ERROR_CALENDAR_END_BEFORE_START,
+            err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG,
+            err.ERROR_CALENDAR_JSON_PARSE_FAILED,
+            err.ERROR_CALENDAR_ICS_EVENTS_INVALID,
+        }
+    )
 
     def __init__(self, handlers: list[DavHandler], not_allowed_handler: DavHandler, sogo_state: int) -> None:
         self._handlers: dict[str, DavHandler] = {handler.method: handler for handler in handlers}
@@ -78,6 +95,8 @@ class DavDispatcher:
             return handler.handle(request)
         except RequestException as ex:
             status: HTTPStatus = HTTPStatus(ex.http_status)
+            if ex.error in DavDispatcher._PRECONDITIONS_FAILED:
+                status = HTTPStatus.FORBIDDEN
             log_level: int = logging.WARNING
             if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 log_level = logging.ERROR

@@ -295,6 +295,20 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         status: AttendeeStatus | None = self.attendance_status_for(email)
         return status is None or status in (AttendeeStatus.ACCEPTED, AttendeeStatus.TENTATIVE)
 
+    def overlaps(self, start: datetime | None, end: datetime | None) -> bool:
+        """True when the event overlaps [start, end[ as RFC 4791 section 9.9 reads a time range, the end of the range
+        excluded, a bound None being open. An event without duration, or a task without due date, overlaps it when it
+        starts in it; a task with a due date also when it ends in it."""
+        date_start: datetime = self.require_date_start
+        date_end: datetime | None = self.date_end
+        if self.component_type == ComponentType.TASK and date_end is not None:
+            return (start is None or start < date_end or start <= date_start) and (
+                end is None or end > date_start or end >= date_end
+            )
+        if date_end is None or date_end <= date_start:
+            return (start is None or start <= date_start) and (end is None or date_start < end)
+        return (start is None or start < date_end) and (end is None or end > date_start)
+
     @property
     def require_uid(self) -> str:
         """UID, guaranteed on any persisted or fully-built event (RFC 5545 requires it)."""

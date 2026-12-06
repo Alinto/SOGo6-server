@@ -484,3 +484,24 @@ def test_purge_deleted_calls_delete():
     assert count == 5
     assert len(db.deleted_rows) == 1
     assert db.deleted_rows[0]["table"] == "sogo6_calendar_events"
+
+
+class CountingDB(FakeDB):
+    """The fake database, keeping the condition of every read."""
+
+    def __init__(self):
+        super().__init__()
+        self.conditions = []
+
+    def select_from_table(self, table, columns, condition, limit=0, sort_by=None, offset=0, order=None, rank_by=None):
+        self.conditions.append(condition)
+        return super().select_from_table(table, columns, condition, limit, sort_by, offset, order, rank_by)
+
+
+def test_find_by_calendar_of_object_names_by_batches(monkeypatch):
+    monkeypatch.setattr(RepositoryEvent, "_VALUES_PER_READ", 2)
+    db = CountingDB()
+    start, end = datetime(1970, 1, 1, tzinfo=_UTC), datetime(9999, 12, 31, tzinfo=_UTC)
+    RepositoryEvent(db).find_by_calendar("cal-key-1", start, end, object_names=["a.ics", "b.ics", "c.ics"])
+    by_names = [condition.conditions[1] for condition in db.conditions]
+    assert [[c.param_value for c in by_names[0].conditions], by_names[1].param_value] == [["a.ics", "b.ics"], "c.ics"]

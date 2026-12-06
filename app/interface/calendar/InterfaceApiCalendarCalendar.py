@@ -249,14 +249,19 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             return create_api_base_response(None, ex.error)
 
     def patch_event(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """Apply partial updates to an event."""
+        """Apply partial updates to an event, sending an iMIP invitation when its organizer updates it, or a reply
+        when an attendee changes their answer."""
         try:
             calendar_user: CalendarUser = self._event_user_for(event_key)
             existing: CalEvent = self.module.get_event(calendar_user, event_key)
+            answer: AttendeeStatus | None = existing.attendance_status_for(calendar_user.owner.mail)
             event_update: CalEvent = self._event_deserializer.deserialize_with_update(existing, body)
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
             updated: CalEvent = self.module.update_event(calendar_user, event_key, event_update, organizer)
             imip_msg: ImipMessage | None = ImipBuilder.build_request(updated, calendar_user)
+            # No invitation from an attendee: a reply when their answer changed
+            if imip_msg is None and updated.attendance_status_for(calendar_user.owner.mail) != answer:
+                imip_msg = ImipBuilder.build_reply(updated, calendar_user)
             if imip_msg is not None:
                 ImipSender.send(self._mail_outgoing, imip_msg)
             return create_api_base_response(self._event_serializer.serialize(updated))

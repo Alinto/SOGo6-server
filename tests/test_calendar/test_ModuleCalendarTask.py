@@ -1,5 +1,5 @@
 """Unit tests for ModuleCalendar task (VTODO) CRUD methods."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -395,3 +395,22 @@ def test_get_tasks_masked_with_the_calendars_listed(key, calendar_keys):
     module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars: []  # ACL hides everything
     assert module.get_all_tasks(_fake_user(), None, None, None, key) == []
     assert list(module._acl.sanitize_listing.call_args.args[2]) == calendar_keys
+
+
+# ========== get_all_tasks_overlapping ==========
+
+
+def test_get_all_tasks_overlapping():
+    task = _make_task(key="task-key", object_name="task.ics", date_end=None)
+    module = _build_module({"cal-key": _make_source(tasks=[task])})
+    assert module.get_all_tasks_overlapping(_fake_user(), "cal-key", _dt(2026, 3, 1), _dt(2026, 3, 2), False) == [task]
+    # A task without due date overlaps a range when it starts in it
+    assert module.get_all_tasks_overlapping(_fake_user(), "cal-key", _dt(2026, 3, 2), None, False) == []
+
+
+def test_get_all_tasks_overlapping_instances_over_a_range_too_large():
+    module = _build_module({"cal-key": _make_source()})
+    end = _dt(2026, 3, 1) + timedelta(days=MAX_TASK_FETCH_DAYS + 1)
+    with pytest.raises(RequestException) as exc_info:
+        module.get_all_tasks_overlapping(_fake_user(), "cal-key", _dt(2026, 3, 1), end, True)
+    assert exc_info.value.error == err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE

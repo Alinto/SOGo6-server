@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from app.module.calendar.CalendarConst import MAX_RRULE_EXPANSION_YEARS
+from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS, MAX_RRULE_EXPANSION_YEARS
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.utils import errors as err
@@ -29,6 +29,11 @@ _MAX_SLOT_LEAD: timedelta = timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
 # The expansion truncates its last period (BYSETPOS of a week or a day, BYHOUR of the first of a month): it goes on
 # for a week after the last slot compared.
 _SLOT_MARGIN: timedelta = timedelta(days=7)
+# Slices of a time range expanded at most to find the series having an instance in it, then the rest at once
+_MAX_SLICES: int = 10
+_SLICE_LENGTH: timedelta = timedelta(days=MAX_EVENT_FETCH_DAYS)
+# A time range left open ends where a series stops being expanded
+_EXPANSION_LENGTH: timedelta = timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
 
 
 class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
@@ -142,6 +147,109 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
     ) -> list[CalEvent]:
         """Return raw VTODO CalEvent objects. Override in DB-backed sources."""
         return []
+
+    def get_all_events_overlapping(
+        self, start: datetime | None, end: datetime | None, expand: bool, object_names: list[str] | None = None
+    ) -> list[CalEvent]:
+        """Return the events overlapping [start, end[ as CalEvent.overlaps reads it (RFC 4791 section 9.9), a bound
+        None being open. With ``expand``, their instances in the range, both bounds given; without, all the rows of
+        the events having one, a series selected by its occurrences. ``object_names`` restricts them to these
+        events."""
+        return self._collect_overlapping(self._fetch_events, start, end, expand, object_names)
+
+    def get_all_tasks_overlapping(
+        self, start: datetime | None, end: datetime | None, expand: bool, object_names: list[str] | None = None
+    ) -> list[CalEvent]:
+        """Return the tasks overlapping [start, end[, as get_all_events_overlapping."""
+        return self._collect_overlapping(self._fetch_tasks, start, end, expand, object_names)
+
+    def _collect_overlapping(
+        self,
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None], list[CalEvent]],
+        start: datetime | None,
+        end: datetime | None,
+        expand: bool,
+        object_names: list[str] | None,
+    ) -> list[CalEvent]:
+        """Shared pipeline of the overlapping getters. The rows still running at start are read: a single event is
+        selected by its row, a series starting before the end by its instances (see _series_with_instances). The
+        events selected are then read again whole: the rows of an event ending before the range belong to it too, as
+        the detached occurrences a series made non-recurring keeps."""
+        if expand:
+            return [
+                instance
+                for instance in self._collect(
+                    fetch=fetch, start=start, end=end, search=None, expand=True, object_names=object_names
+                )
+                if instance.overlaps(start=start, end=end)
+            ]
+        rows: dict[str, list[CalEvent]] = {}
+        for row in self._collect(
+            fetch=fetch, start=start, end=None, search=None, expand=False, object_names=object_names
+        ):
+            rows.setdefault(row.require_object_name, []).append(row)
+        selected: set[str] = {
+            name
+            for name, event_rows in rows.items()
+            if any(row.recurrence_rule is None and row.overlaps(start=start, end=end) for row in event_rows)
+        }
+        series: dict[str, list[CalEvent]] = {
+            name: event_rows
+            for name, event_rows in rows.items()
+            if name not in selected
+            and any(
+                row.recurrence_rule is not None and (end is None or row.require_date_start < end) for row in event_rows
+            )
+        }
+        if series:
+            selected |= self._series_with_instances(fetch=fetch, series=series, start=start, end=end)
+        if start is None or not selected:
+            return [row for name in selected for row in rows[name]]
+        return self._collect(
+            fetch=fetch, start=None, end=None, search=None, expand=False, object_names=sorted(selected)
+        )
+
+    def _series_with_instances(
+        self,
+        fetch: Callable[[datetime, datetime, str | None, list[str] | None], list[CalEvent]],
+        series: dict[str, list[CalEvent]],
+        start: datetime | None,
+        end: datetime | None,
+    ) -> set[str]:
+        """Return the names of the series having an instance in [start, end[, all of them without time range. Their
+        instances are expanded by slices of _SLICE_LENGTH, _MAX_SLICES at most, from the start of the range, or from
+        the first start of the series when it is later or the range open: no instance starts before it. The series
+        not found in them, sparse ones or whose occurrences are removed, are then expanded over the rest of the range
+        at once. An open end stops where the series starting last stops being expanded."""
+        names: set[str] = set(series)
+        if start is None and end is None:
+            return names
+        starts: list[datetime] = [row.require_date_start for rows in series.values() for row in rows]
+        read_start: datetime = min(starts) if start is None else max(start, min(starts))
+        if end is None:
+            last: datetime = max(read_start, *starts)
+            end = last + min(_EXPANSION_LENGTH, _DEFAULT_END_SEARCH - last)
+        found: set[str] = set()
+        for _ in range(_MAX_SLICES):
+            if read_start >= end or found == names:
+                return found
+            # Never past the end of the calendar
+            slice_end: datetime = end if end - read_start <= _SLICE_LENGTH else read_start + _SLICE_LENGTH
+            found.update(
+                instance.require_object_name
+                for instance in self._collect_overlapping(
+                    fetch=fetch, start=read_start, end=slice_end, expand=True, object_names=sorted(names - found)
+                )
+            )
+            read_start = slice_end
+        if read_start < end:
+            found.update(
+                instance.require_object_name
+                for instance in self._collect_overlapping(
+                    fetch=fetch, start=read_start, end=end, expand=True, object_names=sorted(names - found)
+                )
+            )
+        return found
 
     def _expand_recurring(
         self,

@@ -119,11 +119,12 @@ class DavCalendarResource(DavResource):
         ]
 
     def create_member(self, name: str, body: bytes, media_type: str, charset: str | None) -> None:
-        """Create an object of the calendar, an event or a task, from the iCalendar received, checked by the interface
-        (see InterfaceDavCalendar.create_event). A calendar is never created this way.
+        """Create an object of the calendar, an event or a task, from the iCalendar received (see
+        DavCalendarObjectResource.read_body and InterfaceDavCalendar.create_event). A calendar is never created this
+        way.
 
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for a name no object is served under, or the errors of
-            the iCalendar and of the creation
+            the body and of the creation
         :raises DavPrivilegeException: when the calendar module refuses it for lack of rights, naming DAV:bind on the
             calendar (RFC 3744 section 7.1.1)
         """
@@ -132,14 +133,9 @@ class DavCalendarResource(DavResource):
         )
         if object_name is None:
             raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+        ics: str = DavCalendarObjectResource.read_body(body=body, media_type=media_type, charset=charset)
         try:
-            self._calendar_interface.create_event(
-                calendar_name=self._name,
-                object_name=object_name,
-                body=body,
-                media_type=media_type,
-                charset=charset,
-            )
+            self._calendar_interface.create_event(calendar_name=self._name, object_name=object_name, body=ics)
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise

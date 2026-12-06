@@ -6,8 +6,16 @@ from app.dav.DavPath import DavPath
 from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
-from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG, DAV_UNBIND, DAV_WRITE_CONTENT
+from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_CALENDAR_MEDIA_TYPE,
+    DAV_GETETAG,
+    DAV_UNBIND,
+    DAV_WRITE_CONTENT,
+    ICAL_CHARSETS,
+    ICAL_DEFAULT_CHARSET,
+)
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.module.calendar.CalendarConst import MAX_EVENT_ICS_BYTES
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -65,19 +73,15 @@ class DavCalendarObjectResource(DavResource):
         )
 
     def write(self, body: bytes, media_type: str, charset: str | None) -> None:
-        """Replace the object by the iCalendar received, checked by the interface (see
-        InterfaceDavCalendar.update_event).
+        """Replace the object by the iCalendar received (see read_body and InterfaceDavCalendar.update_event).
 
         :raises DavPrivilegeException: when the calendar module refuses it for lack of rights, naming DAV:write-content
             on the object (RFC 3744 section 7.1.1)
         """
+        ics: str = DavCalendarObjectResource.read_body(body=body, media_type=media_type, charset=charset)
         try:
             self._calendar_interface.update_event(
-                calendar_name=self._calendar_name,
-                object_name=self._object_name,
-                body=body,
-                media_type=media_type,
-                charset=charset,
+                calendar_name=self._calendar_name, object_name=self._object_name, body=ics
             )
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
@@ -125,3 +129,31 @@ class DavCalendarObjectResource(DavResource):
 
     def _resource_types(self) -> tuple[str, ...]:
         return ()
+
+    @staticmethod
+    def read_body(body: bytes, media_type: str, charset: str | None) -> str:
+        """
+        Return the iCalendar text of the body of a write, once its type, its charset and its size are accepted (RFC
+        4791 section 5.3.2.1).
+
+        :param body: The body of the request
+        :type body: bytes
+        :param media_type: The type of the body, in lowercase without its parameters
+        :type media_type: str
+        :param charset: The charset of the body, None for UTF-8 (RFC 5545 section 3.1.4)
+        :type charset: str | None
+        :raises RequestException: ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED for a type other than iCalendar or a charset
+            other than UTF-8 and US-ASCII (RFC 5545 section 6), ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE for a body longer
+            than MAX_EVENT_ICS_BYTES, ERROR_DAV_CALENDAR_DATA_INVALID for a body that is not text in its charset
+        :return: The text of the body
+        :rtype: str
+        """
+        encoding: str = ICAL_DEFAULT_CHARSET if charset is None else charset.lower()
+        if media_type != CALDAV_CALENDAR_MEDIA_TYPE or encoding not in ICAL_CHARSETS:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED)
+        if len(body) > MAX_EVENT_ICS_BYTES:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE)
+        try:
+            return body.decode(encoding)
+        except UnicodeDecodeError as ex:
+            raise RequestException(error=err.ERROR_DAV_CALENDAR_DATA_INVALID) from ex

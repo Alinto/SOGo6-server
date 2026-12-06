@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from app.auth.User import User
+from app.dav.resource import DavCalendarObjectResource as object_resource_module
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
@@ -95,13 +96,13 @@ class FakeCalendarInterface:
         self._refuse()
         self.deleted.append((calendar_name, object_name))
 
-    def create_event(self, calendar_name, object_name, body, media_type, charset):
+    def create_event(self, calendar_name, object_name, body):
         self._refuse()
-        self.written.append(("create", calendar_name, object_name, body, media_type, charset))
+        self.written.append(("create", calendar_name, object_name, body))
 
-    def update_event(self, calendar_name, object_name, body, media_type, charset):
+    def update_event(self, calendar_name, object_name, body):
         self._refuse()
-        self.written.append(("update", calendar_name, object_name, body, media_type, charset))
+        self.written.append(("update", calendar_name, object_name, body))
 
     def _refuse(self):
         if self.error is not None:
@@ -417,14 +418,14 @@ def _calendar(interface):
 def test_write_calendar_object():
     interface = FakeCalendarInterface()
     _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset="utf-8")
-    assert interface.written == [("update", "personal", "k-event.ics", b"VCALENDAR", "text/calendar", "utf-8")]
+    assert interface.written == [("update", "personal", "k-event.ics", "VCALENDAR")]
 
 
 def test_create_calendar_object():
     interface = FakeCalendarInterface()
-    _calendar(interface).create_member(name="a%2Fb.ics", body=b"VCALENDAR", media_type="text/vcard", charset=None)
-    # The interface checks the type of the body, as its content
-    assert interface.written == [("create", "personal", "a/b.ics", b"VCALENDAR", "text/vcard", None)]
+    _calendar(interface).create_member(name="a%2Fb.ics", body=b"VCALENDAR", media_type="text/calendar", charset=None)
+    # The text of the body, once its type and its charset are checked (see read_body); the interface checks its content
+    assert interface.written == [("create", "personal", "a/b.ics", "VCALENDAR")]
 
 
 def test_create_member_refused():
@@ -476,3 +477,59 @@ def test_write_refused_otherwise():
         _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset=None)
     assert not isinstance(ex.value, DavPrivilegeException)
     assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_INVALID
+
+
+# ========== Tests for read_body ==========
+
+
+_ICS = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:\u00e9t\u00e9\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
+
+@pytest.mark.parametrize("charset", [None, "UTF-8", "utf-8"])
+def test_read_body(charset):
+    # UTF-8 when the client names none (RFC 5545 section 3.1.4)
+    body = _ICS.encode("utf-8")
+    assert DavCalendarObjectResource.read_body(body=body, media_type="text/calendar", charset=charset) == _ICS
+
+
+def test_read_body_us_ascii():
+    ics = _ICS.replace("\u00e9", "e")
+    body = ics.encode("ascii")
+    assert DavCalendarObjectResource.read_body(body=body, media_type="text/calendar", charset="us-ascii") == ics
+
+
+@pytest.mark.parametrize(
+    "body, media_type, charset, error",
+    [
+        (_ICS.encode("utf-8"), "text/vcard", None, err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (_ICS.encode("utf-8"), "", None, err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (_ICS.encode("utf-8"), "text/calendar", "iso-8859-1", err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (_ICS.encode("latin-1"), "text/calendar", "utf-8", err.ERROR_DAV_CALENDAR_DATA_INVALID),
+        (_ICS.encode("utf-8"), "text/calendar", "us-ascii", err.ERROR_DAV_CALENDAR_DATA_INVALID),
+    ],
+)
+def test_read_body_refused(body, media_type, charset, error):
+    with pytest.raises(RequestException) as ex:
+        DavCalendarObjectResource.read_body(body=body, media_type=media_type, charset=charset)
+    assert ex.value.error is error
+
+
+def test_read_body_too_large(monkeypatch):
+    body = _ICS.encode("utf-8")
+    monkeypatch.setattr(object_resource_module, "MAX_EVENT_ICS_BYTES", len(body) - 1)
+    with pytest.raises(RequestException) as ex:
+        DavCalendarObjectResource.read_body(body=body, media_type="text/calendar", charset=None)
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE
+    monkeypatch.setattr(object_resource_module, "MAX_EVENT_ICS_BYTES", len(body))
+    assert DavCalendarObjectResource.read_body(body=body, media_type="text/calendar", charset=None) == _ICS
+
+
+def test_write_refused_before_the_interface():
+    interface = FakeCalendarInterface()
+    with pytest.raises(RequestException) as ex:
+        _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/vcard", charset=None)
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED
+    with pytest.raises(RequestException) as ex:
+        _calendar(interface).create_member(name="new.ics", body=b"VCALENDAR", media_type="text/vcard", charset=None)
+    assert ex.value.error is err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED
+    assert not interface.written
