@@ -200,7 +200,7 @@ domain_526 = {
     "SOGoMailDomain":          None, #Not even use in SOGo 5...  
     "SOGoMailDisableXForward": None, #SOGo 5 automatically added an header X-Forward with the nginx custom sogo
                                      #x-webobjects-remote-host ip, not necessary? #TODO ask exploit
-    "SOGoForceExternalLoginWithEmail": None, #Force user to use the mail instead of its uid for imap/smtp auth. #TODO,
+    "SOGoForceExternalLoginWithEmail": None, #SOGo 6 default is already the mail. Absent/NO (SOGo 5 default: uid) -> sources without IMAPLoginFieldName get US_MAIL_SERVER/FILTERING/OUTGOING_LOGIN = their UID field (D17)
                                              #Clearly put in config what to use for imap/smtp uid? cn? mail?
                                              #Keep in mind this is also a smtp/imap config.
     "SOGoSoftQuotaRatio": "SOGO_D_SOFT_EMAIL_QUOTA", #Lie to your users by telling them there are less quota that avaiable.
