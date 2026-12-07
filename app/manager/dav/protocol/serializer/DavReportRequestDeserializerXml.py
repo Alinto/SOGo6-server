@@ -8,10 +8,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_EXPAND_PROPERTY,
 )
 from app.manager.dav.protocol.DavXmlParser import DavXmlParser
-from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
-from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
-from app.manager.dav.protocol.model.ExpandPropertyRequest import ExpandPropertyRequest
-from app.manager.dav.protocol.model.FreeBusyQueryRequest import FreeBusyQueryRequest
+from app.manager.dav.protocol.model.DavReportRequest import DavReportRequest
 from app.manager.dav.protocol.serializer.CalendarMultigetRequestDeserializerElement import (
     CalendarMultigetRequestDeserializerElement,
 )
@@ -32,11 +29,7 @@ if TYPE_CHECKING:
     from xml.etree.ElementTree import Element
 
 
-# Reports read by DavReportDeserializerXml
-DavReportRequest = CalendarMultigetRequest | CalendarQueryRequest | FreeBusyQueryRequest | ExpandPropertyRequest
-
-
-class DavReportDeserializerXml(Deserializer[bytes, DavReportRequest]):
+class DavReportRequestDeserializerXml(Deserializer[bytes, DavReportRequest]):
     """Read the body of a REPORT, calendar-multiget, calendar-query or free-busy-query (RFC 4791 sections 7.8 to
     7.10), or expand-property (RFC 3253 section 3.8)."""
 

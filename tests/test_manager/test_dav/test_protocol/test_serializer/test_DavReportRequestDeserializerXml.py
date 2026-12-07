@@ -1,4 +1,4 @@
-"""Unit tests for DavReportDeserializerXml."""
+"""Unit tests for DavReportRequestDeserializerXml."""
 
 import pytest
 
@@ -6,7 +6,7 @@ from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMulti
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.ExpandPropertyRequest import ExpandPropertyRequest
 from app.manager.dav.protocol.model.FreeBusyQueryRequest import FreeBusyQueryRequest
-from app.manager.dav.protocol.serializer.DavReportDeserializerXml import DavReportDeserializerXml
+from app.manager.dav.protocol.serializer.DavReportRequestDeserializerXml import DavReportRequestDeserializerXml
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -14,7 +14,7 @@ XMLNS = b'xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"'
 
 
 def _deserialize(body):
-    return DavReportDeserializerXml().deserialize(body)
+    return DavReportRequestDeserializerXml().deserialize(body)
 
 
 # ========== Tests for deserialize ==========

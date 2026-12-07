@@ -27,9 +27,9 @@ from app.manager.dav.protocol.model.FreeBusyQueryRequest import FreeBusyQueryReq
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.manager.dav.protocol.serializer.DavMultistatusSerializerXml import DavMultistatusSerializerXml
-from app.manager.dav.protocol.serializer.DavReportDeserializerXml import DavReportDeserializerXml
+from app.manager.dav.protocol.serializer.DavReportRequestDeserializerXml import DavReportRequestDeserializerXml
 from app.utils import errors as err
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import BugException, RequestException
 
 if TYPE_CHECKING:
     from app.dav.DavAuthenticator import DavAuthenticator
@@ -37,8 +37,8 @@ if TYPE_CHECKING:
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavReportRequest import DavReportRequest
     from app.manager.dav.protocol.model.ExpandProperty import ExpandProperty
-    from app.manager.dav.protocol.serializer.DavReportDeserializerXml import DavReportRequest
 
 
 class DavReportHandler(DavHandler):
@@ -67,7 +67,7 @@ class DavReportHandler(DavHandler):
 
     def __init__(self, authenticator: DavAuthenticator) -> None:
         super().__init__(method="REPORT", authenticator=authenticator)
-        self._deserializer: DavReportDeserializerXml = DavReportDeserializerXml()
+        self._deserializer: DavReportRequestDeserializerXml = DavReportRequestDeserializerXml()
         self._serializer: DavMultistatusSerializerXml = DavMultistatusSerializerXml()
 
     def process(self, request: DavRequest, context: DavContext) -> DavResponse:
@@ -114,9 +114,11 @@ class DavReportHandler(DavHandler):
             members = []
             if resource.has_content() or depth != "0":
                 members = [(member.path, member) for member in resource.resources_matching(report)]
-        else:
+        elif isinstance(report, CalendarMultigetRequest):
             named: dict[str, DavResource] = resource.resources_named(report.hrefs)
             members = [(href, named.get(href)) for href in report.hrefs]
+        else:
+            raise BugException(f"Report {type(report).__name__} read but not served")
         return self._multistatus(
             tuple(self._object_response(href=href, member=member, report=report) for href, member in members)
         )
