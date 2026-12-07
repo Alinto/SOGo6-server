@@ -189,7 +189,7 @@ class OpenIDProvider(IdentityProvider):
         :return: Keyword arguments for the authlib client
         :rtype: dict
         """
-        return {"client_id": self.auth_settings.SOGO_D_OPENID_CLIENT_NAME,
+        return {"client_id": self.auth_settings.SOGO_D_OPENID_CLIENT_ID,
                 "client_secret": self.auth_settings.SOGO_D_OPENID_CLIENT_SECRET,
                 "scope": self.auth_settings.SOGO_D_OPENID_SCOPE,
                 "default_timeout": OPENID_TIMEOUT}
@@ -469,7 +469,7 @@ class OpenIDProvider(IdentityProvider):
         try:
             rv = self._client.create_logout_url(post_logout_redirect_uri=post_logout_redirect or None,
                                                 id_token_hint=id_token or None,
-                                                client_id=self.auth_settings.SOGO_D_OPENID_CLIENT_NAME)
+                                                client_id=self.auth_settings.SOGO_D_OPENID_CLIENT_ID)
         except (requests.RequestException, ValueError, RuntimeError) as e:
             logger_auth.error("Cannot build the openid logout url: %s", str(e))
             return ""

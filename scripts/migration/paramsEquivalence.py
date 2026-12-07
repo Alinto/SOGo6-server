@@ -29,7 +29,7 @@ system_526 = {
         #Auth OpenId
         "OCSOpenIdURL":                 None, #This table is no more needed in SOGo6
         "SOGoOpenIdConfigUrl":          "SOGO_D_OPENID_CONFIG_URL", #contains the well-known configuration like https://myopenid.net/.well-known/openid-configuration
-        "SOGoOpenIdClient":             "SOGO_D_OPENID_CLIENT_NAME", #Name of the openid client
+        "SOGoOpenIdClient":             "SOGO_D_OPENID_CLIENT_ID", #OAuth client id (D12: renamed from SOGO_D_OPENID_CLIENT_NAME)
         "SOGoOpenIdClientSecret":       "SOGO_D_OPENID_CLIENT_SECRET", #Secret of the openid client
         "SOGoOpenIdScope":              "SOGO_D_OPENID_SCOPE", #Scope of the openid client
         "SOGoOpenIdEmailParam":         "SOGO_D_OPENID_EMAIL", #Paramester from USerProfile that contains the mail of the user

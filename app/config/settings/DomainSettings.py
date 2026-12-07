@@ -75,7 +75,7 @@ class AuthSettings(SogoSchema):
         "SOGO_D_CAS_LOGOUT_ENABLED": ("SOGO_D_AUTH_TYPE", "cas"),
 
         "SOGO_D_OPENID_CONFIG_URL": ("SOGO_D_AUTH_TYPE", "openid"),
-        "SOGO_D_OPENID_CLIENT_NAME": ("SOGO_D_AUTH_TYPE", "openid"),
+        "SOGO_D_OPENID_CLIENT_ID": ("SOGO_D_AUTH_TYPE", "openid"),
         "SOGO_D_OPENID_CLIENT_SECRET": ("SOGO_D_AUTH_TYPE", "openid"),
         "SOGO_D_OPENID_SCOPE": ("SOGO_D_AUTH_TYPE", "openid"),
         "SOGO_D_OPENID_EMAIL": ("SOGO_D_AUTH_TYPE", "openid"),
@@ -101,7 +101,7 @@ class AuthSettings(SogoSchema):
 
     }
     is_secret = {"SOGO_D_OPENID_CLIENT_SECRET",}
-    is_required = {"SOGO_D_OPENID_CLIENT_NAME", "SOGO_D_OPENID_CLIENT_SECRET", "SOGO_D_OPENID_ALLOW_REDIRECT"}
+    is_required = {"SOGO_D_OPENID_CLIENT_ID", "SOGO_D_OPENID_CLIENT_SECRET", "SOGO_D_OPENID_ALLOW_REDIRECT"}
     is_needed_by_ui = {"SOGO_D_PWD_CHANGE_ENABLED", "SOGO_D_PWD_RECOVERY",
                        "SOGO_D_PWD_RECOVERY_METHOD", "SOGO_D_LOGIN_MFA",
                         "SOGO_D_LOGIN_MFA_METHOD"}
@@ -115,7 +115,7 @@ class AuthSettings(SogoSchema):
 
     #If SOGO_D_AUTH_TYPE = 'openid'
     SOGO_D_OPENID_CONFIG_URL           = fields.Url(schemes={'http','https'}, require_tld=False)
-    SOGO_D_OPENID_CLIENT_NAME          = fields.String() #Name of the openid client
+    SOGO_D_OPENID_CLIENT_ID            = fields.String() #OAuth client id registered at the OpenID provider (sent as client_id)
     SOGO_D_OPENID_CLIENT_SECRET        = fields.String() #Secret of the openid client
     SOGO_D_OPENID_SCOPE                = fields.String(load_default="openid profile email", dump_default="openid profile email") #Scope requested to the openis server
     SOGO_D_OPENID_EMAIL                = fields.String(load_default="email", dump_default="email") #parameter from user profile with the user's mail, to match with the user source
@@ -159,7 +159,7 @@ class AuthSettingsObj(SettingsObj):
     SOGO_D_CAS_URL: str = ""
     SOGO_D_CAS_LOGOUT_ENABLED: bool = False
     SOGO_D_OPENID_CONFIG_URL: str = ""
-    SOGO_D_OPENID_CLIENT_NAME: str = ""
+    SOGO_D_OPENID_CLIENT_ID: str = ""
     SOGO_D_OPENID_CLIENT_SECRET: str = ""
     SOGO_D_OPENID_SCOPE: str = 'openid profile email'
     SOGO_D_OPENID_EMAIL: str = "email"
