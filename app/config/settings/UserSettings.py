@@ -195,7 +195,7 @@ class UserMailViewSettings(SogoSchema):
     SOGO_U_SENT_FOLDER_NAME  = fields.String() #idem
     SOGO_U_TRASH_FOLDER_NAME = fields.String() #idem
     SOGO_U_JUNK_FOLDER_NAME  = fields.String() #idem
-    SOGO_U_TEMPLATE_FOLDER_NAME = fields.String(load_default="Templates", dump_default="Templates") #Name of the template folder
+    SOGO_U_TEMPLATE_FOLDER_NAME = fields.String() #idem
 
 class UserMailViewSettingsObj(SettingsObj):
     """
@@ -206,7 +206,7 @@ class UserMailViewSettingsObj(SettingsObj):
     SOGO_U_SENT_FOLDER_NAME: str  = ""
     SOGO_U_TRASH_FOLDER_NAME: str = ""
     SOGO_U_JUNK_FOLDER_NAME: str  = ""
-    SOGO_U_TEMPLATE_FOLDER_NAME: str = "Templates"
+    SOGO_U_TEMPLATE_FOLDER_NAME: str = ""
 
     #Folder types the user can override, and the preference holding the folder name for each
     #(INBOX is fixed by domain settings, NORMAL/PLANNED have no folder name)

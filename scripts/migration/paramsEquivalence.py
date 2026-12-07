@@ -409,11 +409,11 @@ users_default_526 = {
     #Mail Folders' name, user can change which folder is what from the webmail
     #TODO it does not change any imap property, it only change the name folder when you're doing action from webui like trash or junk
     #Inbox is not affected
-    "SOGoDraftsFolderName": "SOGO_U_DRAFT_FOLDER_NAME", #Name of the draft folder, default to 'Drafts' (translated).
-    "SOGoSentFolderName":   "SOGO_U_SENT_FOLDER_NAME", #Name of the sent folder, default to 'Sent' (translated).
-    "SOGoTrashFolderName":  "SOGO_U_TRASH_FOLDER_NAME", #Name of the trash folder, default to 'Trash' (translated).
-    "SOGoJunkFolderName":   "SOGO_U_JUNK_FOLDER_NAME", #Name of the junk folder, default to 'Junk' (translated).
-    "SOGoTemplatesFolderName": "SOGO_U_TEMPLATE_FOLDER_NAME", #Name of the template folder
+    "SOGoDraftsFolderName": "SOGO_D_MAIL_DRAFT", #Admin default in sogo.conf -> domain key (D16); SOGO_U_DRAFT_FOLDER_NAME is the user choice (user data)
+    "SOGoSentFolderName":   "SOGO_D_MAIL_SENT", #idem (D16)
+    "SOGoTrashFolderName":  "SOGO_D_MAIL_TRASH", #idem (D16)
+    "SOGoJunkFolderName":   "SOGO_D_MAIL_JUNK", #idem (D16)
+    "SOGoTemplatesFolderName": "SOGO_D_MAIL_TEMPLATE", #idem (D16)
 
     #Accounts and mail
     "SOGoMailShowSubscribedFoldersOnly": "SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE", #Same feature: show only the subscribed mail folders (UI "Show subscribed mailboxes only")
