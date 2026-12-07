@@ -472,7 +472,7 @@ users_default_526 = {
     "SOGoTOTPEnabled": None, #User will have to make a new totp config
 
     #Calendar view
-    "SOGoDefaultCalendar": "SOGO_U_CALENDAR_DEFAULT", #Name to the default calendar when creating event
+    "SOGoDefaultCalendar": None, #Not migrated: SOGo 5 mode (selected/personal/first) vs SOGo 6 calendar id; users pick it again
     "SOGoFirstDayOfWeek": "SOGO_U_CALENDAR_VIEW_FIRST_DAY", #First day of the week for calendar week and months views
     "SOGoFirstWeekOfYear": "SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE", #How week numbers are counted: January1 -> 1, First4DayWeek -> 4, FirstFullWeek -> 7
     "SOGoCalendarWeekdays": "SOGO_U_CALENDAR_DAYS_SHOWED", #Days to show in calendar view
