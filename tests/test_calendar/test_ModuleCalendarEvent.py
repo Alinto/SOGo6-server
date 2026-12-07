@@ -925,6 +925,18 @@ def test_update_event_invitation_occurrence_answered_then_sent_back():
     assert source.get_event("occurrence-key").attendance_status_for("alice@example.org") == AttendeeStatus.ACCEPTED
 
 
+def test_update_event_invitation_occurrence_excluded_by_its_client():
+    """Thunderbird deleting "this occurrence" of an invitation adds it to the EXDATE: alice declines it (RFC 6638
+    section 3.2.2.3), and it stays in her copy, declined."""
+    invitation, source, module = _weekly_invitation()
+    excluded = "RRULE:FREQ=WEEKLY\r\nEXDATE;TZID=Europe/Paris:20260308T100000\r\n"
+    _sent_back_by_alice(module, [invitation], _served([invitation]).replace("RRULE:FREQ=WEEKLY\r\n", excluded))
+    declined = source.get_event("occurrence-key")
+    assert declined.recurrence_id == _dt(2026, 3, 8, 9)
+    assert declined.attendance_status_for("alice@example.org") == AttendeeStatus.DECLINED
+    assert source.get_event("evt-key").attendance_status_for("alice@example.org") == AttendeeStatus.NEEDS_ACTION
+
+
 @pytest.mark.parametrize(
     "old, new",
     [

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from app.module.calendar.CalendarConst import REJECT_ATTENDEE_CONTENT_CHANGE
+from app.module.calendar.CalendarConst import MAX_EVENT_ICS_OCCURRENCES, REJECT_ATTENDEE_CONTENT_CHANGE
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.utils import errors as err
@@ -139,6 +139,27 @@ class RecurrenceScopeProcessor:
         return ScopeResult(result=event, touched=[(event, EventAction.DELETE)])
 
     @staticmethod
+    def declined_occurrences(original: CalEvent, event_update: CalEvent) -> list[datetime]:
+        """Return the occurrences an attendee declines by excluding them from the series on its copy (RFC 6638 section
+        3.2.2.3), as a client deleting "this occurrence": the slots an edit of the series adds to its EXDATE that are
+        occurrences of the series. Another slot added stays a change of the content of the organizer. Each one declined
+        is written, then copied: more than MAX_EVENT_ICS_OCCURRENCES are refused, as the components of an object."""
+        series: bool = original.recurrence_rule is not None and original.recurrence_id is None
+        if not series or event_update.recurrence_id is not None:
+            return []
+        added: list[datetime] = [
+            exdate for exdate in event_update.recurrence_exceptions if exdate not in original.recurrence_exceptions
+        ]
+        if len(added) > MAX_EVENT_ICS_OCCURRENCES:
+            raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
+        engine: RruleEngine = RruleEngine()
+        return [
+            exdate
+            for exdate in added
+            if any(occurrence.recurrence_id == exdate for occurrence in engine.expand(original, exdate, exdate))
+        ]
+
+    @staticmethod
     def process_attendee_edit(
         source: CalendarSource, original: CalEvent, event_update: CalEvent, attendee_email: str
     ) -> CalEvent:
@@ -149,11 +170,11 @@ class RecurrenceScopeProcessor:
         is rejected. When the client scopes to an occurrence of a non-detached series, the row's date
         is projected onto that slot so the occurrence date is not mistaken for a content change, and
         compared without recurrence, which an occurrence does not have, whether the edit carries the one of
-        the series or none. The SEQUENCE is not organizer content, nor the answer of attendee_email, which the caller
-        applies. The X- properties, which the client of the attendee writes in its copy as the state of its alarms,
-        are kept when the edit targets the row itself: the ones of an occurrence do not replace the ones of its series.
-        The SCHEDULE-AGENT of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is
-        kept.
+        the series or none. The SEQUENCE is not organizer content, nor the answer of attendee_email and the occurrences
+        it excludes from the series, which it declines (see declined_occurrences), which the caller applies. The X-
+        properties, which the client of the attendee writes in its copy as the state of its alarms, are kept when the
+        edit targets the row itself: the ones of an occurrence do not replace the ones of its series. The SCHEDULE-AGENT
+        of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is kept.
         """
         baseline: CalEvent = original
         compared: CalEvent = event_update
@@ -166,9 +187,17 @@ class RecurrenceScopeProcessor:
             )
             compared = dataclasses.replace(event_update, recurrence_rule=None, recurrence_exceptions=[])
         stored_answer: AttendeeStatus | None = baseline.attendance_status_for(attendee_email)
+        declined: list[datetime] = RecurrenceScopeProcessor.declined_occurrences(
+            original=original, event_update=event_update
+        )
+        exceptions: list[datetime] = [exdate for exdate in compared.recurrence_exceptions if exdate not in declined]
         compared = dataclasses.replace(
             compared,
             sequence=baseline.sequence,
+            # The other exceptions may come in another order
+            recurrence_exceptions=(
+                baseline.recurrence_exceptions if set(exceptions) == set(baseline.recurrence_exceptions) else exceptions
+            ),
             extra_properties=baseline.extra_properties,
             attendees=[
                 dataclasses.replace(attendee, status=stored_answer)

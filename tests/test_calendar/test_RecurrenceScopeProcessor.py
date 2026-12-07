@@ -17,6 +17,7 @@ from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, RecurrenceScopeProcessor
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.module.calendar.source.CalendarSource import CalendarSource
+from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
@@ -209,6 +210,46 @@ def test_process_attendee_edit_rejects_the_answer_of_another_attendee():
     master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=attendees)
     declined = CalAttendee(email="other@example.com", status=AttendeeStatus.DECLINED)
     update = _merge_update(master, attendees=[attendees[0], declined])
+    with pytest.raises(RequestException):
+        RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update, attendee_email="me@example.com")
+
+
+# ========== declined_occurrences (occurrences an attendee excludes) ==========
+
+def _invited_series(**kwargs):
+    return _make_event(recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"), **kwargs)
+
+
+def test_declined_occurrences_added_to_exdate():
+    master = _invited_series(recurrence_exceptions=[_dt(2026, 6, 2, 9)])
+    update = _merge_update(master, recurrence_exceptions=[_dt(2026, 6, 2, 9), _dt(2026, 6, 4, 9), _dt(2026, 6, 4, 10)])
+    # The slot of no occurrence is not declined
+    assert RecurrenceScopeProcessor.declined_occurrences(master, update) == [_dt(2026, 6, 4, 9)]
+
+
+def test_declined_occurrences_bounded(monkeypatch):
+    monkeypatch.setattr("app.module.calendar.rrule.RecurrenceScopeProcessor.MAX_EVENT_ICS_OCCURRENCES", 1)
+    master = _invited_series()
+    update = _merge_update(master, recurrence_exceptions=[_dt(2026, 6, 2, 9), _dt(2026, 6, 3, 9)])
+    with pytest.raises(RequestException) as ex:
+        RecurrenceScopeProcessor.declined_occurrences(master, update)
+    assert ex.value.error is err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED
+
+
+def test_process_attendee_edit_accepts_occurrences_excluded():
+    """An occurrence the attendee excludes is declined by the caller (RFC 6638 section 3.2.2.3): the copy keeps the
+    exceptions of the organizer, in whatever order the client gives them."""
+    master = _invited_series(recurrence_exceptions=[_dt(2026, 6, 2, 9), _dt(2026, 6, 3, 9)])
+    update = _merge_update(master, recurrence_exceptions=[_dt(2026, 6, 3, 9), _dt(2026, 6, 4, 9), _dt(2026, 6, 2, 9)])
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert result.recurrence_exceptions == [_dt(2026, 6, 2, 9), _dt(2026, 6, 3, 9)]
+
+
+def test_process_attendee_edit_rejects_exdate_of_no_occurrence():
+    master = _invited_series()
+    update = _merge_update(master, recurrence_exceptions=[_dt(2026, 6, 4, 10)])
     with pytest.raises(RequestException):
         RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update, attendee_email="me@example.com")
 

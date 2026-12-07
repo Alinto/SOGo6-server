@@ -639,6 +639,39 @@ def test_update_series_occurrence_removed(interface):
     assert [(written[1], written[2].recurrence_id) for written in interface.module.written] == [("k-master", None)]
 
 
+def _excluded(ics, day):
+    """A series sent back with the slot of an occurrence in its EXDATE."""
+    return ics.replace("RRULE:FREQ=WEEKLY", f"RRULE:FREQ=WEEKLY\r\nEXDATE:202611{day:02d}T090000Z")
+
+
+def test_update_series_occurrence_removed_with_its_exdate(interface):
+    # The user deletes an occurrence of its own series, as Thunderbird does: removed with its slot in the EXDATE
+    interface.module.events = EVENTS[:2]
+    _updated(interface, "weekly@example.org.ics", _excluded(_series_ics("weekly@example.org"), 9))
+    assert interface.module.deleted == [("event", USER, "k-moved")]
+
+
+def test_update_invitation_occurrence_removed_with_its_exdate(interface, monkeypatch):
+    # An attendee removing a detached occurrence and adding its slot to the EXDATE declines it (RFC 6638 section
+    # 3.2.2.3): it is kept, and the organizer receives the reply
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    organizer = CalOrganizer(email="bob@example.org")
+    accepted = [CalAttendee(email="alice@example.org", status=AttendeeStatus.ACCEPTED)]
+    interface.module.events = [replace(event, organizer=organizer, attendees=accepted) for event in EVENTS[:2]]
+    answers = []
+
+    def set_attendance_status(calendar_user, event_key, status, sequence, recurrence_id=None):
+        answers.append((event_key, status, recurrence_id))
+        return replace(interface.module.events[0], attendees=[CalAttendee(email="alice@example.org", status=status)])
+
+    monkeypatch.setattr(interface.module, "set_attendance_status", set_attendance_status, raising=False)
+    ics = _excluded(_series_ics("weekly@example.org", organizer="bob@example.org"), 9)
+    _updated(interface, "weekly@example.org.ics", ics)
+    assert answers == [("k-moved", AttendeeStatus.DECLINED, None)]
+    assert not interface.module.deleted
+    assert _sent(interface) == [("bob@example.org", "Re: k-moved")]
+
+
 def test_update_invitation(interface):
     organizer = CalOrganizer(email="bob@example.org")
     interface.module.events = [replace(EVENTS[2], organizer=organizer)]

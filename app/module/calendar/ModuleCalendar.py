@@ -298,7 +298,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     def update_event(self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer) -> CalEvent:
         """Update an event, handling recurrence scope and attendee propagation. An update changing nothing but the
         SEQUENCE writes nothing (see RecurrenceScopeProcessor.process). An attendee changes only their personal
-        fields and their answer, applied with set_attendance_status."""
+        fields and their answer, applied with set_attendance_status, as the occurrences they decline by excluding them
+        from the series (RFC 6638 section 3.2.2.3): the last one declined is returned."""
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=event, calendar_user=calendar_user)
@@ -319,16 +320,24 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
                 source=source, original=event, event_update=event_update, attendee_email=mail
             )
             answer: AttendeeStatus | None = event_update.attendance_status_for(mail)
-            if answer is None or answer == edited.attendance_status_for(mail):
-                return edited
-            # An answer never records a SEQUENCE above the event's: the next answers would be refused as older
-            return self.set_attendance_status(
-                calendar_user=calendar_user,
-                event_key=event_key,
-                status=answer,
-                sequence=min(event_update.sequence, event.sequence),
-                recurrence_id=event_update.recurrence_id if event.recurrence_id is None else None,
-            )
+            if answer is not None and answer != edited.attendance_status_for(mail):
+                # An answer never records a SEQUENCE above the event's: the next answers would be refused as older
+                edited = self.set_attendance_status(
+                    calendar_user=calendar_user,
+                    event_key=event_key,
+                    status=answer,
+                    sequence=min(event_update.sequence, event.sequence),
+                    recurrence_id=event_update.recurrence_id if event.recurrence_id is None else None,
+                )
+            for slot in RecurrenceScopeProcessor.declined_occurrences(original=event, event_update=event_update):
+                edited = self.set_attendance_status(
+                    calendar_user=calendar_user,
+                    event_key=event_key,
+                    status=AttendeeStatus.DECLINED,
+                    sequence=min(event_update.sequence, event.sequence),
+                    recurrence_id=slot,
+                )
+            return edited
 
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process(source=source, original=event, event_update=event_update)

@@ -64,6 +64,7 @@ TEST COVERAGE:
       reverse; the iMIP mails, when the REST API serves the mailboxes
   16  Alarms: added and dismissed by Thunderbird, on an event and on an invitation; the VALARM of other clients
   17  Transparency: an invitation shown as free or busy by its attendee over DAV, by Thunderbird and over REST
+  18  Occurrences declined by an attendee: excluded over DAV, deleted by Thunderbird, detached or not
 EOF
     exit 0
 }
@@ -2008,9 +2009,58 @@ tb_check_some "copy shown as free in Thunderbird" "transp=TRANSPARENT" details "
 CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
 check_code "DELETE /events of the invitation by $OTHER" "$CODE" "200"
 
+# -- 18. OCCURRENCES DECLINED ---------------------------------------------------
+
+step "47. Occurrences declined by an attendee"
+info "The attendee of a series deletes some of its occurrences, as Thunderbird does: the slot excluded from the series, and the component of a detached occurrence removed. This declines the occurrence (RFC 6638 section 3.2.2.3), which stays in the copy of the attendee, declined, and which the organizer reads declined. A slot of no occurrence is refused."
+
+invite "Declined series $RUN" "2037-09-14T08:00:00Z" "2037-09-14T09:00:00Z" '"recurrence_rule": {"frequency": "weekly", "count": 3}'
+COPY="$PERSONAL$INVITED_UID.ics"
+# The answers of the user to each occurrence, read by the organizer
+answers_read() {
+    req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2037-09-14T00:00:00Z&end_date_time=2037-09-29T00:00:00Z" \
+        -H "$H_OTHER" > /dev/null
+    body | jq -r --arg title "Declined series $RUN" --arg user "$USER" '.data.events[] | select(.title == $title)
+        | .date_start[0:10] + " " + ([.attendees[] | select(.email == $user) | .status][0])'
+}
+# PUT of the copy of the user with a slot added to its EXDATE. Argument: the slot, in UTC.
+exclude() {
+    CODE=$(dav GET "$COPY")
+    unfold < "$TMPFILE" | awk -v line="EXDATE:$1" '{ print } /^RRULE/ { print line }' > "$WORKDIR/excluded.ics"
+    CODE=$(put_file "$COPY" "$WORKDIR/excluded.ics")
+}
+exclude 20370914T090000Z
+check_code "PUT of the copy excluding a slot of no occurrence" "$CODE" "403"
+check_contains "condition" "$(body)" "allowed-attendee-scheduling-object-change"
+exclude 20370914T080000Z
+check_code "PUT of the copy excluding its first occurrence" "$CODE" "204"
+check_lines "first occurrence declined, read by the organizer" "$(answers_read)" "2037-09-14 declined
+2037-09-21 needs-action
+2037-09-28 needs-action"
+CODE=$(dav GET "$COPY")
+check_contains "occurrence declined, kept in the copy" "$(unfold < "$TMPFILE" | grep '^RECURRENCE-ID')" "20370914T080000Z"
+if $USE_THUNDERBIRD; then
+    tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+    tb_check "Thunderbird deletes the second occurrence" "PUT 204" \
+        delete_occurrence "$DAV$PERSONAL" "$INVITED_UID" 20370921T080000Z
+    tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+    tb_check "Thunderbird accepts the third occurrence" "PUT 204" \
+        answer_occurrence "$DAV$PERSONAL" "$INVITED_UID" 20370928T080000Z "$USER" ACCEPTED
+    tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+    tb_check "Thunderbird deletes the third occurrence, detached" "PUT 204" \
+        delete_occurrence "$DAV$PERSONAL" "$INVITED_UID" 20370928T080000Z
+    check_lines "occurrences deleted by Thunderbird, read declined by the organizer" "$(answers_read)" "2037-09-14 declined
+2037-09-21 declined
+2037-09-28 declined"
+else
+    skip "occurrences deleted by Thunderbird"
+fi
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events of the series by $OTHER" "$CODE" "200"
+
 # -- END -----------------------------------------------------------------------
 
-step "47. Delete - test calendar"
+step "48. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

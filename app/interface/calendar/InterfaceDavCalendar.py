@@ -18,6 +18,7 @@ from app.module.calendar.imip.ImipSender import ImipSender
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalendarUser import CalendarUser
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalCalendarTimezoneDeserializerIcal import CalCalendarTimezoneDeserializerIcal
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
@@ -374,11 +375,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """
         Replace an event or a task found in the request (see get_event) by the VCALENDAR of a client, as the REST API
         does (see CalObjectDeserializerIcal.deserialize_with_update): the detached occurrences it no longer holds are
-        deleted, then the series and each of its occurrences are updated, a new one as "this occurrence". The
-        calendar module writes only what changed, and takes from an attendee only what an attendee may change, on
-        each component. Its floating dates are read in the time zone of the event replaced. When the server schedules
-        (see schedules), the iMIP messages are sent as by the REST API, by component: the CANCEL of an occurrence
-        deleted, the REQUEST of a new revision of an event the user organizes, the REPLY of a new answer of the user.
+        deleted, but the ones an attendee excludes from the series, which it declines (RFC 6638 section 3.2.2.3), then
+        the series and each of its occurrences are updated, a new one as "this occurrence". The calendar module writes
+        only what changed, and takes from an attendee only what an attendee may change, on each component. Its floating
+        dates are read in the time zone of the event replaced. When the server schedules (see schedules), the iMIP
+        messages are sent as by the REST API, by component: the CANCEL of an occurrence deleted, the REQUEST of a new
+        revision of an event the user organizes, the REPLY of a new answer of the user.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -403,11 +405,28 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         else:
             slots: set[datetime | None] = {event.recurrence_id for event in events}
             for occurrence in stored:
-                if occurrence.recurrence_id is not None and occurrence.recurrence_id not in slots:
-                    cancelled: CalEvent | None = self.module.delete_event(
-                        calendar_user=self._calendar_user, event_key=occurrence.require_key
+                if occurrence.recurrence_id is None or occurrence.recurrence_id in slots:
+                    continue
+                # An attendee who removes an occurrence and excludes it from the series received declines it (RFC 6638
+                # section 3.2.2.3), as an occurrence not detached (see ModuleCalendar.update_event)
+                if (
+                    events[0].recurrence_id is None
+                    and occurrence.recurrence_id in events[0].recurrence_exceptions
+                    and occurrence.organizer is not None
+                    and not self._calendar_user.organizes(occurrence)
+                ):
+                    declined: CalEvent = self.module.set_attendance_status(
+                        calendar_user=self._calendar_user,
+                        event_key=occurrence.require_key,
+                        status=AttendeeStatus.DECLINED,
+                        sequence=occurrence.sequence,
                     )
-                    self._send(None if cancelled is None else ImipBuilder.build_cancel(cancelled))
+                    self._send(self._message(stored=occurrence, written=declined))
+                    continue
+                cancelled: CalEvent | None = self.module.delete_event(
+                    calendar_user=self._calendar_user, event_key=occurrence.require_key
+                )
+                self._send(None if cancelled is None else ImipBuilder.build_cancel(cancelled))
             by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
             organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
             for event in events:
