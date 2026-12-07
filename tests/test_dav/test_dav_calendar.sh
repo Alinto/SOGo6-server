@@ -1584,9 +1584,13 @@ tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
 check_events "an occurrence cancelled, a renamed one deleted" "$W3_FROM" "$W3_TO" <<< "Daily|20370105T090000Z|20370105T100000Z
 Daily|20370108T090000Z|20370108T100000Z
 Daily|20370109T090000Z|20370109T100000Z"
+CODE=$(dav GET "$CAL_PATH$CUT_UID.ics")
+CUT_REVISION=$(unfold < "$TMPFILE" | sed -n 's/^SEQUENCE://p')
 CODE=$(req -X PATCH "$BASE/events/$CUT_KEY" -H "$H_JSON" -H "$H_AUTH" \
     -d '{"recurrence_id": "2037-01-09T09:00:00Z", "recurrence_range": "THISANDFUTURE"}')
 check_code "PATCH /events the following occurrences deleted" "$CODE" "200"
+CODE=$(dav GET "$CAL_PATH$CUT_UID.ics")
+check_equal "series cut, a new revision" "$(unfold < "$TMPFILE" | sed -n 's/^SEQUENCE://p')" "$((${CUT_REVISION:-0} + 1))"
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
 check_events "the following occurrences deleted" "$W3_FROM" "$W3_TO" <<< "Daily|20370105T090000Z|20370105T100000Z
 Daily|20370108T090000Z|20370108T100000Z"

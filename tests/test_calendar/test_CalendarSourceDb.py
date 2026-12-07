@@ -241,6 +241,22 @@ def test_realign_detached_occurrences_resets_attendee_responses():
     source._repo_event.update.assert_called_once()
 
 
+# ========== split_event ==========
+
+def test_split_event_is_a_new_revision():
+    """The series truncated has a new RRULE: a new revision (RFC 5545 section 3.8.7.4), as written by a DAV client."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, count=5)
+    source._repo_event.find_master_by_uid.return_value = _event(
+        _dt(2026, 6, 4, 8), _dt(2026, 6, 4, 9), recurrence_rule=weekly, sequence=2
+    )
+    source._repo_event.find_detached_occurrences.return_value = []
+    ((truncated, _),) = source.split_event(uid="e@x", until=_dt(2026, 6, 18, 7), from_dt=_dt(2026, 6, 18, 8))
+    assert truncated.sequence == 3
+
+
 # ========== _prepare_for_persistence - normalization + reminder resolution ==========
 
 def test_prepare_for_persistence_normalizes_all_day():

@@ -249,8 +249,8 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             return create_api_base_response(None, ex.error)
 
     def patch_event(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """Apply partial updates to an event, sending an iMIP invitation when its organizer updates it, or a reply
-        when an attendee changes their answer."""
+        """Apply partial updates to an event, sending an iMIP invitation when its organizer writes a new revision of
+        it, or a reply when an attendee changes their answer."""
         try:
             calendar_user: CalendarUser = self._event_user_for(event_key)
             existing: CalEvent = self.module.get_event(calendar_user, event_key)
@@ -258,12 +258,22 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             event_update: CalEvent = self._event_deserializer.deserialize_with_update(existing, body)
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
             updated: CalEvent = self.module.update_event(calendar_user, event_key, event_update, organizer)
-            imip_msg: ImipMessage | None = ImipBuilder.build_request(updated, calendar_user)
-            # No invitation from an attendee: a reply when their answer changed
-            if imip_msg is None and updated.attendance_status_for(calendar_user.owner.mail) != answer:
-                imip_msg = ImipBuilder.build_reply(updated, calendar_user)
-            if imip_msg is not None:
-                ImipSender.send(self._mail_outgoing, imip_msg)
+            messages: list[ImipMessage | None] = []
+            if calendar_user.organizes(updated):
+                # The following occurrences of a series changed are a new object, and the series cut before them a new
+                # revision (see CalendarSourceDb.split_event)
+                if updated.uid != existing.uid:
+                    cut: CalEvent = self.module.get_event(calendar_user, event_key)
+                    messages.append(ImipBuilder.build_request(cut, calendar_user))
+                # A new revision only: the reminders and the TRANSP of the organizer are its own
+                if updated.uid != existing.uid or updated.sequence > existing.sequence:
+                    messages.append(ImipBuilder.build_request(updated, calendar_user))
+            elif updated.attendance_status_for(calendar_user.owner.mail) != answer:
+                # An attendee replies when their answer changed
+                messages.append(ImipBuilder.build_reply(updated, calendar_user))
+            for imip_msg in messages:
+                if imip_msg is not None:
+                    ImipSender.send(self._mail_outgoing, imip_msg)
             return create_api_base_response(self._event_serializer.serialize(updated))
         except RequestException as ex:
             logger_api.error("patch_event failed for user %s event %s: %s", self.user.uid, event_key, ex)

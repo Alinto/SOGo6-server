@@ -1,4 +1,5 @@
 """Unit tests for InterfaceApiCalendarCalendar - event CRUD methods."""
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,7 @@ from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
 from app.module.calendar.serializer.CalEventsSerializerDict import CalEventsSerializerDict
@@ -161,12 +163,44 @@ def test_patch_event_sends_imip_request_to_attendees():
     module = MagicMock()
     module.get_event.return_value = _make_event()
     # The acting user is the organizer: a content update notifies attendees (REQUEST).
-    module.update_event.return_value = _make_event(title="Updated", organizer=CalOrganizer(email="user@example.com"))
+    module.update_event.return_value = _make_event(
+        title="Updated", organizer=CalOrganizer(email="user@example.com"), sequence=1
+    )
     inter = _build_interface(module)
     with patch(_BUILD_REQUEST, return_value=_imip_message(recipients=("a@example.com", "b@example.com"))):
         response, _ = inter.patch_event("evt-key", {"title": "Updated"})
     assert response["error_code"] == "S000000"
     assert inter._mail_outgoing.send_raw_message.call_count == 2
+
+
+def _organized():
+    return _make_event(
+        organizer=CalOrganizer(email="user@example.com"), attendees=[CalAttendee(email="guest@example.com")], sequence=2
+    )
+
+
+def test_patch_event_without_new_revision_sends_nothing():
+    """The organizer changing only its own reminders or TRANSP writes no new revision: nothing for the attendees."""
+    module = MagicMock()
+    module.get_event.return_value = _organized()
+    module.update_event.return_value = replace(_organized(), show_as=ShowAs.FREE)
+    inter = _build_interface(module)
+    response, _ = inter.patch_event("evt-key", {"show_as": "free"})
+    assert response["error_code"] == "S000000"
+    inter._mail_outgoing.send_raw_message.assert_not_called()
+
+
+def test_patch_event_new_series_sends_requests():
+    """The following occurrences changed are a new series, a new object whose revision starts again at 0, and the
+    series cut before them a new revision: both are sent."""
+    module = MagicMock()
+    module.get_event.side_effect = [_organized(), replace(_organized(), sequence=3)]
+    module.update_event.return_value = replace(_organized(), uid="split@example.com", sequence=0)
+    inter = _build_interface(module)
+    body = {"title": "Changed", "recurrence_id": "2026-03-08T09:00:00.000Z", "recurrence_range": "THISANDFUTURE"}
+    inter.patch_event("evt-key", body)
+    sent = [call.args[1] for call in inter._mail_outgoing.send_raw_message.call_args_list]
+    assert [message["To"] for message in sent] == ["guest@example.com", "guest@example.com"]
 
 
 # ========== delete_event ==========
@@ -304,7 +338,7 @@ def test_request_sent_by_organizer(organizer, mails):
     module = MagicMock()
     module.create_event.return_value = event
     module.get_event.return_value = event
-    module.update_event.return_value = event
+    module.update_event.return_value = replace(event, sequence=1)
     inter = _build_interface(module)
     inter.create_event("cal-key", _BODY)
     assert inter._mail_outgoing.send_raw_message.call_count == mails

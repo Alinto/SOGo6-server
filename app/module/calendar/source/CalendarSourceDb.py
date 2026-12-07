@@ -373,6 +373,8 @@ class CalendarSourceDb(CalendarSource):
             return []
         master.recurrence_rule.until = until
         master.recurrence_rule.count = None
+        # A new RRULE is a new revision (RFC 5545 section 3.8.7.4), announced to the attendees
+        master.sequence = (master.sequence or 0) + 1
         self._repo_event.update(master, RruleEngine().get_max_date(master))
         self._upsert_reminder_if_relevant(master)
         touched: list[tuple[CalEvent, EventAction]] = [(master, EventAction.UPDATE)]
