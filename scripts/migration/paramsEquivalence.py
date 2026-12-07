@@ -157,7 +157,7 @@ domain_526 = {
     "SOGoMailKeepDraftsAfterSend": None, #TODO to keep?
 
     # Calendar Settings
-    "SOGoAppointmentSendEMailNotifications": None, #TODO Is it useful? To forbid user to send update to others when modifying event
+    "SOGoAppointmentSendEMailNotifications": None, #Not migrated: SOGo 6 always sends invitation emails (section E). Explicit NO -> WARNING
                                                    #It should be a choice when the user modify the event.
                                                    #I see a case where sogo is only used for calendar sharing and does not have a smtp server...
     "SOGoCalendarDefaultRoles":          None, #Determines the 'default' acl of a user when opening the share view. Useless
