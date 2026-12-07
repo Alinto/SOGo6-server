@@ -218,7 +218,7 @@ class ImipProcessor:
                 return target
             if message.event.recurrence_id is not None and target is existing:
                 target = source.get_or_create_occurrence(existing, message.event.recurrence_id)
-            # Apply shared content only: each user keeps their own reminders and conference data
+            # Apply shared content only: each user keeps their own reminders, conference data and TRANSP
             target.apply_organizer_content(message.event)
             return source.update_event_or_fail(target, "processing iMIP request")
 
@@ -229,7 +229,8 @@ class ImipProcessor:
         if default_source is None:
             raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
         try:
-            # Strip personal fields before inserting the organizer's copy
+            # Strip the reminders of the organizer before inserting its copy, which keeps its TRANSP until the
+            # attendee changes it
             attendee_event: CalEvent = dataclasses.replace(message.event, reminders=[])
             return default_source.insert_event(attendee_event)
         except RequestException:

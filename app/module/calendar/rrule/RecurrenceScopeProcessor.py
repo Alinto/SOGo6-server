@@ -92,8 +92,8 @@ class RecurrenceScopeProcessor:
         unrevised: CalEvent = dataclasses.replace(event_update, sequence=original.sequence)
         if not original.has_content_changes(unrevised):
             return ScopeResult(result=original, touched=[])
-        # The reminders of the organizer and the X- properties of its client, as an alarm it dismissed, are written for
-        # it alone: no new revision, nothing for the attendees
+        # The reminders and the TRANSP of the organizer, and the X- properties of its client, as an alarm it dismissed,
+        # are written for it alone: no new revision, nothing for the attendees
         if not original.has_revision_changes(unrevised):
             source.update_event(unrevised)
             return ScopeResult(result=unrevised, touched=[])

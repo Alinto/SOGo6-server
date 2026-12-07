@@ -19,6 +19,7 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     retitle_occurrence <url> <uid> <rid> <title>       change the title of one occurrence of a series
     add_alarm <url> <uid> <offset>              add an alarm before the start of an event, offset in iCalendar (-PT10M)
     acknowledge_alarm <url> <uid>               dismiss the alarms of an event, as the alarm window does
+    transparency <url> <uid> <transp>           show the time of an event as busy or free: TRANSP OPAQUE or TRANSPARENT
     delete_occurrence <url> <uid> <rid>                delete one occurrence of a series
     requests                    "METHOD status" of the requests sent since the last call
 
@@ -195,6 +196,14 @@ if (!globalThis.dav) {
     const item = await dav.item(url, uid);
     const changed = item.clone();
     changed.alarmLastAck = cal.dtz.now();
+    return dav.write(() => dav.calendars[url].modifyItem(changed, item));
+  };
+
+  // As "Show Time As" of the event dialog
+  dav.setTransparency = async (url, uid, transp) => {
+    const item = await dav.item(url, uid);
+    const changed = item.clone();
+    changed.setProperty("TRANSP", transp);
     return dav.write(() => dav.calendars[url].modifyItem(changed, item));
   };
 
@@ -469,6 +478,8 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("addAlarm", *rest.split(" "))
     if command == "acknowledge_alarm":
         return thunderbird.call("acknowledgeAlarm", *rest.split(" "))
+    if command == "transparency":
+        return thunderbird.call("setTransparency", *rest.split(" "))
     if command == "delete_occurrence":
         return thunderbird.call("removeOccurrence", *rest.split(" "))
     if command == "requests":

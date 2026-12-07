@@ -136,6 +136,7 @@ class CalObjectDeserializerIcal(CalEventsDeserializer[str]):
         update: CalEvent = dataclasses.replace(stored)
         update.apply_organizer_content(received)
         update.reminders = received.reminders
+        update.show_as = received.show_as
         update.organizer = received.organizer or stored.organizer
         update.recurrence_id = received.recurrence_id
         if stored.recurrence_id is not None:

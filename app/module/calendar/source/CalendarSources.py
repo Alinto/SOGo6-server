@@ -21,6 +21,7 @@ from app.utils.strings import get_domain_from_mail
 if TYPE_CHECKING:
     from app.factory.share.shareCalendar import ShareCalendar
     from app.manager.db.ClientSQL import ClientSQL
+    from app.module.calendar.model.enums.ShowAs import ShowAs
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
@@ -286,18 +287,20 @@ class CalendarSources:
     def _apply_action(self, att_source: CalendarSource, evt: CalEvent, action: EventAction) -> None:
         """Apply a single propagation action on an attendee's calendar."""
         if action == EventAction.INSERT:
-            # A split sub-series (uid_parent_split set) carries THIS attendee's own reminders from their
-            # copy of the original series; a plain new event starts empty (attendees never inherit the
-            # organizer's alarms).
+            # A split sub-series (uid_parent_split set) carries THIS attendee's own reminders and TRANSP from
+            # their copy of the original series; a plain new event starts without reminders (attendees never
+            # inherit the organizer's alarms) and with the TRANSP of the organizer.
             reminders: list[CalReminder] = []
+            show_as: ShowAs = evt.show_as
             if evt.uid_parent_split is not None:
                 origin: CalEvent | None = att_source.get_master_event_by_uid(evt.uid_parent_split)
                 if origin is not None:
                     reminders = origin.reminders
+                    show_as = origin.show_as
             # The name of an object belongs to the calendar it was created in: the copy is named when stored
             copy: CalEvent = dataclasses.replace(
                 evt.without_schedule_agent(),
-                key=None, calendar_key=att_source.calendar.key, object_name=None, reminders=reminders,
+                key=None, calendar_key=att_source.calendar.key, object_name=None, reminders=reminders, show_as=show_as,
             )
             att_source.insert_event(copy)
         elif action == EventAction.UPDATE:

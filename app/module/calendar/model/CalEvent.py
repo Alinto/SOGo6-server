@@ -133,17 +133,17 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
     _UNPERSISTED_FIELDS: ClassVar[frozenset[str]] = frozenset({"dates_with_tz"})
 
     # Fields propagated from the organizer's copy to attendee copies on event update.
-    # Excludes reminders and conference_data - each attendee manages their own.
+    # Excludes reminders, conference_data and show_as - each attendee manages their own.
     _PROPAGATABLE_FIELDS: ClassVar[frozenset[str]] = frozenset({
         "title", "description", "location", "url", "date_start", "date_end",
-        "all_day", "timezone", "status", "visibility", "show_as", "color",
+        "all_day", "timezone", "status", "visibility", "color",
         "sequence", "organizer", "attendees", "attachments", "categories",
         "related_to", "extra_properties", "recurrence_rule", "recurrence_exceptions", "priority",
     })
 
-    # Fields each attendee owns on their own copy (their VALARM and conference data). An attendee who
-    # is not the organizer may edit only these; the organizer never propagates them (RFC 6638 §3.2.2.1).
-    _PERSONAL_FIELDS: ClassVar[frozenset[str]] = frozenset({"reminders", "conference_data"})
+    # Fields each attendee owns on their own copy (their VALARM, conference data and TRANSP). An attendee
+    # who is not the organizer may edit only these; the organizer never propagates them (RFC 6638 §3.2.2.1).
+    _PERSONAL_FIELDS: ClassVar[frozenset[str]] = frozenset({"reminders", "conference_data", "show_as"})
 
     def apply_defaults(
         self,
@@ -388,7 +388,7 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
             setattr(self, field_name, getattr(source, field_name))
 
     def apply_personal_fields(self, source: CalEvent) -> None:
-        """Copy the attendee-owned fields (VALARM, conference data) from another copy."""
+        """Copy the attendee-owned fields (VALARM, conference data, TRANSP) from another copy."""
         self._copy_fields(source, self._PERSONAL_FIELDS)
 
     def apply_propagatable_fields(self, source: CalEvent) -> None:

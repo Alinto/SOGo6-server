@@ -12,6 +12,7 @@ from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
+from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, ScopeResult
 from app.module.calendar.source.CalendarSources import CalendarSources
 from app.utils import errors as err
@@ -77,6 +78,16 @@ def test_apply_action_insert_carries_attendee_reminders_on_split():
     assert inserted.reminders == [reminder]
 
 
+def test_apply_action_insert_carries_attendee_show_as_on_split():
+    """A split sub-series propagated to an attendee is shown as that attendee chose for the original series."""
+    sources = object.__new__(CalendarSources)
+    att_source = MagicMock()
+    att_source.calendar.key = "att-cal"
+    att_source.get_master_event_by_uid.return_value = _event(9, show_as=ShowAs.FREE)
+    sources._apply_action(att_source, _event(14, uid_parent_split="orig-uid", show_as=ShowAs.BUSY), EventAction.INSERT)
+    assert att_source.insert_event.call_args[0][0].show_as == ShowAs.FREE
+
+
 def test_apply_action_insert_strips_reminders_for_plain_event():
     """A non-split insert never inherits the organizer's reminders."""
     sources = object.__new__(CalendarSources)
@@ -116,6 +127,18 @@ def test_propagate_update_applies_organizer_content_to_attendee_copy():
     sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]))
     att_source.update_event.assert_called_once_with(att_copy)
     assert att_copy.title == "New"  # propagatable field carried onto the attendee's copy
+
+
+def test_propagate_update_keeps_show_as_of_attendee():
+    """TRANSP belongs to each attendee (RFC 6638 section 3.2.2.1): the organizer does not propagate its own."""
+    sources = object.__new__(CalendarSources)
+    att_copy = _event(9, show_as=ShowAs.FREE)
+    att_source = MagicMock()
+    att_source.get_master_event_by_uid.return_value = att_copy
+    sources._resolve_attendee_source = MagicMock(return_value=att_source)
+    updated = _organized_event(show_as=ShowAs.BUSY)
+    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]))
+    assert att_copy.show_as == ShowAs.FREE
 
 
 def test_propagate_delete_master_removes_attendee_copy():

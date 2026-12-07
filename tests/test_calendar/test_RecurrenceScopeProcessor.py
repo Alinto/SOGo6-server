@@ -13,6 +13,7 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
+from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, RecurrenceScopeProcessor
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.module.calendar.source.CalendarSource import CalendarSource
@@ -112,6 +113,16 @@ def test_process_attendee_edit_applies_reminder_to_series():
     )
     assert result.reminders == update.reminders
     assert result.title == master.title
+
+
+def test_process_attendee_edit_applies_show_as():
+    """TRANSP belongs to the attendee (RFC 6638 section 3.2.2.1): their own change is applied."""
+    master = _make_event(recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"))
+    update = _merge_update(master, show_as=ShowAs.FREE)
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert result.show_as == ShowAs.FREE
 
 
 def test_process_attendee_edit_occurrence_scope_applies_to_series_without_403():
@@ -234,6 +245,15 @@ def test_process_personal_changes_without_revision():
     scope_result = RecurrenceScopeProcessor.process(source, master, update)
     assert (scope_result.result.sequence, scope_result.touched) == (2, [])
     assert source.updated[-1].extra_properties == {"X-MOZ-LASTACK": "20260601T080000Z"}
+
+
+def test_process_show_as_without_revision():
+    """The TRANSP of the organizer is its own: no new revision, nothing for the attendees."""
+    master = _make_event(key="evt-key", sequence=2, organizer=CalOrganizer(email="boss@example.com"))
+    source = FakeSource()
+    scope_result = RecurrenceScopeProcessor.process(source, master, _merge_update(master, show_as=ShowAs.FREE))
+    assert (scope_result.result.sequence, scope_result.touched) == (2, [])
+    assert source.updated[-1].show_as == ShowAs.FREE
 
 
 def test_process_attendee_edit_occurrence_keeps_the_x_properties_of_the_series():

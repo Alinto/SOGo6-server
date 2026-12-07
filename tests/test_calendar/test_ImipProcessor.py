@@ -19,6 +19,7 @@ from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
@@ -608,6 +609,17 @@ def test_request_does_not_overwrite_reminders():
     saved = source.updated[0]
     assert len(saved.reminders) == 1
     assert saved.reminders[0].minutes_before == 15
+
+
+def test_request_does_not_overwrite_show_as():
+    existing = _make_event(sequence=1, show_as=ShowAs.FREE, organizer=_organizer())
+    source = _make_source(events=[existing])
+    module = _build_module({"cal-key": source})
+    raw = _build_imip_bytes(_make_event(title="Updated", sequence=2, show_as=ShowAs.BUSY), "REQUEST")
+
+    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+
+    assert source.updated[0].show_as == ShowAs.FREE
 
 
 def test_request_no_default_calendar_raises():

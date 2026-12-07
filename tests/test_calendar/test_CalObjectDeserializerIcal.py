@@ -13,6 +13,7 @@ from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
+from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
 from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
 from app.module.calendar.serializer.CalObjectDeserializerIcal import CalObjectDeserializerIcal
@@ -148,6 +149,12 @@ def test_update_keeps_last_answers_of_attendees():
     ics = _ics(_component("VEVENT", "series@example.org", _RRULE, "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.org"))
     (series,) = _deserializer().deserialize_with_update([stored], ics)
     assert series.attendees == [answered]
+
+
+def test_update_takes_transparency():
+    ics = _ics(_component("VEVENT", "series@example.org", _RRULE, "TRANSP:TRANSPARENT"))
+    (series,) = _deserializer().deserialize_with_update([SERIES], ics)
+    assert series.show_as == ShowAs.FREE
 
 
 def test_update_occurrences_on_their_components():

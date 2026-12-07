@@ -127,7 +127,7 @@ REMINDER_EMAIL_DEFAULT_TITLE: str = "Event"  # fallback when the event has no ti
 # re-states the whole event (echoing an occurrence's date, or dropping EXDATE) triggers a FALSE
 # rejection. The intended usage is a minimal update (only the changed fields), so this flag stays True.
 # Set to False to instead silently keep only the attendee's personal fields (reminders, conference
-# data) and ignore any organizer-content drift - lenient toward whole-event submissions, but a genuine
+# data, TRANSP) and ignore any organizer-content drift - lenient toward whole-event submissions, but a genuine
 # content change by an attendee is then dropped with no feedback. This flag is the server-side safety
 # net for the tolerant behavior.
 REJECT_ATTENDEE_CONTENT_CHANGE: bool = True

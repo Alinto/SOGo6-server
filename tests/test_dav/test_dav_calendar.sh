@@ -63,6 +63,7 @@ TEST COVERAGE:
   15  Invitations between two users: organized over REST and answered over DAV and by Thunderbird, then the
       reverse; the iMIP mails, when the REST API serves the mailboxes
   16  Alarms: added and dismissed by Thunderbird, on an event and on an invitation; the VALARM of other clients
+  17  Transparency: an invitation shown as free or busy by its attendee over DAV, by Thunderbird and over REST
 EOF
     exit 0
 }
@@ -1963,9 +1964,53 @@ check_contains "UID of the alarm" "$ALARM" "UID:alarm-$CAL_KEY"
 check_contains "alarm dismissed" "$ALARM" "ACKNOWLEDGED:20370805T084600Z"
 check_contains "X- property of the alarm" "$ALARM" "X-WR-ALARMUID:alarm-$CAL_KEY"
 
+# -- 17. TRANSPARENCY ----------------------------------------------------------
+
+step "46. Transparency"
+info "The attendee of an invitation shows its time as free or busy (TRANSP, RFC 6638 section 3.2.2.1) over DAV, in Thunderbird and over REST. The organizer keeps its own, and moves the event without changing the one of the attendee."
+
+invite "Transparent $RUN" "2037-08-06T08:00:00Z" "2037-08-06T09:00:00Z"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+ETAG=$(header etag)
+unfold < "$TMPFILE" | sed "s/^TRANSP:OPAQUE/TRANSP:TRANSPARENT/" > "$WORKDIR/transparent.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/transparent.ics" -H "If-Match: $ETAG")
+check_code "PUT of the copy shown as free by the user" "$CODE" "204"
+CODE=$(req "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_equal "event of the organizer still shown as busy" "$(extract '.data.show_as')" "busy"
+CODE=$(req -X PATCH "$BASE/events/$INVITED_KEY" -H "$H_JSON" -H "$H_OTHER" \
+    -d '{"date_start": "2037-08-06T09:00:00Z", "date_end": "2037-08-06T10:00:00Z"}')
+check_code "PATCH /events moved by the organizer" "$CODE" "200"
+CODE=$(dav GET "$COPY")
+check_contains "copy moved" "$(unfold < "$TMPFILE" | grep '^DTSTART')" "20370806T110000"
+check_equal "copy still shown as free" "$(unfold < "$TMPFILE" | grep '^TRANSP')" "TRANSP:TRANSPARENT"
+# A field of the copy of the user, read over REST. Argument: name of the field.
+copy_field() {
+    req "$BASE/calendars/$DEFAULT_KEY/events?start_date_time=$(iso 20370806)&end_date_time=$(iso 20370807)" \
+        -H "$H_AUTH" > /dev/null
+    extract "[.data.events[] | select(.title == \"Transparent $RUN\")][0].$1"
+}
+if $USE_THUNDERBIRD; then
+    tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+    tb_check "Thunderbird shows the invitation as busy" "PUT 204" \
+        transparency "$DAV$PERSONAL" "$INVITED_UID" OPAQUE
+    check_equal "copy read over REST as busy" "$(copy_field show_as)" "busy"
+else
+    skip "transparency changed by Thunderbird"
+fi
+CODE=$(req -X PATCH "$BASE/events/$(copy_field key)" -H "$H_JSON" -H "$H_AUTH" -d '{"show_as": "free"}')
+check_code "PATCH /events of the copy shown as free by the user" "$CODE" "200"
+check_equal "copy read over REST as free" "$(copy_field show_as)" "free"
+CODE=$(req "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_equal "event of the organizer still shown as busy" "$(extract '.data.show_as')" "busy"
+tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+tb_check_some "copy shown as free in Thunderbird" "transp=TRANSPARENT" details "$DAV$PERSONAL" "Transparent $RUN"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events of the invitation by $OTHER" "$CODE" "200"
+
 # -- END -----------------------------------------------------------------------
 
-step "46. Delete - test calendar"
+step "47. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then
