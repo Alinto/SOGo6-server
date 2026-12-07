@@ -15,21 +15,25 @@ from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.dav.resource.DavRootResource import DavRootResource
+from app.dav.serializer.CalCalendarDeserializerDavProps import CalCalendarDeserializerDavProps
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
 from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
+from app.manager.dav.protocol.model.DavProps import DavProps
+from app.module.calendar.model.CalCalendar import CalCalendar
+from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 # Names found by the interface, the default calendar by "personal" and by its key
 CALENDARS = {
-    "personal": {"{DAV:}displayname": "Personal"},
-    "k-default": {"{DAV:}displayname": "Personal"},
-    "k-work": {"{DAV:}displayname": "Work"},
+    "personal": DavProps(values={"{DAV:}displayname": "Personal"}),
+    "k-default": DavProps(values={"{DAV:}displayname": "Personal"}),
+    "k-work": DavProps(values={"{DAV:}displayname": "Work"}),
 }
 # Objects found by the interface, by calendar and name
 OBJECTS = {
-    ("personal", "k-event.ics"): {"{DAV:}getetag": '"v1"'},
-    ("k-default", "k-event.ics"): {"{DAV:}getetag": '"v1"'},
+    ("personal", "k-event.ics"): DavProps(values={"{DAV:}getetag": '"v1"'}),
+    ("k-default", "k-event.ics"): DavProps(values={"{DAV:}getetag": '"v1"'}),
 }
 
 
@@ -43,11 +47,13 @@ class FakeCalendarInterface:
         user_domain_settings,
         cache,
         calendar_serializer,
+        calendar_deserializer,
         events_serializer,
         default_calendar_name,
     ):
         self.built_with = (process_setting, user, cache)
         self.calendar_serializer = calendar_serializer
+        self.calendar_deserializer = calendar_deserializer
         self.events_serializer = events_serializer
         self.default_calendar_name = default_calendar_name
         FakeCalendarInterface.instances.append(self)
@@ -107,6 +113,15 @@ def test_interface_built_from_context():
     assert isinstance(interface.calendar_serializer, CalCalendarSerializerDavProps)
     assert isinstance(interface.events_serializer, CalEventsSerializerDavProps)
     assert interface.default_calendar_name == "personal"
+
+
+def test_interface_writes_the_calendars_of_the_user():
+    DavResourceResolver.resolve(path="", context=CONTEXT)
+    interface = FakeCalendarInterface.instances[0]
+    assert isinstance(interface.calendar_deserializer, CalCalendarDeserializerDavProps)
+    owned = CalCalendar(user_uid="alice@example.org", name="Work", permissions=CalendarPermissions.owner())
+    privileges = interface.calendar_serializer.serialize(owned).values["{DAV:}current-user-privilege-set"]
+    assert "{DAV:}write-properties" in privileges.privileges
 
 
 @pytest.mark.parametrize("name", ["personal", "k-default"])

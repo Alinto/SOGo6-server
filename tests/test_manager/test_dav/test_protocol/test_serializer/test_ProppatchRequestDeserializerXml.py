@@ -2,60 +2,93 @@
 
 import pytest
 
-from app.manager.dav.protocol.model.DavPropertyUpdate import DavPropertyUpdate
+from app.manager.dav.protocol.model.DavProps import DavProps
+from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
 from app.manager.dav.protocol.model.ProppatchRequest import ProppatchRequest
 from app.manager.dav.protocol.serializer.ProppatchRequestDeserializerXml import ProppatchRequestDeserializerXml
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
+DISPLAYNAME = "{DAV:}displayname"
 COLOR = "{http://apple.com/ns/ical/}calendar-color"
+DESCRIPTION = "{urn:ietf:params:xml:ns:caldav}calendar-description"
 TRANSP = "{urn:ietf:params:xml:ns:caldav}schedule-calendar-transp"
 
 _deserializer = ProppatchRequestDeserializerXml()
 
+
+def _body(instructions):
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:A="http://apple.com/ns/ical/" '
+        b'xmlns:C="urn:ietf:params:xml:ns:caldav">' + instructions + b"</D:propertyupdate>"
+    )
+
+
 # ========== Tests for deserialize ==========
 
 
-def test_set_and_remove_in_document_order():
-    body = (
-        b'<?xml version="1.0" encoding="utf-8"?>'
-        b'<D:propertyupdate xmlns:D="DAV:" xmlns:A="http://apple.com/ns/ical/">'
+def test_set_and_remove():
+    body = _body(
         b"<D:set><D:prop><D:displayname>Work</D:displayname><A:calendar-color>#FF2968FF</A:calendar-color></D:prop>"
-        b"</D:set>"
-        b"<D:remove><D:prop><A:calendar-color/></D:prop></D:remove>"
-        b"</D:propertyupdate>"
+        b"</D:set><D:remove><D:prop><C:calendar-description/></D:prop></D:remove>"
     )
     assert _deserializer.deserialize(body) == ProppatchRequest(
-        updates=(
-            DavPropertyUpdate(name="{DAV:}displayname", text="Work"),
-            DavPropertyUpdate(name=COLOR, text="#FF2968FF"),
-            DavPropertyUpdate(name=COLOR, remove=True),
-        )
+        props=DavProps(values={DISPLAYNAME: "Work", COLOR: "#FF2968FF"}, removed=frozenset({DESCRIPTION}))
     )
 
 
-def test_value_with_elements():
-    body = (
-        b'<propertyupdate xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-        b"<set><prop><C:schedule-calendar-transp><C:transparent/></C:schedule-calendar-transp></prop></set>"
-        b"</propertyupdate>"
+def test_last_instruction_wins():
+    body = _body(
+        b"<D:set><D:prop><A:calendar-color>#FF2968</A:calendar-color></D:prop></D:set>"
+        b"<D:remove><D:prop><A:calendar-color/><D:displayname/></D:prop></D:remove>"
+        b"<D:set><D:prop><D:displayname>Work</D:displayname></D:prop></D:set>"
     )
-    assert _deserializer.deserialize(body) == ProppatchRequest(
-        updates=(DavPropertyUpdate(name=TRANSP, elements=("{urn:ietf:params:xml:ns:caldav}transparent",)),)
+    assert _deserializer.deserialize(body).props == DavProps(values={DISPLAYNAME: "Work"}, removed=frozenset({COLOR}))
+
+
+def test_value_read_in_its_type():
+    body = _body(
+        b"<D:set><D:prop><C:schedule-calendar-transp><C:transparent/></C:schedule-calendar-transp></D:prop></D:set>"
     )
+    assert _deserializer.deserialize(body).props.values == {TRANSP: DavScheduleTransp(opaque=False)}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # A transparency neither opaque nor transparent, and a text holding elements
+        b"<C:schedule-calendar-transp/>",
+        b"<D:displayname>Work<D:href>/a</D:href></D:displayname>",
+    ],
+)
+def test_value_not_readable_refused(value):
+    body = _body(b"<D:set><D:prop>" + value + b"<A:calendar-color>#FF2968</A:calendar-color></D:prop></D:set>")
+    proppatch = _deserializer.deserialize(body)
+    assert list(proppatch.refused.values()) == [err.ERROR_DAV_PROPERTY_VALUE_INVALID]
+    # The property refused is neither set nor removed
+    assert proppatch.props == DavProps(values={COLOR: "#FF2968"})
+
+
+def test_value_refused_not_taken_again():
+    # The body is refused: a valid value of the property afterwards does not make it written
+    body = _body(
+        b"<D:set><D:prop><C:schedule-calendar-transp/></D:prop></D:set>"
+        b"<D:set><D:prop><C:schedule-calendar-transp><C:opaque/></C:schedule-calendar-transp></D:prop></D:set>"
+    )
+    proppatch = _deserializer.deserialize(body)
+    assert proppatch.refused == {TRANSP: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
+    assert proppatch.props == DavProps()
 
 
 def test_cdata_value():
-    body = (
-        b'<propertyupdate xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><set><prop>'
-        b"<C:calendar-timezone><![CDATA[BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n]]></C:calendar-timezone>"
-        b"</prop></set></propertyupdate>"
+    body = _body(
+        b"<D:set><D:prop><C:calendar-timezone><![CDATA[BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n]]></C:calendar-timezone>"
+        b"</D:prop></D:set>"
     )
-    assert _deserializer.deserialize(body).updates == (
-        DavPropertyUpdate(
-            name="{urn:ietf:params:xml:ns:caldav}calendar-timezone", text="BEGIN:VCALENDAR\nEND:VCALENDAR\n"
-        ),
-    )
+    assert _deserializer.deserialize(body).props.values == {
+        "{urn:ietf:params:xml:ns:caldav}calendar-timezone": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+    }
 
 
 def test_unknown_elements_ignored():
@@ -63,7 +96,7 @@ def test_unknown_elements_ignored():
         b'<propertyupdate xmlns="DAV:" xmlns:X="urn:example"><X:unknown/>'
         b"<set><prop><displayname>Work</displayname></prop></set></propertyupdate>"
     )
-    assert _deserializer.deserialize(body).updates == (DavPropertyUpdate(name="{DAV:}displayname", text="Work"),)
+    assert _deserializer.deserialize(body).props == DavProps(values={DISPLAYNAME: "Work"})
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
+from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 
 # Value of a property: the text of a text property, or a value written as child elements
@@ -21,6 +22,7 @@ DavPropValue = (
     | DavPrivilegeSet
     | DavSupportedPrivilegeSet
     | DavReportSet
+    | DavScheduleTransp
 )
 
 

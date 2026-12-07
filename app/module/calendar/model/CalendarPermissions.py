@@ -11,7 +11,8 @@ class CalendarPermissions:
     """Permission set for a user on a specific calendar, per visibility class.
 
     Each visibility class (public, confidential, private) has an independent
-    share level. can_create and can_delete are calendar-wide flags.
+    share level. can_create and can_delete are calendar-wide flags. can_edit_calendar lets the user change the calendar
+    itself, its name or its color: only its owner, as they are the same for every user who sees it.
     """
 
     public_level: CalendarShareLevel
@@ -19,6 +20,7 @@ class CalendarPermissions:
     private_level: CalendarShareLevel
     can_create: bool
     can_delete: bool
+    can_edit_calendar: bool = False
 
     @staticmethod
     def owner() -> CalendarPermissions:
@@ -29,6 +31,7 @@ class CalendarPermissions:
             private_level=CalendarShareLevel.MODIFY,
             can_create=True,
             can_delete=True,
+            can_edit_calendar=True,
         )
 
     @staticmethod

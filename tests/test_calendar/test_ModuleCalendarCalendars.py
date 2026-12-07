@@ -2,12 +2,16 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.auth.User import User
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 
 def _build_module():
@@ -48,3 +52,27 @@ def test_get_all_owned_calendars():
     assert cal.permissions == CalendarPermissions.owner()
     module._sources.get_all_owned.assert_called_once_with("alice@example.com")
     module._sources.get_all.assert_not_called()
+
+
+# ========== Tests for update_calendar ==========
+
+
+def test_update_calendar():
+    module = _build_module()
+    cal = CalCalendar(user_uid="alice@example.com", name="Personal", key="cal-k", source_type=CalendarSourceType.LOCAL)
+    source = _source(cal)
+    module._sources.get_by_key.return_value = source
+    renamed = CalCalendar(user_uid="alice@example.com", name="Mine", key="cal-k")
+    assert module.update_calendar(User("alice@example.com"), "cal-k", renamed) == renamed
+    source.update_calendar.assert_called_once_with(renamed)
+
+
+def test_update_shared_calendar_refused():
+    module = _build_module()
+    cal = CalCalendar(user_uid="bob@example.com", name="Team", key="cal-k", source_type=CalendarSourceType.LOCAL)
+    source = _source(cal)
+    module._sources.get_by_key.return_value = source
+    with pytest.raises(RequestException) as ex:
+        module.update_calendar(User("alice@example.com"), "cal-k", CalCalendar(user_uid="bob@example.com", name="Mine"))
+    assert ex.value.error is err.ERROR_CALENDAR_ACCESS_DENIED
+    source.update_calendar.assert_not_called()

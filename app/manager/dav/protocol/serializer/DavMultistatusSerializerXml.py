@@ -8,6 +8,8 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from app.manager.dav.protocol.DavHref import DavHref
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_COMP,
+    CALDAV_OPAQUE,
+    CALDAV_TRANSPARENT,
     DAV_ABSTRACT,
     DAV_DESCRIPTION,
     DAV_DESCRIPTION_LANGUAGE,
@@ -30,6 +32,7 @@ from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
+from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 from app.utils.serializer.Serializer import Serializer
 
@@ -102,6 +105,8 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
                 DavMultistatusSerializerXml._append_supported_privilege(parent=prop, supported=supported)
         elif isinstance(value, DavReportSet):
             prop.extend(DavMultistatusSerializerXml._write_supported_report(report) for report in value.reports)
+        elif isinstance(value, DavScheduleTransp):
+            SubElement(prop, CALDAV_OPAQUE if value.opaque else CALDAV_TRANSPARENT)
         else:
             prop.text = DavMultistatusSerializerXml._FORBIDDEN_CHARS.sub("", value)
         return prop

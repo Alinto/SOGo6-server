@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavProps import DavProps
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
     from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 
@@ -40,7 +41,7 @@ class DavCalendarObjectResource(DavResource):
         account: DavAccount,
         calendar_name: str,
         object_name: str,
-        properties: dict[str, DavPropValue],
+        properties: DavProps,
         calendar_interface: InterfaceDavCalendar,
     ) -> None:
         super().__init__(
@@ -49,7 +50,7 @@ class DavCalendarObjectResource(DavResource):
         )
         self._calendar_name: str = calendar_name
         self._object_name: str = object_name
-        self._properties: dict[str, DavPropValue] = properties
+        self._properties: DavProps = properties
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def content(self) -> DavContent:
@@ -58,7 +59,9 @@ class DavCalendarObjectResource(DavResource):
             calendar_name=self._calendar_name, object_name=self._object_name
         )
         return DavContent(
-            body=ics.encode("utf-8"), content_type=DAV_CALENDAR_CONTENT_TYPE, etag=str(self._properties[DAV_GETETAG])
+            body=ics.encode("utf-8"),
+            content_type=DAV_CALENDAR_CONTENT_TYPE,
+            etag=str(self._properties.values[DAV_GETETAG]),
         )
 
     def calendar_data(self, expand: DavTimeRange | None) -> str | None:
@@ -113,7 +116,7 @@ class DavCalendarObjectResource(DavResource):
         """
         if not isinstance(query, CalendarQueryRequest):
             raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)
-        matching: dict[str, dict[str, DavPropValue]] = self._calendar_interface.get_all_events_matching(
+        matching: dict[str, DavProps] = self._calendar_interface.get_all_events_matching(
             calendar_name=self._calendar_name,
             calendar_filter=query.calendar_filter,
             timezone_ics=query.timezone,
@@ -133,7 +136,7 @@ class DavCalendarObjectResource(DavResource):
         return DAV_OBJECT_REPORTS
 
     def _own_properties(self) -> dict[str, DavPropValue]:
-        return dict(self._properties)
+        return dict(self._properties.values)
 
     def _resource_types(self) -> tuple[str, ...]:
         return ()

@@ -14,6 +14,7 @@ from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPer
 from app.module.calendar.model.enums.CalendarShareLevel import CalendarShareLevel
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
+from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
@@ -127,6 +128,31 @@ def test_ics_calendar_is_read_only():
     assert perms.public_level == CalendarShareLevel.VIEW_ALL
     assert perms.can_create is False
     assert perms.can_delete is False
+
+
+def test_owner_edits_its_calendar():
+    engine = CalendarAclEngine()
+    for source_type in (CalendarSourceType.LOCAL, CalendarSourceType.ICS):
+        perms = engine.get_permissions(_make_cal(source_type), _make_calendar_user("alice@test"))
+        engine.check_permission(perms, CalendarPermissionAction.EDIT_CALENDAR)
+
+
+def test_shared_calendar_not_edited():
+    """Even with every right on its events: the properties of a calendar are the same for everyone who sees it."""
+    share = MagicMock()
+    share.to_calendar_permissions.return_value = _perms(
+        public=CalendarShareLevel.MODIFY,
+        confidential=CalendarShareLevel.MODIFY,
+        private=CalendarShareLevel.MODIFY,
+        can_create=True,
+        can_delete=True,
+    )
+    engine = CalendarAclEngine(share=share)
+    perms = engine.get_permissions(_make_cal(), _make_calendar_user("bob@test", owner_uid="alice@test"))
+    engine.check_permission(perms, CalendarPermissionAction.MODIFY)
+    with pytest.raises(RequestException) as ex:
+        engine.check_permission(perms, CalendarPermissionAction.EDIT_CALENDAR)
+    assert ex.value.error is err.ERROR_CALENDAR_ACCESS_DENIED
 
 
 # ========== populate_permissions ==========

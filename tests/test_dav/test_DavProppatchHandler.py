@@ -14,8 +14,8 @@ from app.dav.model.DavRequest import DavRequest
 from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
-from app.manager.dav.protocol.model.DavPropertyUpdate import DavPropertyUpdate
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.ProppatchRequest import ProppatchRequest
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -25,12 +25,9 @@ CALENDAR = PRINCIPAL + "Calendar/personal/"
 DISPLAYNAME = "{DAV:}displayname"
 COLOR = "{http://apple.com/ns/ical/}calendar-color"
 ORDER = "{http://apple.com/ns/ical/}calendar-order"
-UPDATES = (
-    DavPropertyUpdate(name=DISPLAYNAME, text="Work"),
-    DavPropertyUpdate(name=COLOR, text="#FF2968FF"),
-    DavPropertyUpdate(name=DISPLAYNAME, remove=True),
-    DavPropertyUpdate(name=ORDER, text="2"),
-)
+DESCRIPTION = "{urn:ietf:params:xml:ns:caldav}calendar-description"
+TRANSP = "{urn:ietf:params:xml:ns:caldav}schedule-calendar-transp"
+PROPS = DavProps(values={DISPLAYNAME: "Work", COLOR: "#FF2968FF", ORDER: "2"}, removed=frozenset({DESCRIPTION}))
 
 
 class FakeProppatchDeserializer:
@@ -61,10 +58,10 @@ class FakeResource:
     def __init__(self, refused=None):
         self.path = CALENDAR
         self.refused = refused
-        self.updates = []
+        self.props = []
 
-    def update_properties(self, updates):
-        self.updates.append(updates)
+    def update_properties(self, props):
+        self.props.append(props)
         if self.refused:
             raise DavPropertyException(refused=self.refused)
 
@@ -105,18 +102,20 @@ def _resolving(monkeypatch, resource):
 def test_properties_written(monkeypatch):
     resource = FakeResource()
     _resolving(monkeypatch, resource)
-    response, multistatus = _process(ProppatchRequest(updates=UPDATES))
+    response, multistatus = _process(ProppatchRequest(props=PROPS))
     assert response.status == HTTPStatus.MULTI_STATUS
     assert response.headers == {"Content-Type": "application/xml; charset=utf-8"}
     assert response.body == b"<multistatus/>"
-    assert resource.updates == [UPDATES]
-    # A property set then removed is answered once, empty
-    assert multistatus.responses == (DavPropResponse(href=CALENDAR, found={DISPLAYNAME: "", COLOR: "", ORDER: ""}),)
+    assert resource.props == [PROPS]
+    # The properties set and removed, empty
+    assert multistatus.responses == (
+        DavPropResponse(href=CALENDAR, found={DISPLAYNAME: "", COLOR: "", ORDER: "", DESCRIPTION: ""}),
+    )
 
 
 def test_property_refused_fails_the_others(monkeypatch):
     _resolving(monkeypatch, FakeResource(refused={ORDER: err.ERROR_DAV_PROPERTY_NOT_WRITABLE}))
-    response, multistatus = _process(ProppatchRequest(updates=UPDATES))
+    response, multistatus = _process(ProppatchRequest(props=PROPS))
     assert response.status == HTTPStatus.MULTI_STATUS
     assert multistatus.responses == (
         DavPropResponse(
@@ -125,17 +124,38 @@ def test_property_refused_fails_the_others(monkeypatch):
                 DISPLAYNAME: HTTPStatus.FAILED_DEPENDENCY,
                 COLOR: HTTPStatus.FAILED_DEPENDENCY,
                 ORDER: HTTPStatus.FORBIDDEN,
+                DESCRIPTION: HTTPStatus.FAILED_DEPENDENCY,
             },
         ),
     )
 
 
+def test_value_refused_by_the_body(monkeypatch):
+    resource = FakeResource()
+    _resolving(monkeypatch, resource)
+    proppatch = ProppatchRequest(
+        props=DavProps(values={COLOR: "#FF2968"}), refused={TRANSP: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
+    )
+    _, multistatus = _process(proppatch)
+    # Nothing is written
+    assert not resource.props
+    assert multistatus.responses == (
+        DavPropResponse(href=CALENDAR, failed={COLOR: HTTPStatus.FAILED_DEPENDENCY, TRANSP: HTTPStatus.CONFLICT}),
+    )
+
+
 def test_resource_without_writable_property():
-    _, multistatus = _process(ProppatchRequest(updates=UPDATES))
+    _, multistatus = _process(ProppatchRequest(props=PROPS))
+    # The description the principal does not have is not refused: its removal is not an error
     assert multistatus.responses == (
         DavPropResponse(
             href=PRINCIPAL,
-            failed={DISPLAYNAME: HTTPStatus.FORBIDDEN, COLOR: HTTPStatus.FORBIDDEN, ORDER: HTTPStatus.FORBIDDEN},
+            failed={
+                DISPLAYNAME: HTTPStatus.FORBIDDEN,
+                COLOR: HTTPStatus.FORBIDDEN,
+                ORDER: HTTPStatus.FORBIDDEN,
+                DESCRIPTION: HTTPStatus.FAILED_DEPENDENCY,
+            },
         ),
     )
 
@@ -144,7 +164,7 @@ def test_resource_without_writable_property():
     "proppatch, path, error",
     [
         (None, "alice@example.org/", err.ERROR_DAV_XML_INVALID),
-        (ProppatchRequest(updates=UPDATES), "alice@example.org/Unknown/", err.ERROR_DAV_RESOURCE_NOT_FOUND),
+        (ProppatchRequest(props=PROPS), "alice@example.org/Unknown/", err.ERROR_DAV_RESOURCE_NOT_FOUND),
     ],
 )
 def test_request_refused(proppatch, path, error):
@@ -158,7 +178,7 @@ def test_refusal_logged_bounded(monkeypatch, caplog):
     refused = {name: err.ERROR_DAV_PROPERTY_NOT_WRITABLE for name in names}
     _resolving(monkeypatch, FakeResource(refused=refused))
     with caplog.at_level(logging.WARNING):
-        _process(ProppatchRequest(updates=tuple(DavPropertyUpdate(name=name, text="secret") for name in names)))
+        _process(ProppatchRequest(props=DavProps(values={name: "secret" for name in names})))
     assert "1000 properties" in caplog.text
     assert "'{urn:x\\n0}ppp" in caplog.text
     assert "secret" not in caplog.text

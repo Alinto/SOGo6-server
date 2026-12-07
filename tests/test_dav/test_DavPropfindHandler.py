@@ -14,6 +14,7 @@ from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
@@ -53,10 +54,10 @@ class FakeCalendarInterface:
         return {}
 
     def get_calendar(self, name):
-        return {DISPLAYNAME: "Personal"} if name == "personal" else None
+        return DavProps(values={DISPLAYNAME: "Personal"}) if name == "personal" else None
 
     def get_all_events(self, calendar_name, object_names=None):
-        return {"k-event.ics": {GETETAG: '"v1"'}}
+        return {"k-event.ics": DavProps(values={GETETAG: '"v1"'})}
 
 
 @pytest.fixture(autouse=True)

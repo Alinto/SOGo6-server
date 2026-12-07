@@ -150,8 +150,13 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return source.save_calendar(cal)
 
     def update_calendar(self, user: User, key: str, calendar: CalCalendar) -> CalCalendar:
-        """Persist an updated calendar. The source lookup also enforces existence."""
+        """Persist an updated calendar, for a user who edits it: its owner (CalendarPermissions.can_edit_calendar). The
+        source lookup also enforces existence.
+
+        :raises RequestException: ERROR_CALENDAR_ACCESS_DENIED for a calendar shared with the user
+        """
         source: CalendarSource = self.get_calendar(user, key)
+        self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.EDIT_CALENDAR)
         source.update_calendar(calendar)
         return calendar
 

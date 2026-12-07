@@ -84,6 +84,11 @@ CALDAV_COMP: str = "{urn:ietf:params:xml:ns:caldav}comp"
 CALENDARSERVER_GETCTAG: str = "{http://calendarserver.org/ns/}getctag"
 APPLE_ICAL_CALENDAR_COLOR: str = "{http://apple.com/ns/ical/}calendar-color"
 
+# Whether the objects of a calendar make its owner busy, and its two values (RFC 6638 section 9.1).
+CALDAV_SCHEDULE_CALENDAR_TRANSP: str = "{urn:ietf:params:xml:ns:caldav}schedule-calendar-transp"
+CALDAV_OPAQUE: str = "{urn:ietf:params:xml:ns:caldav}opaque"
+CALDAV_TRANSPARENT: str = "{urn:ietf:params:xml:ns:caldav}transparent"
+
 # Privileges of a resource (RFC 3744 sections 3, 5.3 and 5.4, RFC 4791 section 6.1).
 DAV_SUPPORTED_PRIVILEGE_SET: str = "{DAV:}supported-privilege-set"
 DAV_SUPPORTED_PRIVILEGE: str = "{DAV:}supported-privilege"

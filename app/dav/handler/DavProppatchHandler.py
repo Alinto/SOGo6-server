@@ -20,12 +20,14 @@ if TYPE_CHECKING:
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
     from app.manager.dav.protocol.model.ProppatchRequest import ProppatchRequest
+    from app.utils.errors import E
 
 
 class DavProppatchHandler(DavHandler):
     """Answer PROPPATCH by writing the properties of the resource of the path, all of them or none (RFC 4918 section
     9.2): a multistatus with every property 200, or with the status of each property refused and 424 for the others.
-    Every resource serves it, and refuses each property it does not write (see DavResource.update_properties). A
+    A value the body holds that is not one of its property is refused before the resource is written. Every resource
+    serves it, and refuses each property it does not write (see DavResource.update_properties). A
     property refused with 403 is not told protected (DAV:cannot-modify-protected-property): its 403 is the one of a
     property the server does not let the client alter. The log gives the number of properties refused and the first
     names, never their values.
@@ -55,27 +57,34 @@ class DavProppatchHandler(DavHandler):
         """
         proppatch: ProppatchRequest = self._deserializer.deserialize(request.body)
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
-        # A property set or removed several times is answered once
-        names: tuple[str, ...] = tuple(dict.fromkeys(update.name for update in proppatch.updates))
+        names: tuple[str, ...] = (
+            *proppatch.props.values,
+            *sorted(proppatch.props.removed),
+            *proppatch.refused,
+        )
+        refused: dict[str, E] = proppatch.refused
+        if not refused:
+            try:
+                resource.update_properties(proppatch.props)
+            except DavPropertyException as ex:
+                refused = ex.refused
         response: DavPropResponse = DavPropResponse(href=resource.path, found={name: "" for name in names})
-        try:
-            resource.update_properties(proppatch.updates)
-        except DavPropertyException as ex:
+        if refused:
             first: list[tuple[str, str]] = [
                 (name[: DavProppatchHandler._LOGGED_NAME_CHARS], error.c)
-                for name, error in list(ex.refused.items())[: DavProppatchHandler._LOGGED_NAMES]
+                for name, error in list(refused.items())[: DavProppatchHandler._LOGGED_NAMES]
             ]
             logger_dav.warning(
                 "PROPPATCH %s%s refused for %d properties, the first ones: %r",
                 request.root,
                 request.path,
-                len(ex.refused),
+                len(refused),
                 first,
             )
             response = DavPropResponse(
                 href=resource.path,
                 failed={
-                    name: HTTPStatus(ex.refused[name].h) if name in ex.refused else HTTPStatus.FAILED_DEPENDENCY
+                    name: HTTPStatus(refused[name].h) if name in refused else HTTPStatus.FAILED_DEPENDENCY
                     for name in names
                 },
             )

@@ -9,6 +9,7 @@ from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
+from app.dav.serializer.CalCalendarDeserializerDavProps import CalCalendarDeserializerDavProps
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
 from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.dav.model.DavContext import DavContext
     from app.dav.resource.DavResource import DavResource
-    from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavProps import DavProps
 
 
 class DavResourceResolver:
@@ -27,8 +28,8 @@ class DavResourceResolver:
 
     The calendar interface is built for every request from its context: the root and the principal need it to
     build their members, down to the home of the calendars. It is given the choices of the DAV server: the
-    serializers of the properties of a calendar and of a calendar object, and the name of the default calendar in
-    the paths.
+    serializers of the properties of a calendar and of a calendar object, the deserializer of the properties of a
+    calendar, and the name of the default calendar in the paths.
     """
 
     @staticmethod
@@ -54,6 +55,7 @@ class DavResourceResolver:
             user_domain_settings=context.user_domain_settings,
             cache=context.cache,
             calendar_serializer=CalCalendarSerializerDavProps(),
+            calendar_deserializer=CalCalendarDeserializerDavProps(),
             events_serializer=CalEventsSerializerDavProps(),
             default_calendar_name=DAV_DEFAULT_COLLECTION,
         )
@@ -104,7 +106,7 @@ class DavResourceResolver:
                 account=account, calendar_name=segments[0], path=path
             )
             if object_name is not None:
-                object_properties: dict[str, DavPropValue] | None = calendar_interface.get_event(
+                object_properties: DavProps | None = calendar_interface.get_event(
                     calendar_name=segments[0], object_name=object_name
                 )
                 if object_properties is not None:

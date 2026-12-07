@@ -11,6 +11,7 @@ from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
+from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 from app.manager.dav.protocol.serializer.DavMultistatusSerializerXml import DavMultistatusSerializerXml
@@ -199,4 +200,21 @@ def test_failed_properties_one_propstat_per_status():
         b"<D:status>HTTP/1.1 424 Failed Dependency</D:status></D:propstat>"
         b"<D:propstat><D:prop><D:getetag /></D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat>"
         b"</D:response></D:multistatus>"
+    )
+
+
+def test_schedule_transp():
+    transp = "{urn:ietf:params:xml:ns:caldav}schedule-calendar-transp"
+    body = _serialize(
+        DavPropResponse(href="/dav/a/Calendar/personal/", found={transp: DavScheduleTransp(opaque=True)}),
+        DavPropResponse(href="/dav/a/Calendar/k-work/", found={transp: DavScheduleTransp(opaque=False)}),
+    )
+    assert body == (
+        DECLARATION + b'<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+        b"<D:response><D:href>/dav/a/Calendar/personal/</D:href><D:propstat><D:prop>"
+        b"<C:schedule-calendar-transp><C:opaque /></C:schedule-calendar-transp>"
+        b"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        b"<D:response><D:href>/dav/a/Calendar/k-work/</D:href><D:propstat><D:prop>"
+        b"<C:schedule-calendar-transp><C:transparent /></C:schedule-calendar-transp>"
+        b"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
     )

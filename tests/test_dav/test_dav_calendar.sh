@@ -663,7 +663,7 @@ check_contains "members" "$(hrefs)" "${HOME_PATH}personal/"
 check_equal "resourcetype" "$(prop_names "$CAL_PATH" resourcetype)" "D:collection C:calendar"
 
 step "13. Calendars - properties"
-info "The properties clients show or need to sync. The objects are written, not the properties of the calendar."
+info "The properties clients show or need to sync. Its owner writes the objects and the properties of the calendar."
 
 CODE=$(propfind "$CAL_PATH" 0 D:displayname C:calendar-description IC:calendar-color CS:getctag \
     C:supported-calendar-component-set C:calendar-timezone D:current-user-privilege-set C:max-resource-size)
@@ -675,7 +675,7 @@ check_contains "components" "$(xpath "//*[local-name()='comp']/@name" | tr '\n' 
 check_contains "components" "$(xpath "//*[local-name()='comp']/@name" | tr '\n' ' ')" 'name="VTODO"'
 check_contains "calendar-timezone" "$(prop "$CAL_PATH" calendar-timezone)" "TZID:Europe/Paris"
 PRIVILEGES=$(prop_names "$CAL_PATH" current-user-privilege-set | tr ' ' '\n' | grep -v '^D:privilege$' | tr '\n' ' ')
-check_equal "privileges" "$PRIVILEGES" "D:read C:read-free-busy D:write-content D:bind D:unbind "
+check_equal "privileges" "$PRIVILEGES" "D:read C:read-free-busy D:write D:write-properties D:write-content D:bind D:unbind "
 check_equal "max-resource-size" "$(prop "$CAL_PATH" max-resource-size)" "1048576"
 CTAG_EMPTY=$(prop "$CAL_PATH" getctag)
 [ -n "$CTAG_EMPTY" ] && ok "getctag is set ($CTAG_EMPTY)" || fail "getctag is empty"
@@ -2076,9 +2076,67 @@ fi
 CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
 check_code "DELETE /events of the series by $OTHER" "$CODE" "200"
 
+step "48. Properties of a calendar"
+info "PROPPATCH writes the name, the color (without the alpha of Apple), the description, the time zone (an IANA one) and the transparency of a calendar, read by the REST API as well. All of them or none: a property refused gets its status, 403 or 409, the others 424."
+
+CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Renamed &amp; checked</D:displayname><IC:calendar-color>#FF2968FF</IC:calendar-color><C:calendar-description>Written over DAV</C:calendar-description><C:schedule-calendar-transp><C:transparent/></C:schedule-calendar-transp></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the calendar, as Apple sends it" "$CODE" "207"
+check_contains "displayname" "$(prop_status "$CAL_PATH" displayname)" "200"
+check_contains "calendar-color" "$(prop_status "$CAL_PATH" calendar-color)" "200"
+CODE=$(propfind "$CAL_PATH" 0 D:displayname IC:calendar-color C:calendar-description C:schedule-calendar-transp)
+check_equal "displayname" "$(prop "$CAL_PATH" displayname)" "Renamed & checked"
+check_equal "calendar-color, without alpha" "$(prop "$CAL_PATH" calendar-color)" "#FF2968"
+check_equal "calendar-description" "$(prop "$CAL_PATH" calendar-description)" "Written over DAV"
+check_equal "schedule-calendar-transp" "$(prop_names "$CAL_PATH" schedule-calendar-transp)" "C:transparent"
+CODE=$(req "$BASE/calendars/$CAL_KEY" -H "$H_AUTH")
+check_code "GET /calendars of the calendar" "$CODE" "200"
+check_equal "name over REST" "$(body | jq -r '.data.name')" "Renamed & checked"
+check_equal "color over REST" "$(body | jq -r '.data.color')" "#FF2968"
+check_equal "out of the free busy time over REST" "$(body | jq -r '.data.include_in_freebusy')" "false"
+
+NEW_YORK="BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//SOGo//DAV tests//EN
+BEGIN:VTIMEZONE
+TZID:America/New_York
+BEGIN:STANDARD
+DTSTART:19701101T020000
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+END:STANDARD
+END:VTIMEZONE
+END:VCALENDAR"
+CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" --data-binary "<D:propertyupdate $XMLNS><D:set><D:prop><C:calendar-timezone>$NEW_YORK</C:calendar-timezone></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the time zone" "$CODE" "207"
+check_contains "calendar-timezone" "$(prop_status "$CAL_PATH" calendar-timezone)" "200"
+CODE=$(propfind "$CAL_PATH" 0 C:calendar-timezone)
+check_contains "calendar-timezone" "$(prop "$CAL_PATH" calendar-timezone)" "TZID:America/New_York"
+CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" --data-binary "<D:propertyupdate $XMLNS><D:set><D:prop><C:calendar-timezone>${NEW_YORK/America\/New_York/US-Eastern}</C:calendar-timezone></D:prop></D:set></D:propertyupdate>")
+check_contains "a time zone that is not an IANA one" "$(prop_status "$CAL_PATH" calendar-timezone)" "409"
+
+CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Not written</D:displayname><IC:calendar-color>red</IC:calendar-color><IC:calendar-order>2</IC:calendar-order></D:prop></D:set><D:remove><D:prop><CS:getctag/></D:prop></D:remove></D:propertyupdate>")
+check_code "PROPPATCH with properties refused" "$CODE" "207"
+check_contains "color that is not one" "$(prop_status "$CAL_PATH" calendar-color)" "409"
+check_contains "calendar-order, not stored" "$(prop_status "$CAL_PATH" calendar-order)" "403"
+check_contains "getctag, protected" "$(prop_status "$CAL_PATH" getctag)" "403"
+check_contains "displayname, valid" "$(prop_status "$CAL_PATH" displayname)" "424"
+CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:remove><D:prop><D:displayname/></D:prop></D:remove></D:propertyupdate>")
+check_contains "the name, required, not removed" "$(prop_status "$CAL_PATH" displayname)" "403"
+CODE=$(propfind "$CAL_PATH" 0 D:displayname)
+check_equal "nothing written" "$(prop "$CAL_PATH" displayname)" "Renamed & checked"
+
+CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:remove><D:prop><IC:calendar-color/><C:calendar-description/><C:calendar-timezone/><C:schedule-calendar-transp/><IC:calendar-order/></D:prop></D:remove></D:propertyupdate>")
+check_code "PROPPATCH removing the properties" "$CODE" "207"
+check_contains "calendar-order, absent, not an error" "$(prop_status "$CAL_PATH" calendar-order)" "200"
+CODE=$(propfind "$CAL_PATH" 0 IC:calendar-color C:calendar-description C:calendar-timezone C:schedule-calendar-transp)
+check_contains "no color" "$(prop_status "$CAL_PATH" calendar-color)" "404"
+check_contains "no description" "$(prop_status "$CAL_PATH" calendar-description)" "404"
+check_contains "time zone back to UTC" "$(prop "$CAL_PATH" calendar-timezone)" "TZID:UTC"
+check_equal "opaque again" "$(prop_names "$CAL_PATH" schedule-calendar-transp)" "C:opaque"
+
 # -- END -----------------------------------------------------------------------
 
-step "48. Delete - test calendar"
+step "49. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

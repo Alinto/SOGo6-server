@@ -11,6 +11,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_READ_FREE_BUSY,
     DAV_BIND,
     DAV_COLLECTION,
+    DAV_CURRENT_USER_PRIVILEGE_SET,
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
     DAV_UNBIND,
@@ -19,6 +20,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_WRITE_PROPERTIES,
 )
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 from app.utils import errors as err
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
 
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.manager.dav.protocol.model.DavProps import DavProps
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
 
@@ -71,12 +74,12 @@ class DavCalendarResource(DavResource):
         self,
         account: DavAccount,
         name: str,
-        properties: dict[str, DavPropValue],
+        properties: DavProps,
         calendar_interface: InterfaceDavCalendar,
     ) -> None:
         super().__init__(path=DavPath.calendar(account=account, name=name), account=account)
         self._name: str = name
-        self._properties: dict[str, DavPropValue] = properties
+        self._properties: DavProps = properties
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def children(self) -> list[DavResource]:
@@ -141,6 +144,32 @@ class DavCalendarResource(DavResource):
                 raise
             raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_BIND) from ex
 
+    def update_properties(self, props: DavProps) -> None:
+        """Write the properties of the calendar a PROPPATCH sets and removes, all of them or none (see
+        InterfaceDavCalendar.update_calendar). The calendar module checks the rights; the request is refused before for
+        a user not granted DAV:write-properties among the privileges served (see
+        CalendarPermissionsSerializerDavProps), as a subscription. The removal of a property it does not have is left
+        out.
+
+        :raises DavPrivilegeException: for a user not granted DAV:write-properties, or refused by the calendar module,
+            naming this privilege on the calendar (RFC 3744 section 7.1.1)
+        :raises DavPropertyException: naming each property refused
+        """
+        privileges: DavPropValue | None = self._properties.values.get(DAV_CURRENT_USER_PRIVILEGE_SET)
+        if not isinstance(privileges, DavPrivilegeSet) or DAV_WRITE_PROPERTIES not in privileges.privileges:
+            raise DavPrivilegeException(
+                error=err.ERROR_CALENDAR_ACCESS_DENIED, href=self.path, privilege=DAV_WRITE_PROPERTIES
+            )
+        present: DavProps = self._without_absent_removals(props)
+        if not (present.values or present.removed):
+            return
+        try:
+            self._calendar_interface.update_calendar(calendar_name=self._name, props=present)
+        except RequestException as ex:
+            if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
+                raise
+            raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_WRITE_PROPERTIES) from ex
+
     def free_busy_ics(self, start: datetime | None, end: datetime | None, objects: bool) -> str:
         """Return the VCALENDAR of the busy time of the calendar over a time range, a bound None being open, without
         busy time when its objects are not asked (Depth 0)."""
@@ -148,7 +177,7 @@ class DavCalendarResource(DavResource):
             calendar_name=self._name, start=start, end=end, objects=objects
         )
 
-    def _calendar_object(self, object_name: str, properties: dict[str, DavPropValue]) -> DavCalendarObjectResource:
+    def _calendar_object(self, object_name: str, properties: DavProps) -> DavCalendarObjectResource:
         """Return an object of the calendar, from its name and its properties."""
         return DavCalendarObjectResource(
             account=self._account,
@@ -168,7 +197,7 @@ class DavCalendarResource(DavResource):
 
     def _own_properties(self) -> dict[str, DavPropValue]:
         """Return the properties of the calendar, then the privileges defined on it."""
-        properties: dict[str, DavPropValue] = dict(self._properties)
+        properties: dict[str, DavPropValue] = dict(self._properties.values)
         properties[DAV_SUPPORTED_PRIVILEGE_SET] = DavCalendarResource._SUPPORTED_PRIVILEGES
         return properties
 

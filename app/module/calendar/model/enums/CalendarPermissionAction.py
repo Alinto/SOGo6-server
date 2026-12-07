@@ -11,3 +11,4 @@ class CalendarPermissionAction(Enum):
     MODIFY = "modify"
     CREATE = "create"
     DELETE = "delete"
+    EDIT_CALENDAR = "edit_calendar"

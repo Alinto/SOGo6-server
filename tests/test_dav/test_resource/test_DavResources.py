@@ -20,7 +20,8 @@ from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
-from app.manager.dav.protocol.model.DavPropertyUpdate import DavPropertyUpdate
+from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
+from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
@@ -38,8 +39,10 @@ COLLECTION = "{DAV:}collection"
 CURRENT_USER_PRINCIPAL = "{DAV:}current-user-principal"
 PRINCIPAL_URL = "{DAV:}principal-URL"
 ADDRESSBOOK_HOME_SET = "{urn:ietf:params:xml:ns:carddav}addressbook-home-set"
-DEFAULT_CALENDAR = {"{DAV:}displayname": "Personal"}
-WORK_CALENDAR = {"{DAV:}displayname": "Work", "{urn:ietf:params:xml:ns:caldav}calendar-timezone": "VTIMEZONE"}
+DEFAULT_CALENDAR = DavProps(values={"{DAV:}displayname": "Personal"})
+WORK_CALENDAR = DavProps(
+    values={"{DAV:}displayname": "Work", "{urn:ietf:params:xml:ns:caldav}calendar-timezone": "VTIMEZONE"}
+)
 CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 SUPPORTED_REPORT_SET = "{DAV:}supported-report-set"
 EXPAND_PROPERTY = "{DAV:}expand-property"
@@ -55,7 +58,7 @@ QUERY = CalendarQueryRequest(
     calendar_filter=CalendarFilter(component="VEVENT"),
     timezone="BEGIN:VCALENDAR",
 )
-EVENT = {"{DAV:}getcontenttype": "text/calendar; charset=utf-8", "{DAV:}getetag": '"v1"'}
+EVENT = DavProps(values={"{DAV:}getcontenttype": "text/calendar; charset=utf-8", "{DAV:}getetag": '"v1"'})
 
 
 class FakeCalendarInterface:
@@ -107,6 +110,10 @@ class FakeCalendarInterface:
         self._refuse()
         self.written.append(("update", calendar_name, object_name, body))
 
+    def update_calendar(self, calendar_name, props):
+        self._refuse()
+        self.written.append(("properties", calendar_name, props))
+
     def _refuse(self):
         if self.error is not None:
             raise RequestException(error=self.error)
@@ -148,7 +155,7 @@ def test_principal():
         PRINCIPAL_URL: DavHrefs(hrefs=(PRINCIPAL,)),
         "{urn:ietf:params:xml:ns:caldav}calendar-home-set": DavHrefs(hrefs=(PRINCIPAL + "Calendar/",)),
         ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(PRINCIPAL + "Contacts/",)),
-        **UserSerializerDavProps().serialize(USER),
+        **UserSerializerDavProps().serialize(USER).values,
     }
     assert [child.path for child in principal.children()] == [PRINCIPAL + "Calendar/", PRINCIPAL + "Contacts/"]
 
@@ -192,7 +199,7 @@ def test_calendar():
     assert calendar.properties() == {
         "{DAV:}resourcetype": DavResourceType(types=(COLLECTION, "{urn:ietf:params:xml:ns:caldav}calendar")),
         CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
-        **WORK_CALENDAR,
+        **WORK_CALENDAR.values,
         "{DAV:}supported-privilege-set": DavSupportedPrivilegeSet(
             privileges=(
                 DavSupportedPrivilege(
@@ -225,7 +232,7 @@ def test_calendar():
 
 def test_calendar_free_busy():
     calendar = DavCalendarResource(
-        account=ACCOUNT, name="personal", properties={}, calendar_interface=FakeCalendarInterface()
+        account=ACCOUNT, name="personal", properties=DavProps(), calendar_interface=FakeCalendarInterface()
     )
     start, end = datetime(2026, 11, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc)
     assert calendar.free_busy_ics(start=start, end=end, objects=True) == "VFREEBUSY personal 2026-2027 True"
@@ -233,7 +240,9 @@ def test_calendar_free_busy():
 
 def test_calendar_lists_objects():
     interface = FakeCalendarInterface(objects={"k-event.ics": EVENT, "k-task.ics": EVENT})
-    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
+    calendar = DavCalendarResource(
+        account=ACCOUNT, name="personal", properties=DavProps(), calendar_interface=interface
+    )
     assert [child.path for child in calendar.children()] == [
         PRINCIPAL + "Calendar/personal/k-event.ics",
         PRINCIPAL + "Calendar/personal/k-task.ics",
@@ -243,7 +252,9 @@ def test_calendar_lists_objects():
 
 def test_calendar_resources_named_read_for_their_names():
     interface = FakeCalendarInterface(objects={"k-event.ics": EVENT, "k-task.ics": EVENT})
-    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
+    calendar = DavCalendarResource(
+        account=ACCOUNT, name="personal", properties=DavProps(), calendar_interface=interface
+    )
     named = calendar.resources_named(
         (
             PRINCIPAL + "Calendar/personal/",
@@ -277,7 +288,7 @@ def test_calendar_object():
     assert calendar_object.properties() == {
         "{DAV:}resourcetype": DavResourceType(types=()),
         CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
-        **EVENT,
+        **EVENT.values,
         SUPPORTED_REPORT_SET: OBJECT_REPORTS,
         "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event.ics")),
     }
@@ -334,7 +345,7 @@ def test_calendar_object_deleted():
 
 
 def test_collection_never_deleted():
-    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=None)
+    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties=DavProps(), calendar_interface=None)
     assert "DELETE" not in calendar.methods()
     with pytest.raises(BugException):
         calendar.delete()
@@ -349,13 +360,7 @@ def test_properties_never_written():
     home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     order = "{http://apple.com/ns/ical/}calendar-order"
     with pytest.raises(DavPropertyException) as ex:
-        home.update_properties(
-            (
-                DavPropertyUpdate(name=order, text="1"),
-                DavPropertyUpdate(name="{DAV:}displayname", remove=True),
-                DavPropertyUpdate(name="{DAV:}getetag", remove=True),
-            )
-        )
+        home.update_properties(DavProps(values={order: "1"}, removed=frozenset({"{DAV:}displayname", "{DAV:}getetag"})))
     assert ex.value.refused == {
         order: err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
         "{DAV:}displayname": err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
@@ -365,12 +370,63 @@ def test_properties_never_written():
 def test_property_absent_removed():
     home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     # Removing a property the resource does not have is not an error (RFC 4918 section 14.23)
-    home.update_properties((DavPropertyUpdate(name="{http://apple.com/ns/ical/}calendar-order", remove=True),))
+    home.update_properties(DavProps(removed=frozenset({"{http://apple.com/ns/ical/}calendar-order"})))
+
+
+def _writable_calendar(interface):
+    privileges = DavPrivilegeSet(privileges=("{DAV:}read", "{DAV:}write-properties", "{DAV:}write-content"))
+    properties = DavProps(
+        values={
+            "{DAV:}displayname": "Personal",
+            "{http://apple.com/ns/ical/}calendar-color": "#3A87AD",
+            "{DAV:}current-user-privilege-set": privileges,
+        }
+    )
+    return DavCalendarResource(account=ACCOUNT, name="personal", properties=properties, calendar_interface=interface)
+
+
+def test_calendar_properties_written():
+    interface = FakeCalendarInterface()
+    color = "{http://apple.com/ns/ical/}calendar-color"
+    order = "{http://apple.com/ns/ical/}calendar-order"
+    _writable_calendar(interface).update_properties(
+        DavProps(values={"{DAV:}displayname": "Work"}, removed=frozenset({color, order}))
+    )
+    # The removal of a property the calendar does not have is left out
+    assert interface.written == [
+        ("properties", "personal", DavProps(values={"{DAV:}displayname": "Work"}, removed=frozenset({color})))
+    ]
+
+
+def test_calendar_absent_properties_removed():
+    interface = FakeCalendarInterface()
+    _writable_calendar(interface).update_properties(
+        DavProps(removed=frozenset({"{http://apple.com/ns/ical/}calendar-order"}))
+    )
+    assert not interface.written
+
+
+def test_calendar_properties_lacking_privilege():
+    interface = FakeCalendarInterface()
+    with pytest.raises(DavPrivilegeException) as ex:
+        _calendar(interface).update_properties(DavProps(values={"{DAV:}displayname": "Work"}))
+    assert ex.value.error is err.ERROR_CALENDAR_ACCESS_DENIED
+    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}write-properties")
+    assert not interface.written
+
+
+def test_calendar_properties_refused_by_the_module():
+    interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+    with pytest.raises(DavPrivilegeException) as ex:
+        _writable_calendar(interface).update_properties(DavProps(values={"{DAV:}displayname": "Work"}))
+    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}write-properties")
 
 
 def test_query_other_than_calendar_query_refused():
     interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
-    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties={}, calendar_interface=interface)
+    calendar = DavCalendarResource(
+        account=ACCOUNT, name="personal", properties=DavProps(), calendar_interface=interface
+    )
     query = DavQueryRequest(propfind=PropfindRequest(kind=PropfindKind.PROP))
     for resource in (calendar, _calendar_object(interface)):
         with pytest.raises(RequestException) as ex:

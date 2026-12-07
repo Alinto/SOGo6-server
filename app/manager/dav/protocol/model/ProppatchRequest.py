@@ -1,15 +1,17 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 if TYPE_CHECKING:
-    from app.manager.dav.protocol.model.DavPropertyUpdate import DavPropertyUpdate
+    from app.manager.dav.protocol.model.DavProps import DavProps
+    from app.utils.errors import E
 
 
 @dataclass(frozen=True)
 class ProppatchRequest:
-    """Instructions of a PROPPATCH request, in the order of its body, which is the order they are processed in (RFC
-    4918 section 9.2)."""
+    """Body of a PROPPATCH request (RFC 4918 section 9.2): the properties it sets and removes, its instructions applied
+    in their order, and the properties whose value it holds is not one of theirs, by name with their error."""
 
-    updates: tuple[DavPropertyUpdate, ...]
+    props: DavProps
+    refused: dict[str, E] = field(default_factory=dict)

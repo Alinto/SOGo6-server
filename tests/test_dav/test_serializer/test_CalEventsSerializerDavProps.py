@@ -22,14 +22,14 @@ def _row(key, title="Weekly", calendar_timezone=None):
 
 
 def _etag(rows):
-    return CalEventsSerializerDavProps().serialize(rows)[GETETAG]
+    return CalEventsSerializerDavProps().serialize(rows).values[GETETAG]
 
 
 # ========== Tests for serialize ==========
 
 
 def test_content_type_and_quoted_etag():
-    properties = CalEventsSerializerDavProps().serialize([_row("k-master")])
+    properties = CalEventsSerializerDavProps().serialize([_row("k-master")]).values
     assert properties["{DAV:}getcontenttype"] == "text/calendar; charset=utf-8"
     assert properties[GETETAG].startswith('"') and properties[GETETAG].endswith('"')
 

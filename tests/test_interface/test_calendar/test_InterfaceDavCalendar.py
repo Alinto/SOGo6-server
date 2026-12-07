@@ -8,7 +8,9 @@ import pytest
 from app.auth.User import User
 from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
+from app.manager.dav.protocol.model.DavProps import DavProps
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
@@ -29,7 +31,6 @@ from app.utils.exceptions import BugException, RequestException
 _UTC = timezone.utc
 DISPLAYNAME = "{DAV:}displayname"
 GETETAG = "{DAV:}getetag"
-TIMEZONE = "{urn:ietf:params:xml:ns:caldav}calendar-timezone"
 USER = User("alice@example.org", "secret")
 DEFAULT = CalCalendar(
     user_uid="alice@example.org",
@@ -130,6 +131,10 @@ class FakeModuleCalendar:
     def update_task(self, calendar_user, task_key, task_update):
         self.written.append(("update task", task_key, task_update))
 
+    def update_calendar(self, user, key, calendar):
+        self.written.append(("update calendar", user, key, calendar))
+        return calendar
+
     def _read(self, listing, component_type, calendar_user, calendar_key, start, end, expand, object_names):
         self.reads.append((listing, component_type, calendar_user, calendar_key, start, end, expand, object_names))
         events = [
@@ -154,12 +159,24 @@ class FakeCalendarSerializer:
 
     def serialize(self, data):
         self.calendars.append(data)
-        return {DISPLAYNAME: data.name}
+        return DavProps(values={DISPLAYNAME: data.name})
+
+
+class FakeCalendarDeserializer:
+    def __init__(self, refused=None):
+        self.refused = refused
+        self.updates = []
+
+    def deserialize_with_update(self, origin, update):
+        self.updates.append((origin, update))
+        if self.refused:
+            raise DavPropertyException(refused=self.refused)
+        return replace(origin, name=update.values[DISPLAYNAME])
 
 
 class FakeEventsSerializer:
     def serialize(self, data):
-        return {GETETAG: "+".join(event.key for event in data)}
+        return DavProps(values={GETETAG: "+".join(event.key for event in data)})
 
 
 class FakeUserProfile:
@@ -190,6 +207,7 @@ def interface(monkeypatch):
         user_domain_settings={"MAIL_SETTINGS": {}},
         cache=None,
         calendar_serializer=FakeCalendarSerializer(),
+        calendar_deserializer=FakeCalendarDeserializer(),
         events_serializer=FakeEventsSerializer(),
         default_calendar_name="personal",
     )
@@ -209,8 +227,8 @@ def _reads(interface):
 
 def test_get_all_calendars(interface):
     assert interface.get_all_calendars() == {
-        "personal": {DISPLAYNAME: "Personal", TIMEZONE: _timezone(DEFAULT)},
-        "k-ics": {DISPLAYNAME: "Holidays", TIMEZONE: _timezone(ICS)},
+        "personal": DavProps(values={DISPLAYNAME: "Personal"}),
+        "k-ics": DavProps(values={DISPLAYNAME: "Holidays"}),
     }
     assert interface.module.users == [USER]
 
@@ -220,7 +238,7 @@ def test_get_all_calendars(interface):
 
 @pytest.mark.parametrize("name, calendar", [("personal", DEFAULT), ("k-default", DEFAULT), ("k-ics", ICS)])
 def test_get_calendar(interface, name, calendar):
-    assert interface.get_calendar(name) == {DISPLAYNAME: calendar.name, TIMEZONE: _timezone(calendar)}
+    assert interface.get_calendar(name) == DavProps(values={DISPLAYNAME: calendar.name})
     assert interface._calendar_serializer.calendars == [calendar]
 
 
@@ -231,15 +249,40 @@ def test_get_calendar_unknown(interface, name):
     assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
 
 
+# ========== Tests for update_calendar ==========
+
+
+@pytest.mark.parametrize("name", ["personal", "k-default"])
+def test_update_calendar(interface, name):
+    props = DavProps(values={DISPLAYNAME: "Mine"})
+    interface.update_calendar(calendar_name=name, props=props)
+    assert interface._calendar_deserializer.updates == [(DEFAULT, props)]
+    assert interface.module.written == [("update calendar", USER, "k-default", replace(DEFAULT, name="Mine"))]
+
+
+def test_update_calendar_refused(interface):
+    interface._calendar_deserializer.refused = {DISPLAYNAME: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
+    with pytest.raises(DavPropertyException):
+        interface.update_calendar(calendar_name="personal", props=DavProps(values={DISPLAYNAME: ""}))
+    assert not interface.module.written
+
+
+def test_update_unknown_calendar(interface):
+    with pytest.raises(RequestException) as ex:
+        interface.update_calendar(calendar_name="unknown", props=DavProps(values={DISPLAYNAME: "Mine"}))
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+    assert not interface.module.written
+
+
 # ========== Tests for the events ==========
 
 
 def test_get_all_events_one_per_object(interface):
     assert interface.get_all_events("personal") == {
-        "weekly@example.org.ics": {GETETAG: "k-master+k-moved"},
-        "single@example.org.ics": {GETETAG: "k-single"},
-        "invited@example.org.ics": {GETETAG: "k-invited"},
-        "task@example.org.ics": {GETETAG: "k-task"},
+        "weekly@example.org.ics": DavProps(values={GETETAG: "k-master+k-moved"}),
+        "single@example.org.ics": DavProps(values={GETETAG: "k-single"}),
+        "invited@example.org.ics": DavProps(values={GETETAG: "k-invited"}),
+        "task@example.org.ics": DavProps(values={GETETAG: "k-task"}),
     }
     assert _reads(interface) == [
         ("listed", ComponentType.EVENT, False, None),
@@ -257,9 +300,9 @@ def test_get_all_events_unknown_calendar(interface):
 
 @pytest.mark.parametrize("calendar_name", ["personal", "k-default"])
 def test_get_event_by_name(interface, calendar_name):
-    assert interface.get_event(calendar_name=calendar_name, object_name="weekly@example.org.ics") == {
-        GETETAG: "k-master+k-moved"
-    }
+    assert interface.get_event(calendar_name=calendar_name, object_name="weekly@example.org.ics") == DavProps(
+        values={GETETAG: "k-master+k-moved"}
+    )
     assert _reads(interface) == [
         ("listed", ComponentType.EVENT, False, ["weekly@example.org.ics"]),
         ("listed", ComponentType.TASK, False, ["weekly@example.org.ics"]),
@@ -268,7 +311,9 @@ def test_get_event_by_name(interface, calendar_name):
 
 def test_get_event_named_by_its_client(interface):
     interface.module.events = [replace(event, object_name="Weekly.ics") for event in EVENTS[:2]] + EVENTS[2:]
-    assert interface.get_event(calendar_name="personal", object_name="Weekly.ics") == {GETETAG: "k-master+k-moved"}
+    assert interface.get_event(calendar_name="personal", object_name="Weekly.ics") == DavProps(
+        values={GETETAG: "k-master+k-moved"}
+    )
     assert interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics") is None
     assert "Weekly.ics" in interface.get_all_events("personal")
 
@@ -276,7 +321,7 @@ def test_get_event_named_by_its_client(interface):
 def test_get_all_events_of_names_read_once(interface):
     names = ["weekly@example.org.ics", "unknown.ics", "weekly@example.org.ics"]
     assert interface.get_all_events(calendar_name="personal", object_names=names) == {
-        "weekly@example.org.ics": {GETETAG: "k-master+k-moved"}
+        "weekly@example.org.ics": DavProps(values={GETETAG: "k-master+k-moved"})
     }
     assert [read[3] for read in _reads(interface)] == [["unknown.ics", "weekly@example.org.ics"]] * 2
 
@@ -404,8 +449,8 @@ def test_matching_component(interface, component, types):
 def test_matching_of_object_names(interface):
     matching = _matching(interface, "VEVENT", object_names=["single@example.org.ics", "weekly@example.org.ics"])
     assert matching == {
-        "weekly@example.org.ics": {GETETAG: "k-master+k-moved"},
-        "single@example.org.ics": {GETETAG: "k-single"},
+        "weekly@example.org.ics": DavProps(values={GETETAG: "k-master+k-moved"}),
+        "single@example.org.ics": DavProps(values={GETETAG: "k-single"}),
     }
     assert interface.module.reads[0][7] == ["single@example.org.ics", "weekly@example.org.ics"]
     # The components found are kept for the request

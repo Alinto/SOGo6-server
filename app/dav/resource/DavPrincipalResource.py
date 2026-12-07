@@ -57,7 +57,7 @@ class DavPrincipalResource(DavResource):
             CALDAV_CALENDAR_HOME_SET: DavHrefs(hrefs=(calendar_home,)),
             CARDDAV_ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(addressbook_home,)),
         }
-        properties.update(UserSerializerDavProps().serialize(self._account.user))
+        properties.update(UserSerializerDavProps().serialize(self._account.user).values)
         return properties
 
     def _resource_types(self) -> tuple[str, ...]:

@@ -36,9 +36,9 @@ class CalendarAclEngine:
     def get_permissions(self, calendar: CalCalendar, calendar_user: CalendarUser) -> CalendarPermissions:
         """Resolve the permissions for a user on a specific calendar.
 
-        Owner gets full access on local calendars. Non-owner's permissions come from the
-        sogo6_acl entry granted on this calendar (see ShareCalendar), or denied when none exists
-        or no share resolver was supplied.
+        Owner gets full access on local calendars, and edits the calendar itself whatever its source.
+        Non-owner's permissions come from the sogo6_acl entry granted on this calendar (see ShareCalendar),
+        or denied when none exists or no share resolver was supplied.
         ICS calendars can be shared with overridden permissions, but events are never
         writable: levels are capped at VIEW_ALL and create/modify are always denied.
         """
@@ -51,6 +51,7 @@ class CalendarAclEngine:
                     private_level=CalendarShareLevel.VIEW_ALL,
                     can_create=False,
                     can_delete=False,
+                    can_edit_calendar=True,
                 )
             else:
                 base = self._resolve_shared_permissions(calendar, calendar_user)
@@ -85,7 +86,7 @@ class CalendarAclEngine:
         """Raise ERROR_CALENDAR_ACCESS_DENIED if the action is not allowed.
 
         For VIEW/RESPOND/MODIFY, the action is allowed if ANY visibility class has a sufficient level.
-        For CREATE/DELETE, the dedicated flags are checked.
+        For CREATE/DELETE/EDIT_CALENDAR, the dedicated flags are checked.
 
         MODIFY_IF_ORG is conditional: it satisfies a MODIFY check only when ``event`` and
         ``calendar_user`` are provided and the acting user is the event's ORGANIZER. Event-level
@@ -114,11 +115,14 @@ class CalendarAclEngine:
             )
             if not has_full_modify and not has_conditional_modify:
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
-        elif action == CalendarPermissionAction.CREATE:
-            if not permissions.can_create:
-                raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
-        elif action == CalendarPermissionAction.DELETE:
-            if not permissions.can_delete:
+        else:
+            # The actions granted by a calendar-wide flag
+            flags: dict[CalendarPermissionAction, bool] = {
+                CalendarPermissionAction.CREATE: permissions.can_create,
+                CalendarPermissionAction.DELETE: permissions.can_delete,
+                CalendarPermissionAction.EDIT_CALENDAR: permissions.can_edit_calendar,
+            }
+            if not flags[action]:
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
 
     def sanitize_events(self, events: list[CalEvent], permissions: CalendarPermissions) -> list[CalEvent]:
@@ -194,6 +198,7 @@ class CalendarAclEngine:
             private_level=min(permissions.private_level, CalendarShareLevel.VIEW_ALL),
             can_create=False,
             can_delete=permissions.can_delete,
+            can_edit_calendar=permissions.can_edit_calendar,
         )
 
     @staticmethod

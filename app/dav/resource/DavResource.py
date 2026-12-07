@@ -15,6 +15,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
 )
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
@@ -24,7 +25,6 @@ from app.utils.exceptions import BugException, RequestException
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.dav.model.DavContent import DavContent
-    from app.manager.dav.protocol.model.DavPropertyUpdate import DavPropertyUpdate
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
     from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
@@ -163,21 +163,25 @@ class DavResource(ABC):
         an invitation not to reply to its organizer (RFC 6638 section 8.1, Schedule-Reply)."""
         raise BugException(f"DELETE of {self.path}, which does not serve it")
 
-    def update_properties(self, updates: tuple[DavPropertyUpdate, ...]) -> None:
-        """Write the properties of a PROPPATCH, in their order, all of them or none (RFC 4918 section 9.2). A resource
-        writes none of its properties: each one is refused, but the removal of a property it does not have, which is
-        not an error (RFC 4918 section 14.23).
+    def update_properties(self, props: DavProps) -> None:
+        """Write the properties a PROPPATCH sets and removes, all of them or none (RFC 4918 section 9.2). A resource
+        writes none of its properties: each one is refused, but the removal of a property it does not have (see
+        _without_absent_removals).
 
         :raises DavPropertyException: naming each property refused, with ERROR_DAV_PROPERTY_NOT_WRITABLE
         """
-        names: tuple[str, ...] = self.property_names()
+        present: DavProps = self._without_absent_removals(props)
         refused: dict[str, err.E] = {
-            update.name: err.ERROR_DAV_PROPERTY_NOT_WRITABLE
-            for update in updates
-            if not update.remove or update.name in names
+            name: err.ERROR_DAV_PROPERTY_NOT_WRITABLE for name in (*present.values, *present.removed)
         }
         if refused:
             raise DavPropertyException(refused=refused)
+
+    @final
+    def _without_absent_removals(self, props: DavProps) -> DavProps:
+        """Return the properties a PROPPATCH sets and removes but the removals of a property the resource does not
+        have: they change nothing, and are not an error (RFC 4918 section 14.23)."""
+        return DavProps(values=props.values, removed=props.removed & frozenset(self.property_names()))
 
     def _own_properties(self) -> dict[str, DavPropValue]:
         """Return the properties specific to the resource, by name in Clark notation: properties() adds them to the

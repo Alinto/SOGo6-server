@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
 from app.config.settings.UserSettings import UserCalendarGeneralSettings
-from app.manager.dav.protocol.DavProtocolConst import CALDAV_CALENDAR_TIMEZONE
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
@@ -21,7 +20,6 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalCalendarTimezoneDeserializerIcal import CalCalendarTimezoneDeserializerIcal
-from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
@@ -42,11 +40,12 @@ if TYPE_CHECKING:
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
-    from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavProps import DavProps
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
+    from app.utils.serializer.Deserializer import Deserializer
     from app.utils.serializer.Serializer import Serializer
 
 
@@ -69,16 +68,18 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         user: User,
         user_domain_settings: dict,
         cache: ClientRedis,
-        calendar_serializer: Serializer[CalCalendar, dict[str, DavPropValue]],
-        events_serializer: Serializer[list[CalEvent], dict[str, DavPropValue]],
+        calendar_serializer: Serializer[CalCalendar, DavProps],
+        calendar_deserializer: Deserializer[DavProps, CalCalendar],
+        events_serializer: Serializer[list[CalEvent], DavProps],
         default_calendar_name: str,
     ) -> None:
         """The choices of the DAV server are given by DavResourceResolver, so that the interface does not depend on
         it. ``user_domain_settings`` are the settings of the user and its domain, as for the REST API: the outgoing
         mails of the iMIP messages, the preferences of the user. ``calendar_serializer`` converts a calendar into the
-        properties of its collection (CalCalendarSerializerDavProps), ``events_serializer`` the components of an event
-        into the properties of its resource (CalEventsSerializerDavProps), ``default_calendar_name`` is the name of the
-        default calendar in the paths.
+        properties of its collection (CalCalendarSerializerDavProps), ``calendar_deserializer`` applies to it the
+        properties a PROPPATCH sets and removes (CalCalendarDeserializerDavProps), ``events_serializer`` converts the
+        components of an event into the properties of its resource (CalEventsSerializerDavProps),
+        ``default_calendar_name`` is the name of the default calendar in the paths.
         """
         self.user: User = user
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=cache)
@@ -88,9 +89,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._schedules: bool | None = None
         self._calendar_user: CalendarUser = CalendarUser(user=user, owner=user)
-        self._calendar_serializer: Serializer[CalCalendar, dict[str, DavPropValue]] = calendar_serializer
-        self._events_serializer: Serializer[list[CalEvent], dict[str, DavPropValue]] = events_serializer
-        self._timezone_serializer: CalCalendarTimezoneSerializerIcal = CalCalendarTimezoneSerializerIcal()
+        self._calendar_serializer: Serializer[CalCalendar, DavProps] = calendar_serializer
+        self._calendar_deserializer: Deserializer[DavProps, CalCalendar] = calendar_deserializer
+        self._events_serializer: Serializer[list[CalEvent], DavProps] = events_serializer
         self._timezone_deserializer: CalCalendarTimezoneDeserializerIcal = CalCalendarTimezoneDeserializerIcal()
         self._free_busy_serializer: CalFreeBusyPeriodsSerializerIcal = CalFreeBusyPeriodsSerializerIcal()
         # Not CalCalendarSerializerIcal, which writes a whole calendar: its header, its METHOD, forbidden in a calendar
@@ -107,23 +108,32 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         # read has its entry, empty without instance in the range
         self._instances: dict[tuple[str, datetime, datetime], dict[str, list[CalEvent]]] = {}
 
-    def get_all_calendars(self) -> dict[str, dict[str, DavPropValue]]:
+    def get_all_calendars(self) -> dict[str, DavProps]:
         """Return the properties of the calendars owned by the user, whatever their source, by name in the path.
         The calendars shared with the user are not listed: a shared default calendar would take the name of the
         default calendar of the user."""
         return {
-            self._calendar_name(calendar): self._properties(calendar)
+            self._calendar_name(calendar): self._calendar_serializer.serialize(calendar)
             for calendar in self.module.get_all_owned_calendars(self.user)
         }
 
-    def get_calendar(self, name: str) -> dict[str, DavPropValue]:
+    def get_calendar(self, name: str) -> DavProps:
         """Return the properties of a calendar listed by get_all_calendars, from its name in the path (see
         _require_calendar)."""
-        return self._properties(self._require_calendar(name))
+        return self._calendar_serializer.serialize(self._require_calendar(name))
 
-    def get_all_events(
-        self, calendar_name: str, object_names: list[str] | None = None
-    ) -> dict[str, dict[str, DavPropValue]]:
+    def update_calendar(self, calendar_name: str, props: DavProps) -> None:
+        """Write the properties of a calendar listed by get_all_calendars, the ones a PROPPATCH sets and removes: all
+        of them, or none when one is refused (see ``calendar_deserializer``).
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, or the error of the writing
+        :raises DavPropertyException: naming each property refused, before anything is written
+        """
+        calendar: CalCalendar = self._require_calendar(calendar_name)
+        updated: CalCalendar = self._calendar_deserializer.deserialize_with_update(calendar, props)
+        self.module.update_calendar(user=self.user, key=calendar.require_key, calendar=updated)
+
+    def get_all_events(self, calendar_name: str, object_names: list[str] | None = None) -> dict[str, DavProps]:
         """
         Return the properties of the events and the tasks of a calendar, by name of the event in the path.
 
@@ -134,7 +144,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type object_names: list[str] | None
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar
         :return: The properties of the events, by name
-        :rtype: dict[str, dict[str, DavPropValue]]
+        :rtype: dict[str, DavProps]
         """
         calendar_key: str = self._require_calendar(calendar_name).require_key
         names: list[str] | None = None if object_names is None else sorted(set(object_names))
@@ -164,7 +174,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         calendar_filter: CalendarFilter,
         timezone_ics: str | None,
         object_names: list[str] | None = None,
-    ) -> dict[str, dict[str, DavPropValue]]:
+    ) -> dict[str, DavProps]:
         """
         Return the properties of the events a filter selects in a calendar, by name of the event, as get_all_events
         (RFC 4791 section 9.7): the ones of the type asked overlapping its time range (see
@@ -183,7 +193,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, the error of
             CalCalendarTimezoneDeserializerIcal for a time zone that is not one VCALENDAR holding one VTIMEZONE
         :return: The properties of the events, by name
-        :rtype: dict[str, dict[str, DavPropValue]]
+        :rtype: dict[str, DavProps]
         """
         calendar_key: str = self._require_calendar(calendar_name).require_key
         if timezone_ics is not None:
@@ -243,7 +253,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             CalFreeBusyResult(periods_by_uid={calendar.user_uid: periods}, start=start, end=end)
         )
 
-    def get_event(self, calendar_name: str, object_name: str) -> dict[str, DavPropValue] | None:
+    def get_event(self, calendar_name: str, object_name: str) -> DavProps | None:
         """Return the properties of an event of a calendar, from the names of the calendar and of the event in the
         path, or None for an unknown event (see get_all_events)."""
         return self.get_all_events(calendar_name=calendar_name, object_names=[object_name]).get(object_name)
@@ -508,14 +518,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             return self._default_calendar_name
         return calendar.require_key
 
-    def _properties(self, calendar: CalCalendar) -> dict[str, DavPropValue]:
-        """Return the properties of the collection of a calendar, with its time zone written in iCalendar by the
-        calendar module."""
-        properties: dict[str, DavPropValue] = self._calendar_serializer.serialize(calendar)
-        properties[CALDAV_CALENDAR_TIMEZONE] = self._timezone_serializer.serialize(calendar)
-        return properties
-
-    def _keep_found(self, calendar_name: str, events: list[CalEvent]) -> dict[str, dict[str, DavPropValue]]:
+    def _keep_found(self, calendar_name: str, events: list[CalEvent]) -> dict[str, DavProps]:
         """Keep the components of the events of a calendar read for the request, by name of their event, the master
         first then the detached occurrences by recurrence id, and return the properties of each event by name."""
         by_name: dict[str, list[CalEvent]] = {}
