@@ -129,7 +129,7 @@ class UserCalendarGeneralSettings(SogoSchema):
                                                                                                #(Because the dav client already does it)
     
     #DAV
-    SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT  = fields.Boolean(load_default=False, dump_default=False) #If events from the client are more recent, force the sync anyway.
+    SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT  = fields.Boolean(load_default=False, dump_default=False) #Accept an attendee CalDAV update of an invitation even if the event no longer exists in the organizer calendar (SOGo 5 SOGoDisableOrganizerEventCheck). False: the update is refused (412). Not implemented yet
 
 class CalendarCategorySchema(Schema):
     """

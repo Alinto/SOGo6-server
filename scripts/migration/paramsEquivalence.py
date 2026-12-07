@@ -86,7 +86,7 @@ system_526 = {
     "SOGoEnableEMailAlarms": "SOGO_D_REMINDER_ALLOW_MAIL", #Allow the users of this domain to set mail reminder
 
     #CALDAV
-    "SOGoDisableOrganizerEventCheck": "SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT", #If the event is already in the database and caldav push the same event in a previous version
+    "SOGoDisableOrganizerEventCheck": "SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT", #Same feature: skip the "event still in the organizer calendar" check on an attendee CalDAV PUT (else 412). System in SOGo 5, user in SOGo 6
                                                                            #(sequence id) overwrite it. #TODO check this behaviour
 
     #Binary
