@@ -16,9 +16,11 @@ from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.serializer.UserSerializerDavProps import UserSerializerDavProps
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
+from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
+from app.manager.dav.protocol.model.DavPropertyUpdate import DavPropertyUpdate
 from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
@@ -218,7 +220,7 @@ def test_calendar():
     }
     assert not calendar.children()
     assert calendar.content() is None
-    assert calendar.methods() == frozenset({"ACL", "OPTIONS", "PROPFIND", "REPORT"})
+    assert calendar.methods() == frozenset({"ACL", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT"})
 
 
 def test_calendar_free_busy():
@@ -280,7 +282,7 @@ def test_calendar_object():
         "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event.ics")),
     }
     assert calendar_object.methods() == frozenset(
-        {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PUT", "REPORT"}
+        {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
     )
     assert not calendar_object.children()
     assert calendar_object.content() == DavContent(
@@ -341,6 +343,29 @@ def test_collection_never_deleted():
 def test_home_matches_nothing():
     home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     assert not home.resources_matching(QUERY)
+
+
+def test_properties_never_written():
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    order = "{http://apple.com/ns/ical/}calendar-order"
+    with pytest.raises(DavPropertyException) as ex:
+        home.update_properties(
+            (
+                DavPropertyUpdate(name=order, text="1"),
+                DavPropertyUpdate(name="{DAV:}displayname", remove=True),
+                DavPropertyUpdate(name="{DAV:}getetag", remove=True),
+            )
+        )
+    assert ex.value.refused == {
+        order: err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
+        "{DAV:}displayname": err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
+    }
+
+
+def test_property_absent_removed():
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    # Removing a property the resource does not have is not an error (RFC 4918 section 14.23)
+    home.update_properties((DavPropertyUpdate(name="{http://apple.com/ns/ical/}calendar-order", remove=True),))
 
 
 def test_query_other_than_calendar_query_refused():

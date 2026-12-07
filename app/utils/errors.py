@@ -327,6 +327,7 @@ ERROR_DAV_PARENT_NOT_FOUND        = E("S001212", "Parent Collection Of The DAV R
 ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED = E("S001213", "Calendar Object Is Not Sent As iCalendar", HTTPStatus.FORBIDDEN)
 ERROR_DAV_CALENDAR_DATA_INVALID       = E("S001214", "Calendar Object Is Not Valid iCalendar", HTTPStatus.FORBIDDEN)
 ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE   = E("S001217", "Calendar Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
+ERROR_DAV_PROPERTY_NOT_WRITABLE   = E("S001218", "DAV Property Cannot Be Written", HTTPStatus.FORBIDDEN)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

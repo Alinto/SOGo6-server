@@ -30,11 +30,14 @@ class DavPropResponse:
 
     ``href`` is the path of the resource, not percent-encoded. ``found`` maps the names, in Clark notation,
     of the properties answered 200 to their value. ``missing`` holds the names of the asked properties the
-    resource does not have, answered 404. ``status`` answers the resource as a whole, without properties: 404 for
-    an href of a report naming no resource (RFC 4791 section 7.9).
+    resource does not have, answered 404. ``failed`` maps the names of the properties a PROPPATCH did not write to
+    their status: the reason of a property refused, 424 for the ones not written because of it (RFC 4918 section
+    9.2.1). ``status`` answers the resource as a whole, without properties: 404 for an href of a report naming no
+    resource (RFC 4791 section 7.9).
     """
 
     href: str
     found: dict[str, DavPropValue] = field(default_factory=dict)
     missing: tuple[str, ...] = ()
+    failed: dict[str, HTTPStatus] = field(default_factory=dict)
     status: HTTPStatus | None = None

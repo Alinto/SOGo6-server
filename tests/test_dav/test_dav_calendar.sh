@@ -551,7 +551,7 @@ info "Allow lists the methods of the resource. The Apple clients need calendar-a
 for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
     CODE=$(dav OPTIONS "$path")
     check_code "OPTIONS $path" "$CODE" "200"
-    check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND REPORT "
+    check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND PROPPATCH REPORT "
     if [ "$path" = /dav/ ]; then
         check_equal "DAV" "$(header DAV)" "1, calendar-access"
     else
@@ -560,13 +560,13 @@ for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
 done
 CODE=$(dav OPTIONS "$CAL_PATH")
 check_code "OPTIONS of a calendar" "$CODE" "200"
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND REPORT "
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND PROPPATCH REPORT "
 check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule"
 
 step "7. Methods - refused and unknown"
-info "Only PUT and DELETE write, on a calendar object: the other writing methods, and PUT and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501."
+info "PUT and DELETE write a calendar object only, PROPPATCH the properties of a resource: the other writing methods, and PUT and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501. A resource refuses with 403 each property it does not write, and the others with 424: nothing is written (RFC 4918 section 9.2). Removing a property it does not have is not an error."
 
-for method in PUT DELETE MKCALENDAR PROPPATCH MOVE COPY POST; do
+for method in PUT DELETE MKCALENDAR MOVE COPY POST; do
     if [ "$method" != "PUT" ]; then
         CODE=$(dav "$method" "${CAL_PATH}new.ics" -d "")
         check_code "$method of an unknown object" "$CODE" "404"
@@ -575,6 +575,20 @@ for method in PUT DELETE MKCALENDAR PROPPATCH MOVE COPY POST; do
     check_code "$method of a calendar" "$CODE" "405"
     check_contains "Allow" "$(header Allow)" "PROPFIND"
 done
+PROPPATCH_BODY="<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Mine</D:displayname></D:prop></D:set><D:remove><D:prop><IC:calendar-order/></D:prop></D:remove></D:propertyupdate>"
+CODE=$(dav PROPPATCH "${CAL_PATH}new.ics" -d "$PROPPATCH_BODY")
+check_code "PROPPATCH of an unknown object" "$CODE" "404"
+CODE=$(dav PROPPATCH "$HOME_PATH" -d "")
+check_code "PROPPATCH without body" "$CODE" "400"
+CODE=$(dav PROPPATCH "$HOME_PATH" -d "$PROPPATCH_BODY")
+check_code "PROPPATCH of the home" "$CODE" "207"
+check_contains "displayname refused" "$(prop_status "$HOME_PATH" displayname)" "403"
+check_contains "calendar-order, absent, not removed either" "$(prop_status "$HOME_PATH" calendar-order)" "424"
+CODE=$(propfind "$HOME_PATH" 0 D:displayname)
+check_not_contains "displayname not written" "$(prop "$HOME_PATH" displayname)" "Mine"
+CODE=$(dav PROPPATCH "$HOME_PATH" -d "<D:propertyupdate $XMLNS><D:remove><D:prop><IC:calendar-order/></D:prop></D:remove></D:propertyupdate>")
+check_code "PROPPATCH removing an absent property" "$CODE" "207"
+check_contains "not an error" "$(prop_status "$HOME_PATH" calendar-order)" "200"
 CODE=$(dav GET "$CAL_PATH")
 check_code "GET of a calendar" "$CODE" "405"
 CODE=$(dav ACL "$CAL_PATH" -d '<D:acl xmlns:D="DAV:"/>')
@@ -899,7 +913,7 @@ CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I -u "$USER:$PASS" 
 check_code "HEAD of the object" "$CODE" "200"
 check_equal "ETag" "$(header ETag)" "$FULL_ETAG"
 CODE=$(dav OPTIONS "$FULL_PATH")
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE GET HEAD OPTIONS PROPFIND PUT REPORT "
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE GET HEAD OPTIONS PROPFIND PROPPATCH PUT REPORT "
 
 step "22. Calendar object - Thunderbird"
 info "What a user sees in the event."

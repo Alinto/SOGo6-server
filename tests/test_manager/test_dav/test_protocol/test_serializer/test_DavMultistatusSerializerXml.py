@@ -178,3 +178,25 @@ def test_expanded_hrefs():
         b"</D:response></C:calendar-home-set></D:prop>"
         b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
     )
+
+
+def test_failed_properties_one_propstat_per_status():
+    color = "{http://apple.com/ns/ical/}calendar-color"
+    body = _serialize(
+        DavPropResponse(
+            href="/dav/alice@example.org/Calendar/personal/",
+            failed={
+                "{DAV:}displayname": HTTPStatus.FAILED_DEPENDENCY,
+                "{DAV:}getetag": HTTPStatus.FORBIDDEN,
+                color: HTTPStatus.FAILED_DEPENDENCY,
+            },
+        )
+    )
+    assert body == (
+        DECLARATION + b'<D:multistatus xmlns:D="DAV:" xmlns:IC="http://apple.com/ns/ical/"><D:response>'
+        b"<D:href>/dav/alice@example.org/Calendar/personal/</D:href>"
+        b"<D:propstat><D:prop><D:displayname /><IC:calendar-color /></D:prop>"
+        b"<D:status>HTTP/1.1 424 Failed Dependency</D:status></D:propstat>"
+        b"<D:propstat><D:prop><D:getetag /></D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat>"
+        b"</D:response></D:multistatus>"
+    )

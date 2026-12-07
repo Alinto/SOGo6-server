@@ -41,7 +41,9 @@ DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
 DAV_CALENDAR_CONTENT_TYPE: str = f"{CALDAV_CALENDAR_MEDIA_TYPE}; charset={ICAL_DEFAULT_CHARSET}"
 
 # Methods served by the DAV server, each one by its own handler.
-DAV_SERVED_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PUT", "REPORT"})
+DAV_SERVED_METHODS: frozenset[str] = frozenset(
+    {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
+)
 
 # Methods of HTTP, WebDAV and its extensions that a DAV client may send, all routed to the dispatcher. One served on
 # no resource, as MKCALENDAR, is answered 405 with the methods of the resource of the path; a method missing here is
@@ -55,17 +57,19 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
         "MOVE",
         "PATCH",
         "POST",
-        "PROPPATCH",
         "SEARCH",
         "UNLOCK",
     }
 )
 
 # Methods served on a collection and on a calendar object, listed in the Allow header of OPTIONS and of a 405: a
-# collection has no content to GET or PUT and is not deleted. ACL is answered on every resource, always refused, and
-# REPORT with the reports of the resource.
-DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"ACL", "OPTIONS", "PROPFIND", "REPORT"})
-DAV_OBJECT_METHODS: frozenset[str] = frozenset({"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PUT", "REPORT"})
+# collection has no content to GET or PUT and is not deleted. ACL is answered on every resource, always refused,
+# PROPPATCH as well, which every resource serves (RFC 4918 section 9.2), refusing the properties it does not write,
+# and REPORT with the reports of the resource.
+DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"ACL", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT"})
+DAV_OBJECT_METHODS: frozenset[str] = frozenset(
+    {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
+)
 
 # Reports served on every resource, on a calendar object, for itself, and on a calendar, listed in their
 # supported-report-set (RFC 3253 section 3.1.5, RFC 4791 section 7). free-busy-query runs on a collection only (RFC

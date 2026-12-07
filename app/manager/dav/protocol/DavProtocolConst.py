@@ -28,6 +28,11 @@ DAV_PROPNAME: str = "{DAV:}propname"
 DAV_PROP: str = "{DAV:}prop"
 DAV_INCLUDE: str = "{DAV:}include"
 
+# Elements of a PROPPATCH request (RFC 4918 section 14), whose prop elements are the ones of a PROPFIND.
+DAV_PROPERTYUPDATE: str = "{DAV:}propertyupdate"
+DAV_SET: str = "{DAV:}set"
+DAV_REMOVE: str = "{DAV:}remove"
+
 # Elements of a multistatus response (RFC 4918 section 14).
 DAV_MULTISTATUS: str = "{DAV:}multistatus"
 DAV_RESPONSE: str = "{DAV:}response"

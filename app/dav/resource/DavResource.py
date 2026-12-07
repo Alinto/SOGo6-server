@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 
 from app.dav.DavConst import DAV_COLLECTION_METHODS, DAV_OBJECT_METHODS, DAV_RESOURCE_REPORTS
 from app.dav.DavPath import DavPath
+from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (
     DAV_ALLPROP_PROPERTIES,
     DAV_CURRENT_USER_PRINCIPAL,
@@ -23,6 +24,7 @@ from app.utils.exceptions import BugException, RequestException
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.dav.model.DavContent import DavContent
+    from app.manager.dav.protocol.model.DavPropertyUpdate import DavPropertyUpdate
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
     from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
@@ -160,6 +162,22 @@ class DavResource(ABC):
         """Delete the resource, for a resource whose methods() hold DELETE. ``reply`` False asks an attendee removing
         an invitation not to reply to its organizer (RFC 6638 section 8.1, Schedule-Reply)."""
         raise BugException(f"DELETE of {self.path}, which does not serve it")
+
+    def update_properties(self, updates: tuple[DavPropertyUpdate, ...]) -> None:
+        """Write the properties of a PROPPATCH, in their order, all of them or none (RFC 4918 section 9.2). A resource
+        writes none of its properties: each one is refused, but the removal of a property it does not have, which is
+        not an error (RFC 4918 section 14.23).
+
+        :raises DavPropertyException: naming each property refused, with ERROR_DAV_PROPERTY_NOT_WRITABLE
+        """
+        names: tuple[str, ...] = self.property_names()
+        refused: dict[str, err.E] = {
+            update.name: err.ERROR_DAV_PROPERTY_NOT_WRITABLE
+            for update in updates
+            if not update.remove or update.name in names
+        }
+        if refused:
+            raise DavPropertyException(refused=refused)
 
     def _own_properties(self) -> dict[str, DavPropValue]:
         """Return the properties specific to the resource, by name in Clark notation: properties() adds them to the

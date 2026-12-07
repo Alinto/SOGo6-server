@@ -40,7 +40,8 @@ if TYPE_CHECKING:
 
 class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
     """Write a multistatus body (RFC 4918 section 13): for each resource, the properties found in a 200
-    propstat and the missing ones in a 404 propstat, or the status of the resource as a whole."""
+    propstat, the missing ones in a 404 propstat and the ones a PROPPATCH did not write in a propstat per status,
+    or the status of the resource as a whole."""
 
     # Characters outside the Char production of XML 1.0 (section 2.2), which ElementTree writes as is
     _FORBIDDEN_CHARS: re.Pattern[str] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -62,7 +63,7 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
             SubElement(node, DAV_STATUS).text = DavMultistatusSerializerXml._status_line(response.status)
             return
         # A response needs a propstat: a resource without any property gets an empty one
-        if response.found or not response.missing:
+        if response.found or not (response.missing or response.failed):
             found: list[Element] = [
                 DavMultistatusSerializerXml._write_prop(name=name, value=value)
                 for name, value in response.found.items()
@@ -71,6 +72,11 @@ class DavMultistatusSerializerXml(Serializer[DavMultistatus, bytes]):
         if response.missing:
             missing: list[Element] = [Element(name) for name in response.missing]
             DavMultistatusSerializerXml._append_propstat(node=node, props=missing, status=HTTPStatus.NOT_FOUND)
+        failed: dict[HTTPStatus, list[Element]] = {}
+        for name, status in response.failed.items():
+            failed.setdefault(status, []).append(Element(name))
+        for status, props in failed.items():
+            DavMultistatusSerializerXml._append_propstat(node=node, props=props, status=status)
 
     @staticmethod
     def _write_prop(name: str, value: DavPropValue) -> Element:  # pylint: disable=too-many-branches
