@@ -181,9 +181,9 @@ domain_526 = {
     "SOGoDisableExport":                 "SOGO_D_FOLDER_DISABLE_EXPORT", #Disable sharing of folders (remove the uppercase for value)
     "SOGoDisableSharing":                "SOGO_D_FOLDER_DISABLE_SHARING", #Disable sharing of folders (remove the uppercase for value)
     "SOGoDisableSharingAnyAuthUser":     "SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH", #Disable sharing for any authenticated user (remove the uppercase for value)
-    "SOGoEnablePublicAccess":            "SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE", #Enable public acces to dav link #TODO, seperate in two settings SOGO_D_CARDAV_PUBLIC_ACCESS_ENABLE
+    "SOGoEnablePublicAccess":            "SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE", #Enable public access to DAV links. Also sets SOGO_D_CARDAV_PUBLIC_ACCESS_ENABLE (D9)
 
-    "SOGoFoldersSendEMailNotifications": "SOGO_U_CALENDAR_CREATION_NOTIF", #TODO and also SOGO_U_ADDRESSBOOK_CREATION_NOTIF was domain but better at user's, change the default from False to True
+    "SOGoFoldersSendEMailNotifications": "SOGO_U_CALENDAR_CREATION_NOTIF", #Also sets SOGO_U_ADDRESSBOOK_CREATION_NOTIF; was domain, now user; absent: both false (SOGo 5 default NO) (D8)
     "SOGoSearchMinimumWordLength":       "SOGO_D_AUTOCOMPLETION_MIN_LEN", #Minimum length of chars before searching for autocompletion #TODO value in sogo 6 is +1 (2 in sogo 5 means 3 in sogo 6)
 
     #Imap Identities
