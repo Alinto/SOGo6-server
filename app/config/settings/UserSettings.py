@@ -238,7 +238,7 @@ class UserMailGeneralSettings(SogoSchema):
     subparent = "USER_MAIL_GENERAL_SETTINGS"
 
     #General
-    SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE = fields.Boolean(load_default=False, dump_default=False) #Allow or not the user to subscribe to some folder only
+    SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE = fields.Boolean(load_default=False, dump_default=False) #Show only the mail folders the user subscribed to (IMAP LSUB). Same as SOGo 5 SOGoMailShowSubscribedFoldersOnly
     SOGO_U_SHOW_ALL_UNSEEN_COUNT = fields.Boolean(load_default=False, dump_default=False) #Detch the unseen counts for all folders and not only the selected one.
     SOGO_U_SORT_BY_THREAD = fields.Boolean(load_default=False, dump_default=False) #TODO check headers for mail id
     SOGO_U_MAIL_FORWARDING_FORMAT = fields.String(load_default="inline", dump_default="inline", validate=validate.OneOf(('inline', 'attachment')))

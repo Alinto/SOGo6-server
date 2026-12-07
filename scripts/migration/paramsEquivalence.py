@@ -416,7 +416,7 @@ users_default_526 = {
     "SOGoTemplatesFolderName": "SOGO_U_TEMPLATE_FOLDER_NAME", #Name of the template folder
 
     #Accounts and mail
-    "SOGoMailShowSubscribedFoldersOnly": "SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE", #Allow the user to select which mail box to show or not (use the ima psubscribe/unsubscribe button)
+    "SOGoMailShowSubscribedFoldersOnly": "SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE", #Same feature: show only the subscribed mail folders (UI "Show subscribed mailboxes only")
     "SOGoMailSynchronizeOnlyDefaultFolders": None, #Skip junk folder for EAS (#TODO useful?)
     "SOGoMailFetchAllUnseenCountFolders": "SOGO_U_SHOW_ALL_UNSEEN_COUNT", #Show all unseen counts, not only the selected folders
     "SOGoMailAuxiliaryUserAccountsEnabled": "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT", #Allow user to add external account to their webmail
