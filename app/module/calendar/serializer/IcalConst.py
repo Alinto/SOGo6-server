@@ -31,3 +31,9 @@ EVENT_MAPPED_PROPS: frozenset[str] = frozenset({
     "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID",
     "ORGANIZER", "ATTENDEE", "ATTACH", "RELATED-TO",
 })
+
+# Names of the properties of a VALARM a reminder holds, and which CalEventSerializerIcal writes from it: its other
+# properties are kept as they are, as ACKNOWLEDGED and UID that clients write to remember an alarm dismissed (RFC 9074)
+ALARM_WRITTEN_PROPS: frozenset[str] = frozenset({
+    "BEGIN", "END", "ACTION", "TRIGGER", "DESCRIPTION", "SUMMARY", "ATTENDEE",
+})

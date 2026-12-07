@@ -62,6 +62,7 @@ TEST COVERAGE:
   14  Series written by Thunderbird and read over REST, time zones written over DAV
   15  Invitations between two users: organized over REST and answered over DAV and by Thunderbird, then the
       reverse; the iMIP mails, when the REST API serves the mailboxes
+  16  Alarms: added and dismissed by Thunderbird, on an event and on an invitation; the VALARM of other clients
 EOF
     exit 0
 }
@@ -1909,9 +1910,62 @@ else
     skip "iMIP mails: no mailbox served at $BASE (HTTP $CODE)"
 fi
 
+# -- 16. ALARMS ----------------------------------------------------------------
+
+step "45. Alarms"
+info "Thunderbird adds an alarm, which the REST API reads as a reminder, and dismisses it: the alarm stays dismissed, on an event the user organizes without a new revision for its attendees, and on an invitation. The properties a client writes in a VALARM, as Apple to remember an alarm dismissed, are kept."
+
+create "with an attendee, to be reminded" "{\"title\": \"Reminded\", \"date_start\": \"2037-08-03T09:00:00Z\", \"date_end\": \"2037-08-03T10:00:00Z\", \"timezone\": \"Europe/Paris\", \"attendees\": [{\"email\": \"$OTHER\"}]}"
+REMINDED_KEY=$EVT_KEY; REMINDED_UID=$EVT_UID
+CODE=$(dav GET "$CAL_PATH$REMINDED_UID.ics")
+REVISION=$(unfold < "$TMPFILE" | grep '^SEQUENCE' || true)
+if $USE_THUNDERBIRD; then
+    tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+    tb_check "Thunderbird adds an alarm" "PUT 204" add_alarm "$DAV$CAL_PATH" "$REMINDED_UID" -PT10M
+    CODE=$(req "$BASE/events/$REMINDED_KEY" -H "$H_AUTH")
+    check_equal "reminder read over REST" "$(extract '[.data.reminders[].minutes_before] | map(tostring) | join(",")')" "10"
+    tb_check "Thunderbird dismisses the alarm" "PUT 204" acknowledge_alarm "$DAV$CAL_PATH" "$REMINDED_UID"
+    CODE=$(dav GET "$CAL_PATH$REMINDED_UID.ics")
+    check_contains "alarm dismissed, kept" "$(unfold < "$TMPFILE")" "X-MOZ-LASTACK"
+    check_equal "no new revision for the attendees" "$(unfold < "$TMPFILE" | grep '^SEQUENCE' || true)" "$REVISION"
+    invite "Reminded invitation $RUN" "2037-08-04T08:00:00Z" "2037-08-04T09:00:00Z"
+    tb_do "Thunderbird syncs" sync "$DAV$PERSONAL"
+    tb_check "Thunderbird dismisses the alarm of an invitation" "PUT 204" \
+        acknowledge_alarm "$DAV$PERSONAL" "$INVITED_UID"
+    CODE=$(dav GET "$PERSONAL$INVITED_UID.ics")
+    check_contains "alarm of the invitation dismissed, kept" "$(unfold < "$TMPFILE")" "X-MOZ-LASTACK"
+    CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+    check_code "DELETE /events of the invitation by $OTHER" "$CODE" "200"
+else
+    skip "alarms of Thunderbird"
+fi
+CODE=$(req -X DELETE "$BASE/events/$REMINDED_KEY" -H "$H_AUTH")
+check_code "DELETE /events of the event with an attendee, to be reminded" "$CODE" "200"
+CODE=$(put "${CAL_PATH}alarm-acknowledged.ics" "BEGIN:VEVENT
+UID:alarm-acknowledged-$CAL_KEY
+DTSTAMP:20370101T000000Z
+SUMMARY:Alarm acknowledged
+DTSTART:20370805T090000Z
+DTEND:20370805T100000Z
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER:-PT15M
+DESCRIPTION:Reminder
+UID:alarm-$CAL_KEY
+ACKNOWLEDGED:20370805T084600Z
+X-WR-ALARMUID:alarm-$CAL_KEY
+END:VALARM
+END:VEVENT")
+check_code "PUT of an alarm dismissed by its client" "$CODE" "201"
+CODE=$(dav GET "${CAL_PATH}alarm-acknowledged.ics")
+ALARM=$(unfold < "$TMPFILE" | sed -n '/^BEGIN:VALARM/,/^END:VALARM/p')
+check_contains "UID of the alarm" "$ALARM" "UID:alarm-$CAL_KEY"
+check_contains "alarm dismissed" "$ALARM" "ACKNOWLEDGED:20370805T084600Z"
+check_contains "X- property of the alarm" "$ALARM" "X-WR-ALARMUID:alarm-$CAL_KEY"
+
 # -- END -----------------------------------------------------------------------
 
-step "45. Delete - test calendar"
+step "46. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

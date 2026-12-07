@@ -9,7 +9,7 @@ from icalendar import Alarm, Calendar, Component, Event, Parameters, Todo, vBina
 from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.EnvelopeIcal import EnvelopeIcal
-from app.module.calendar.serializer.IcalConst import EVENT_MAPPED_PROPS
+from app.module.calendar.serializer.IcalConst import ALARM_WRITTEN_PROPS, EVENT_MAPPED_PROPS
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalOrganizer import CalOrganizer
@@ -307,30 +307,36 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             self._add_attach(vevent, attach)
 
     def _add_extra_properties(self, component: Component, event: CalEvent) -> None:
-        """Add the properties kept in extra_properties (see CalEventDeserializerIcal._extra_properties): the name of the
-        property, its parameters after the name in the key, its value in iCalendar, read again with the type of the
-        property. A property that cannot be written is left out, and a TZID among the parameters too, as when
-        reading."""
-        for key, value in event.extra_properties.items():
+        """Add the properties kept in extra_properties (see CalEventDeserializerIcal._extra_properties), named by one of
+        the prefixes of EXTRA_PROPERTIES_PREFIXES."""
+        named: dict[str, str] = {
+            key: value
+            for key, value in event.extra_properties.items()
+            if not EXTRA_PROPERTIES_PREFIXES or key.upper().startswith(EXTRA_PROPERTIES_PREFIXES)
+        }
+        if len(named) < len(event.extra_properties):
+            logger_calendar.warning("Extra property of event %s left out: name not kept", event.uid)
+        self._add_properties(component=component, properties=named, uid=event.uid, written=EVENT_MAPPED_PROPS)
+
+    def _add_properties(
+        self, component: Component, properties: dict[str, str], uid: str | None, written: frozenset[str]
+    ) -> None:
+        """Add the properties kept as they were read, by the name of the property followed by its parameters, with its
+        value in iCalendar, read again with the type of the property. A property the component writes itself
+        (``written``), one whose name is not a name of iCalendar or with a line break is left out, and a TZID among
+        the parameters too, as when reading."""
+        for key, value in properties.items():
             name, _, params = key.partition(";")
             name = name.upper()
-            if not self._writable(name=name, text=key + value):
-                logger_calendar.warning("Extra property of event %s left out: name not kept, or line break", event.uid)
+            if name in written or not _PROPERTY_NAME.fullmatch(name) or "\r" in key + value or "\n" in key + value:
+                logger_calendar.warning("Extra property of event %s left out: name not kept, or line break", uid)
                 continue
             try:
                 parameters: Parameters = Parameters.from_ical(params) if params else Parameters()
                 parameters.pop("TZID", None)
                 component.add(name, component.types_factory.from_ical(name, value), parameters=parameters)
             except ValueError:
-                logger_calendar.warning("Extra property of event %s left out: not valid in iCalendar", event.uid)
-
-    @staticmethod
-    def _writable(name: str, text: str) -> bool:
-        """Return whether an extra property may be written: a name CalEventDeserializerIcal keeps, made of the
-        characters of a name in iCalendar, and no line break in its key or its value."""
-        named: bool = not EXTRA_PROPERTIES_PREFIXES or name.startswith(EXTRA_PROPERTIES_PREFIXES)
-        kept: bool = named and name not in EVENT_MAPPED_PROPS and bool(_PROPERTY_NAME.fullmatch(name))
-        return kept and "\r" not in text and "\n" not in text
+                logger_calendar.warning("Extra property of event %s left out: not valid in iCalendar", uid)
 
     def _add_conference(self, vevent: Component, event: CalEvent) -> None:
         """Add X-CONFERENCE extension properties from conference_data."""
@@ -378,6 +384,9 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
                 alarm.add("summary", event.title or "Reminder")
                 for recipient in recipients:
                     alarm.add("attendee", recipient, encode=False)
+            self._add_properties(
+                component=alarm, properties=reminder.extra_properties, uid=event.uid, written=ALARM_WRITTEN_PROPS
+            )
             vevent.add_component(alarm)
 
     # Component formatters

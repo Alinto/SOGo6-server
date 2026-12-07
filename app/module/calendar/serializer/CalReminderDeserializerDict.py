@@ -19,4 +19,5 @@ class CalReminderDeserializerDict(Deserializer[dict[str, Any], CalReminder]):
         return CalReminder(
             method=ReminderMethod(data.get("method", ReminderMethod.POPUP.value)),
             minutes_before=data.get("minutes_before"),
+            extra_properties=dict(data.get("extra_properties") or {}),
         )

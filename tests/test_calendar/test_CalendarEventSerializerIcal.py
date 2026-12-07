@@ -889,3 +889,23 @@ def test_schedule_agent(serializer):
     assert "SCHEDULE-AGENT=NONE" in attendees[0]
     # The default is not written
     assert "SCHEDULE-AGENT" not in attendees[1]
+
+
+def test_alarm_properties_written(serializer):
+    reminder = CalReminder(
+        method=ReminderMethod.POPUP,
+        minutes_before=15,
+        extra_properties={"UID": "alarm-1", "ACKNOWLEDGED": "20240101T084600Z", "TRIGGER": "-PT1M"},
+    )
+    event = CalEvent(
+        uid="alarm@test.com",
+        title="Meeting",
+        date_start=datetime(2024, 1, 1, 9, tzinfo=timezone.utc),
+        date_end=datetime(2024, 1, 1, 10, tzinfo=timezone.utc),
+        reminders=[reminder],
+    )
+    output = serializer.serialize(event)
+    assert _has_line(output, "UID:alarm-1")
+    assert _has_line(output, "ACKNOWLEDGED:20240101T084600Z")
+    # A property the reminder holds is written from it, once
+    assert [line for line in _unfolded_lines(output) if line.startswith("TRIGGER")] == ["TRIGGER:-PT15M"]

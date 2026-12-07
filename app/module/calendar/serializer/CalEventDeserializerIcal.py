@@ -8,7 +8,13 @@ from icalendar import Calendar, Parameters
 
 from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
 from app.module.calendar.model.enums.ComponentType import ComponentType
-from app.module.calendar.serializer.IcalConst import COMP_VALARM, COMP_VEVENT, COMP_VTODO, EVENT_MAPPED_PROPS
+from app.module.calendar.serializer.IcalConst import (
+    ALARM_WRITTEN_PROPS,
+    COMP_VALARM,
+    COMP_VEVENT,
+    COMP_VTODO,
+    EVENT_MAPPED_PROPS,
+)
 from app.module.calendar.serializer.ParserIcal import ParserIcal
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
@@ -481,11 +487,27 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             named: bool = not EXTRA_PROPERTIES_PREFIXES or name.startswith(EXTRA_PROPERTIES_PREFIXES)
             if name in EVENT_MAPPED_PROPS or not named or (status_mapped and name == "X-MICROSOFT-CDO-BUSYSTATUS"):
                 continue
-            for prop in value if isinstance(value, list) else [value]:
-                params: Parameters = Parameters({key: val for key, val in prop.params.items() if key != "TZID"})
-                head: str = f"{name};{self._ical_text(params.to_ical())}" if params else name
-                extra_properties[head] = self._ical_text(prop.to_ical())
+            extra_properties.update(self._property_values(name=name, value=value))
         return extra_properties
+
+    def _alarm_properties(self, alarm: Any) -> dict[str, str]:
+        """Return the properties of a VALARM its reminder does not hold (ALARM_WRITTEN_PROPS), kept as _extra_properties
+        keeps the ones of an event."""
+        properties: dict[str, str] = {}
+        for name, value in alarm.items():
+            if name not in ALARM_WRITTEN_PROPS:
+                properties.update(self._property_values(name=name, value=value))
+        return properties
+
+    def _property_values(self, name: str, value: Any) -> dict[str, str]:
+        """Return the values of a property, repeated or not, by its name followed by its parameters but TZID, as
+        _extra_properties keeps them."""
+        values: dict[str, str] = {}
+        for prop in value if isinstance(value, list) else [value]:
+            params: Parameters = Parameters({key: val for key, val in prop.params.items() if key != "TZID"})
+            head: str = f"{name};{self._ical_text(params.to_ical())}" if params else name
+            values[head] = self._ical_text(prop.to_ical())
+        return values
 
     @staticmethod
     def _ical_text(value: bytes | str) -> str:
@@ -619,11 +641,14 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             return None
 
         trigger_val = trigger_prop.dt
+        minutes_before: int = 0
         if isinstance(trigger_val, timedelta):
-            return CalReminder(method=method, minutes_before=int(-trigger_val.total_seconds() / 60))
-        if not isinstance(trigger_val, date):
-            return CalReminder(method=method, minutes_before=0)
-        return CalReminder(method=method, minutes_before=int((date_start - to_utc(trigger_val)).total_seconds() / 60))
+            minutes_before = int(-trigger_val.total_seconds() / 60)
+        elif isinstance(trigger_val, date):
+            minutes_before = int((date_start - to_utc(trigger_val)).total_seconds() / 60)
+        return CalReminder(
+            method=method, minutes_before=minutes_before, extra_properties=self._alarm_properties(alarm)
+        )
 
     # CalEvent assembler
 

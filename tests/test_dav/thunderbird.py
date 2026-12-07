@@ -17,6 +17,8 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     answer_occurrence <url> <uid> <rid> <mail> <status>    answer one occurrence of an invitation, RECURRENCE-ID in UTC
     move_occurrence <url> <uid> <rid> <start> <end>    move one occurrence of a series, RECURRENCE-ID in UTC
     retitle_occurrence <url> <uid> <rid> <title>       change the title of one occurrence of a series
+    add_alarm <url> <uid> <offset>              add an alarm before the start of an event, offset in iCalendar (-PT10M)
+    acknowledge_alarm <url> <uid>               dismiss the alarms of an event, as the alarm window does
     delete_occurrence <url> <uid> <rid>                delete one occurrence of a series
     requests                    "METHOD status" of the requests sent since the last call
 
@@ -77,6 +79,7 @@ if (!globalThis.dav) {
   const { cal } = ChromeUtils.importESModule("resource:///modules/calendar/calUtils.sys.mjs");
   const { CalEvent } = ChromeUtils.importESModule("resource:///modules/CalEvent.sys.mjs");
   const { CalRecurrenceInfo } = ChromeUtils.importESModule("resource:///modules/CalRecurrenceInfo.sys.mjs");
+  const { CalAlarm } = ChromeUtils.importESModule("resource:///modules/CalAlarm.sys.mjs");
   const dav = { requests: [], lastRequest: 0, prefix: null, calendars: {} };
   Services.obs.addObserver({ observe(subject) {
     const channel = subject.QueryInterface(Ci.nsIHttpChannel);
@@ -175,6 +178,24 @@ if (!globalThis.dav) {
     const changed = occurrence.clone();
     changed.title = title;
     return dav.write(() => dav.calendars[url].modifyItem(changed, occurrence));
+  };
+
+  dav.addAlarm = async (url, uid, offset) => {
+    const item = await dav.item(url, uid);
+    const changed = item.clone();
+    const alarm = new CalAlarm();
+    alarm.action = "DISPLAY";
+    alarm.related = Ci.calIAlarm.ALARM_RELATED_START;
+    alarm.offset = cal.createDuration(offset);
+    changed.addAlarm(alarm);
+    return dav.write(() => dav.calendars[url].modifyItem(changed, item));
+  };
+
+  dav.acknowledgeAlarm = async (url, uid) => {
+    const item = await dav.item(url, uid);
+    const changed = item.clone();
+    changed.alarmLastAck = cal.dtz.now();
+    return dav.write(() => dav.calendars[url].modifyItem(changed, item));
   };
 
   // As the dialog of Thunderbird deleting "this occurrence": the series without it
@@ -444,6 +465,10 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("moveOccurrence", *rest.split(" "))
     if command == "retitle_occurrence":
         return thunderbird.call("retitleOccurrence", *rest.split(" ", 3))
+    if command == "add_alarm":
+        return thunderbird.call("addAlarm", *rest.split(" "))
+    if command == "acknowledge_alarm":
+        return thunderbird.call("acknowledgeAlarm", *rest.split(" "))
     if command == "delete_occurrence":
         return thunderbird.call("removeOccurrence", *rest.split(" "))
     if command == "requests":

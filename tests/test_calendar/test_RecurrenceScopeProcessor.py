@@ -168,13 +168,18 @@ def test_process_attendee_edit_lenient_ignores_content_when_flag_off():
 
 
 def test_process_attendee_edit_ignores_what_a_client_rewrites():
-    """A client raises the SEQUENCE and keeps its own X- properties in the copy it sends back."""
+    """A client raises the SEQUENCE and keeps its own X- properties, as the state of its alarms, in the copy it sends
+    back: they are the ones of the copy of the attendee."""
     master = _make_event(sequence=2, organizer=CalOrganizer(email="boss@example.com"))
     update = _merge_update(master, sequence=3, extra_properties={"X-MOZ-GENERATION": "1"}, reminders=[_reminder()])
     result = RecurrenceScopeProcessor.process_attendee_edit(
         FakeSource(), master, update, attendee_email="me@example.com"
     )
-    assert (result.reminders, result.sequence, result.extra_properties) == ([_reminder()], 2, {})
+    assert (result.reminders, result.sequence, result.extra_properties) == (
+        [_reminder()],
+        2,
+        {"X-MOZ-GENERATION": "1"},
+    )
 
 
 def test_process_attendee_edit_ignores_the_answer_of_the_attendee():
@@ -218,6 +223,31 @@ def test_process_unchanged_writes_nothing():
     source = FakeSource()
     scope_result = RecurrenceScopeProcessor.process(source, master, _merge_update(master, sequence=5))
     assert (scope_result.result.sequence, scope_result.touched, source.updated) == (2, [], [])
+
+
+def test_process_personal_changes_without_revision():
+    """The reminders of the organizer and the X- properties of its client, as an alarm it dismissed, are written for
+    it alone: no new revision, nothing for the attendees."""
+    master = _make_event(key="evt-key", sequence=2, organizer=CalOrganizer(email="boss@example.com"))
+    update = _merge_update(master, reminders=[_reminder()], extra_properties={"X-MOZ-LASTACK": "20260601T080000Z"})
+    source = FakeSource()
+    scope_result = RecurrenceScopeProcessor.process(source, master, update)
+    assert (scope_result.result.sequence, scope_result.touched) == (2, [])
+    assert source.updated[-1].extra_properties == {"X-MOZ-LASTACK": "20260601T080000Z"}
+
+
+def test_process_attendee_edit_occurrence_keeps_the_x_properties_of_the_series():
+    """An occurrence of a series not detached lands on the series: its X- properties do not replace the ones of the
+    series, as the state of the alarms of the series."""
+    master = _make_event(date_start=_dt(2026, 6, 1, 9), date_end=_dt(2026, 6, 1, 10), recurrence_rule=_daily_rule(),
+                         organizer=CalOrganizer(email="boss@example.com"),
+                         extra_properties={"X-MOZ-LASTACK": "20260601T080000Z"})
+    update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9), date_start=_dt(2026, 6, 3, 9),
+                           date_end=_dt(2026, 6, 3, 10), extra_properties={})
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert result.extra_properties == {"X-MOZ-LASTACK": "20260601T080000Z"}
 
 
 def test_process_dispatches_to_split_occurrence():

@@ -89,8 +89,14 @@ class RecurrenceScopeProcessor:
         event_update.normalize_all_day()
         # Nothing changed but the SEQUENCE: no new revision, which would make the answers to the current one
         # obsolete
-        if not original.has_content_changes(dataclasses.replace(event_update, sequence=original.sequence)):
+        unrevised: CalEvent = dataclasses.replace(event_update, sequence=original.sequence)
+        if not original.has_content_changes(unrevised):
             return ScopeResult(result=original, touched=[])
+        # The reminders of the organizer and the X- properties of its client, as an alarm it dismissed, are written for
+        # it alone: no new revision, nothing for the attendees
+        if not original.has_revision_changes(unrevised):
+            source.update_event(unrevised)
+            return ScopeResult(result=unrevised, touched=[])
         event_update.sequence = (original.sequence or 0) + 1
         # A reschedule by the organizer invalidates prior replies (RFC 5546 2.1.4): reset attendee
         # PARTSTAT so the re-sent REQUEST prompts a fresh confirmation. Same-entity comparison here,
@@ -143,16 +149,19 @@ class RecurrenceScopeProcessor:
         is rejected. When the client scopes to an occurrence of a non-detached series, the row's date
         is projected onto that slot so the occurrence date is not mistaken for a content change, and
         compared without recurrence, which an occurrence does not have, whether the edit carries the one of
-        the series or none. The SEQUENCE and the X- properties are not organizer content, nor the answer of
-        attendee_email, which the caller applies, nor the SCHEDULE-AGENT of the organizer, which the attendee
-        chooses on its copy (RFC 6638 section 3.2.2.2) and which is kept.
+        the series or none. The SEQUENCE is not organizer content, nor the answer of attendee_email, which the caller
+        applies. The X- properties, which the client of the attendee writes in its copy as the state of its alarms,
+        are kept when the edit targets the row itself: the ones of an occurrence do not replace the ones of its series.
+        The SCHEDULE-AGENT of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is
+        kept.
         """
         baseline: CalEvent = original
         compared: CalEvent = event_update
-        if event_update.recurrence_id is not None and original.recurrence_id is None:
+        slot: datetime | None = event_update.recurrence_id if original.recurrence_id is None else None
+        if slot is not None:
             duration: timedelta = original.require_date_end - original.require_date_start
             baseline = dataclasses.replace(
-                original, date_start=event_update.recurrence_id, date_end=event_update.recurrence_id + duration,
+                original, date_start=slot, date_end=slot + duration,
                 recurrence_rule=None, recurrence_exceptions=[],
             )
             compared = dataclasses.replace(event_update, recurrence_rule=None, recurrence_exceptions=[])
@@ -176,6 +185,8 @@ class RecurrenceScopeProcessor:
         if REJECT_ATTENDEE_CONTENT_CHANGE and baseline.has_organizer_content_changes(compared):
             raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
         original.apply_personal_fields(event_update)
+        if slot is None:
+            original.extra_properties = event_update.extra_properties
         if original.organizer is not None and event_update.organizer is not None:
             original.organizer = dataclasses.replace(
                 original.organizer, schedule_agent=event_update.organizer.schedule_agent

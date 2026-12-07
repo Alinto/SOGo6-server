@@ -655,3 +655,26 @@ def test_schedule_agent(parameter, expected):
         )
     )
     assert (event.organizer.schedule_agent, event.attendees[0].schedule_agent) == (expected, expected)
+
+
+def test_alarm_properties_kept():
+    # What a client writes to remember an alarm dismissed (RFC 9074) comes back as it was written
+    event = CalEventDeserializerIcal().deserialize(
+        _component_ics(
+            "VEVENT",
+            "DTSTART:20261210T100000Z",
+            "BEGIN:VALARM",
+            "ACTION:DISPLAY",
+            "TRIGGER:-PT15M",
+            "DESCRIPTION:Reminder",
+            "UID:alarm-1",
+            "ACKNOWLEDGED:20261210T094600Z",
+            "X-WR-ALARMUID:alarm-1",
+            "END:VALARM",
+        )
+    )
+    assert event.reminders[0].extra_properties == {
+        "UID": "alarm-1",
+        "ACKNOWLEDGED": "20261210T094600Z",
+        "X-WR-ALARMUID": "alarm-1",
+    }

@@ -421,6 +421,14 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         return any(getattr(self, field_name) != getattr(other, field_name)
                    for field_name in self._MUTABLE_FIELDS - self._PERSONAL_FIELDS)
 
+    def has_revision_changes(self, other: CalEvent) -> bool:
+        """Return True if a field that makes a new revision for the attendees differs: the content of the organizer but
+        its X- properties, extensions of its client such as the state of its alarms."""
+        return any(
+            getattr(self, field_name) != getattr(other, field_name)
+            for field_name in self._MUTABLE_FIELDS - self._PERSONAL_FIELDS - {"extra_properties"}
+        )
+
     def has_scheduling_changes(self, other: CalEvent) -> bool:
         """Return True if a field that requires attendees to re-confirm differs (RFC 5546 significant change).
 

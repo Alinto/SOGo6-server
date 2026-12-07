@@ -388,3 +388,18 @@ def test_schedule_agent_roundtrips(serializer):
     ))
     assert "schedule_agent" not in default["organizer"] and "schedule_agent" not in default["attendees"][0]
     assert CalAttendeeDeserializerDict().deserialize(default["attendees"][0]).schedule_agent == ScheduleAgent.SERVER
+
+
+def test_reminder_properties_roundtrip(serializer):
+    kept = CalReminder(
+        method=ReminderMethod.POPUP, minutes_before=15, extra_properties={"ACKNOWLEDGED": "20260101T000000Z"}
+    )
+    event = CalEvent(
+        uid="u@e.com", title="T",
+        date_start=datetime(2026, 1, 1, tzinfo=_UTC), date_end=datetime(2026, 1, 1, 1, tzinfo=_UTC),
+        reminders=[kept, CalReminder(method=ReminderMethod.POPUP, minutes_before=5)],
+    )
+    blob = serializer.serialize(event)
+    # Without properties, the stored form of a reminder does not change
+    assert "extra_properties" not in blob["reminders"][1]
+    assert CalEventDeserializerDict().deserialize(blob).reminders == event.reminders
