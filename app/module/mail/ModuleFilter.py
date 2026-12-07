@@ -11,6 +11,7 @@ from app.utils.db.Condition import EqualCondition
 from app.utils.exceptions import RequestException, BugException
 from app.utils.module.importManager import import_and_instantiate_manager
 from app.utils.logger.logger import logger_sieve
+from app.utils.strings import get_sieve_config_from_url
 
 if TYPE_CHECKING:
     from app.auth.User import User
@@ -61,6 +62,9 @@ class ModuleFilter:
             )
 
         args = self.mail_settings.get_mail_filtering_settings_for_type(filtering_type)
+        #Legacy per-user Sieve server (US_SIEVE_HOST_FIELDNAME), overrides the domain one
+        if self.user.sieve_host and filtering_type == "sieve":
+            args.update(get_sieve_config_from_url(self.user.sieve_host))
 
         return {"type": filtering_type, "args": args}
 

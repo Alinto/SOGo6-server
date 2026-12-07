@@ -1,6 +1,7 @@
 import pytest
 
-from app.utils.strings import get_domain_from_mail, strip_accents, parse_url_str, quote, unquote
+from app.utils import constants as cs
+from app.utils.strings import get_domain_from_mail, get_sieve_config_from_url, strip_accents, parse_url_str, quote, unquote
 
 def test_get_domain_from_mail():
     with pytest.raises(TypeError):
@@ -51,3 +52,17 @@ def test_unquote():
     assert unquote('"') == '"'
     for value in ("My Folder", 'With "quotes"', "Back\\slash"):
         assert unquote(quote(value)) == value
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("", {}),
+    ("sieve.example.org", {"server": "sieve.example.org"}),
+    ("sieve://sieve.example.org", {"server": "sieve.example.org"}),
+    ("sieve://sieve.example.org:2000", {"server": "sieve.example.org", "port": 2000}),
+    ("sieve://sieve.example.org:4190/?tls=YES",
+     {"server": "sieve.example.org", "port": 4190, "encryption": cs.SOCKET_ENC_EXPLICIT_TLS}),
+    ("sieve://sieve.example.org/?tls=no", {"server": "sieve.example.org"}),
+])
+def test_get_sieve_config_from_url_returns_only_given_parts(value, expected):
+    # Missing port / encryption must keep the domain values (SOGO_D_SIEVE_PORT, _ENCRYPTION)
+    assert get_sieve_config_from_url(value) == expected

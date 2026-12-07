@@ -454,6 +454,8 @@ class ModuleUserSource:
         # Get, if needed, the proper imap DEPRECATED
         if user_source_settings.US_IMAP_HOST_FIELDNAME:
             user.imap_host = user_info.get(user_source_settings.US_IMAP_HOST_FIELDNAME, "")
+        if user_source_settings.US_SIEVE_HOST_FIELDNAME:
+            user.sieve_host = user_info.get(user_source_settings.US_SIEVE_HOST_FIELDNAME, "")
 
         if user_source_settings.US_MODULE_ACCESS:
             for module_name, conditions in user_source_settings.US_MODULE_ACCESS.items():

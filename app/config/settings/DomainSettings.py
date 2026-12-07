@@ -284,6 +284,7 @@ class UserSourceSettings(SogoSchema):
     US_MAIL_OUTGOING_LOGIN  = fields.String() #sqldap field where to fecth the smtp login for a user (default to UIDFieldName for ldap or c_uid for sql)
     US_FILTER = fields.String() #Additional filter for user source query (ex: `"active" == 1`)
     US_IMAP_HOST_FIELDNAME = fields.String() #sqldap field where the imap hostname is stored for a user (LEGACY - DEPRECATED)
+    US_SIEVE_HOST_FIELDNAME = fields.String() #sqldap field where the sieve server (host or sieve:// URL) is stored for a user (LEGACY, SOGo 5 SieveHostFieldName)
 
     US_TYPE = fields.String(required=True, validate=validate.OneOf(('ldap', 'db'))) #Type of the user source
 
@@ -465,6 +466,7 @@ class UserSourceSettingsObj(SettingsObj):
     US_MAIL_FILTERING_LOGIN: str = ""
     US_MAIL_OUTGOING_LOGIN: str = ""
     US_IMAP_HOST_FIELDNAME: str = ""
+    US_SIEVE_HOST_FIELDNAME: str = ""
     US_MODULE_ACCESS: dict[str, dict] = {}
     US_FILTER: str = ""
     US_FIELD_KIND: str = ""

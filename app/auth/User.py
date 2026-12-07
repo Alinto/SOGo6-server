@@ -139,6 +139,8 @@ class User:
 
         #DEPRECATED but legacy, only work with imap
         self.imap_host: str = ""
+        #Legacy (SOGo 5 SieveHostFieldName), only work with sieve
+        self.sieve_host: str = ""
 
     @property
     def folders(self) -> dict:

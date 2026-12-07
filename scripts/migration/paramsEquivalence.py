@@ -298,7 +298,7 @@ user_source_256 = {
                                 ###ALAS, somes uses it...........
                                 #OK WE KEEP THAT IN SOGO 6 !!!!!!!!
     "IMAPLoginFieldName": "US_MAIL_SERVER_LOGIN", #sqldap field where to fetch the imap login for a user (default to UIDFieldName for ldap or c_uid for sql)
-    "SieveHostFieldName": "US_MAIL_FILTERING_LOGIN", #See IMAPHostFieldName.
+    "SieveHostFieldName": "US_SIEVE_HOST_FIELDNAME", #sqldap field with the Sieve server (host or sieve:// URL) of the user, overrides SOGO_D_SIEVE_*
 
     "userPasswordAlgorithm": "US_PWD_ALGO", #Encryption algorithm for users' password (#TODO keep all crypt supported by sogo? )
                                             #https://bugs.sogo.nu/view.php?id=5837
