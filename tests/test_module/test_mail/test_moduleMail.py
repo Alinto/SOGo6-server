@@ -3,6 +3,7 @@ Tests unitaires pour ModuleMail (Module layer).
 Ces tests utilisent un fake ClientMailServer pour tester la logique mtier du module.
 """
 import pytest
+from datetime import datetime, timezone
 from io import BytesIO
 from unittest.mock import MagicMock
 from app.module.mail.ModuleMail import ModuleMail
@@ -1733,6 +1734,53 @@ def test_search_mails_sort_by_subject_desc(monkeypatch):
 
     assert result[0]['subject'] == 'Zebra'
     assert result[1]['subject'] == 'Apple'
+
+
+def _make_dated_search_mail(uid, date, internal_date=None, folder='INBOX'):
+    """Build a search result with the given Date header (None: no header) and INTERNALDATE."""
+    folder, mail_dict = _make_search_mail_dict(uid=uid, folder=folder)
+    del mail_dict['mail']['Date']
+    if date is not None:
+        mail_dict['mail']['Date'] = date
+    mail_dict['internal_date'] = internal_date
+    return folder, mail_dict
+
+
+@pytest.mark.parametrize('sort_by', ['date', 'relevance', None])
+@pytest.mark.parametrize('sort_order, expected', [
+    ('desc', ['1', '4', '3', '2']),
+    ('asc', ['2', '3', '4', '1']),
+])
+def test_search_mails_sort_by_date_is_chronological(monkeypatch, sort_by, sort_order, expected):
+    """Dates are compared as dates (timezone included), not as text, across folders."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.search_mails_result = [
+        _make_dated_search_mail('1', 'Fri, 20 Jun 2025 08:00:00 +0200'),
+        _make_dated_search_mail('2', 'Wed, 26 Mar 2025 15:53:13 +0100'),
+        _make_dated_search_mail('3', 'Wed, 18 Jun 2025 10:00:00 +0200', folder='Sent'),
+        _make_dated_search_mail('4', 'Wed, 18 Jun 2025 09:00:00 -0000'),
+    ]
+
+    collection = CollectionPaginateArgs(page=1, page_size=10, sort_by=sort_by, sort_order=sort_order)
+    result, _ = module.search_mails(ACCOUNT_ID, {"folders": ["INBOX", "Sent"]}, collection)
+
+    assert [mail['uid'] for mail in result] == expected
+
+
+def test_search_mails_sort_by_date_without_valid_date_header(monkeypatch):
+    """Without a valid Date header the received date is used; without any date the mail is the oldest."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.search_mails_result = [
+        _make_dated_search_mail('1', None),
+        _make_dated_search_mail('2', 'Wed, 18 Jun 2025 10:00:00 +0200'),
+        _make_dated_search_mail('3', None, datetime(2025, 6, 19, tzinfo=timezone.utc)),
+        _make_dated_search_mail('4', 'not a date', datetime(2025, 6, 17, tzinfo=timezone.utc)),
+    ]
+
+    collection = CollectionPaginateArgs(page=1, page_size=10, sort_by='date', sort_order='desc')
+    result, _ = module.search_mails(ACCOUNT_ID, {}, collection)
+
+    assert [mail['uid'] for mail in result] == ['3', '2', '4', '1']
 
 
 def test_search_mails_specific_folders(monkeypatch):

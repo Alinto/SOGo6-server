@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import Any, Callable, TypeVar, ParamSpec, Iterator, cast
 
 import base64
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email import message_from_bytes
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -12,6 +12,7 @@ from logging import WARNING
 import re
 from socket import timeout as sock_timeout, gaierror
 from ssl import SSLError
+from time import mktime
 
 from app.utils.exceptions import RequestException, BugException
 from app.utils.logger.logger import logger_imap
@@ -2794,6 +2795,21 @@ class ClientImap(ClientMailServer):
 
         return "(" + " ".join(criteria_parts) + ")" if criteria_parts else "ALL"
 
+    @staticmethod
+    def _parse_internal_date(meta: bytes) -> datetime | None:
+        """Extract the INTERNALDATE (when the server received the mail) from the metadata of a FETCH response.
+
+        :param meta: b'1 (UID 47 FLAGS () INTERNALDATE "17-Dec-2024 14:30:00 +0100" BODY[] {1080}'
+        :type meta: bytes
+        :return: The date in UTC, or None if missing or invalid.
+        :rtype: datetime | None
+        """
+        try:
+            local_time = imaplib.Internaldate2tuple(meta)
+            return datetime.fromtimestamp(mktime(local_time), timezone.utc) if local_time else None
+        except (ValueError, OverflowError):
+            return None
+
     def _search_uids_in_folder(self, folder_path: str, criteria: str) -> str | None:
         """Execute an IMAP SEARCH in a single folder and return the UID set string, or None if no results.
 
@@ -2836,7 +2852,8 @@ class ClientImap(ClientMailServer):
         Yields tuples of (folder_path, mail_dict) for every matching mail across
         all requested folders.  ``mail_dict`` has the same shape as
         ``_parse_mail_without_content_fetching`` output, enriched with
-        ``"folder"`` (the IMAP folder path).
+        ``"folder"`` (the IMAP folder path) and ``"internal_date"`` (datetime | None,
+        when the server received the mail).
 
         :param folders: List of IMAP folder paths to search in.
         :type folders: list[str]
@@ -2859,7 +2876,7 @@ class ClientImap(ClientMailServer):
             # Fetch headers + bodystructure for all matching UIDs in one round-trip
             success, fetch_datas = self._exec_imap4_method(
                 self.connection.uid, 'FETCH', uid_set.replace(' ', ','),
-                '(BODY.PEEK[HEADER] BODYSTRUCTURE FLAGS UID RFC822.SIZE)'
+                '(BODY.PEEK[HEADER] BODYSTRUCTURE FLAGS UID RFC822.SIZE INTERNALDATE)'
             )
             if not success:
                 raise RequestException(
@@ -2871,6 +2888,7 @@ class ClientImap(ClientMailServer):
                 has_attachment = self._parse_body_structure_for_attachment(bodystruct)
                 mail_dict = self._parse_mail_without_content_fetching(message_parts, has_attachment)
                 mail_dict["folder"] = folder_path
+                mail_dict["internal_date"] = self._parse_internal_date(message_parts[0])
                 yield folder_path, mail_dict
 
     def search_mails_with_content(self, folders: list[str], criteria: str) -> Iterator[tuple[str, dict]]:
@@ -2880,7 +2898,8 @@ class ClientImap(ClientMailServer):
         Yields tuples of (folder_path, mail_dict) for every matching mail across
         all requested folders.  ``mail_dict`` has the same shape as
         ``_parse_mail_with_content_fetching`` output, enriched with
-        ``"folder"`` (the IMAP folder path).
+        ``"folder"`` (the IMAP folder path) and ``"internal_date"`` (datetime | None,
+        when the server received the mail).
 
         :param folders: List of IMAP folder paths to search in.
         :type folders: list[str]
@@ -2903,7 +2922,7 @@ class ClientImap(ClientMailServer):
             # Fetch full body for all matching UIDs in one round-trip
             success, fetch_datas = self._exec_imap4_method(
                 self.connection.uid, 'FETCH', uid_set.replace(' ', ','),
-                '(BODY.PEEK[] FLAGS UID)'
+                '(BODY.PEEK[] FLAGS UID INTERNALDATE)'
             )
             if not success:
                 raise RequestException(
@@ -2916,6 +2935,7 @@ class ClientImap(ClientMailServer):
                     continue
                 mail_dict = self._parse_mail_with_content_fetching(part)
                 mail_dict["folder"] = folder_path
+                mail_dict["internal_date"] = self._parse_internal_date(part[0])
                 yield folder_path, mail_dict
 
     def logout(self) -> None:

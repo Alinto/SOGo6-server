@@ -1,13 +1,14 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Iterator, cast
 
+from datetime import datetime, timezone
 import email as email_existing
 import email.mime.text
 import email.policy
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.message import Message
-from email.utils import parseaddr, getaddresses, make_msgid, formatdate
+from email.utils import parseaddr, getaddresses, make_msgid, formatdate, parsedate_to_datetime
 from hashlib import sha256
 from io import BytesIO
 from re import search as reg_search
@@ -865,6 +866,26 @@ class ModuleMail:
                 paths.extend(ModuleMail._flatten_selectable_folder_paths(children))
         return paths
 
+    @staticmethod
+    def _get_sent_timestamp(date_header: str, internal_date: datetime | None) -> float:
+        """Get the timestamp used to sort a mail by date, with the same rule as IMAP SORT DATE (RFC 5256):
+        the Date header, or the date the server received the mail if the header is missing or invalid.
+
+        :param date_header: The raw Date header, may be empty.
+        :type date_header: str
+        :param internal_date: When the server received the mail, if known.
+        :type internal_date: datetime | None
+        :return: The timestamp, or -inf (older than any mail) if there is no usable date.
+        :rtype: float
+        """
+        try:
+            sent_date = parsedate_to_datetime(str(date_header))
+        except (ValueError, TypeError, OverflowError):
+            return internal_date.timestamp() if internal_date else float("-inf")
+        if sent_date.tzinfo is None:  # "-0000" or no timezone: the date is in UTC
+            sent_date = sent_date.replace(tzinfo=timezone.utc)
+        return sent_date.timestamp()
+
     def search_mails(self, account_id: str, search_params: dict, collection_param: CollectionPaginateArgs, deleted: bool = False) -> tuple[list[dict[str, Any]], int]:
         """Execute an advanced search across one or multiple folders.
 
@@ -929,9 +950,11 @@ class ModuleMail:
 
         # --- Collect all results ---
         all_mails: list[dict] = []
+        timestamps: dict[tuple[str, str], float] = {}  # (folder, uid) -> date to sort on
         for _folder_path, mail_dict in mail_iter:
             parsed = self._parse_mail(mail_dict)
             parsed["folder"] = mail_dict.get("folder", _folder_path)
+            timestamps[(parsed["folder"], parsed["uid"])] = self._get_sent_timestamp(parsed["date"], mail_dict.get("internal_date"))
             parsed[cs.FOLDER_RIGHTS] = dict(rights_by_folder.get(parsed["folder"], {}))
             if without_content:
                 parsed.pop("contents", None)
@@ -959,11 +982,11 @@ class ModuleMail:
         reverse = sort_order == "desc"
 
         sort_key_map: dict[str, Any] = {
-            "date":      lambda m: m.get("date", ""),
+            "date":      lambda m: timestamps[(m["folder"], m["uid"])],
             "sender":    lambda m: m.get("from", {}).get("email", ""),
             "subject":   lambda m: m.get("subject", ""),
             "size":      lambda m: m.get("size", 0),
-            "relevance": lambda m: m.get("date", ""),  # fallback: by date TODO: what??
+            "relevance": lambda m: timestamps[(m["folder"], m["uid"])],  # fallback: by date TODO: what??
         }
         key_fn = sort_key_map.get(sort_by, sort_key_map["date"])
         all_mails.sort(key=key_fn, reverse=reverse)

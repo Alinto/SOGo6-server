@@ -3,6 +3,7 @@ Tests unitaires pour ClientImap (Manager layer).
 Ces tests utilisent des mock objects pour simuler les réponses IMAP.
 """
 import pytest
+from datetime import datetime, timezone
 import imaplib
 from unittest import mock
 from email.message import EmailMessage
@@ -2443,3 +2444,13 @@ class TestEmptyFolder:
         result = client.empty_folder("parent/child")
 
         assert result == 2
+
+
+@pytest.mark.parametrize("meta, expected", [
+    (b'1 (UID 47 FLAGS () INTERNALDATE "17-Dec-2024 14:30:00 +0100" BODY[] {1080}', datetime(2024, 12, 17, 13, 30, tzinfo=timezone.utc)),
+    (b'1 (UID 47 FLAGS () INTERNALDATE " 7-Dec-2024 14:30:00 +0000" BODY[] {1080}', datetime(2024, 12, 7, 14, 30, tzinfo=timezone.utc)),
+    (b'1 (UID 47 FLAGS () BODY[] {1080}', None),
+])
+def test_parse_internal_date(meta, expected):
+    """The INTERNALDATE is read from the FETCH metadata, None if the server did not send it."""
+    assert ClientImap._parse_internal_date(meta) == expected
