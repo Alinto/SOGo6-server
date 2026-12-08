@@ -532,6 +532,48 @@ class ModuleUserSource:
                 self.fill_user_with_source_info(user_to_find, record)
 
 
+    def get_contact_info_for_mail_server_login(self, user_auth:User, user_to_find:User, login:str) -> None:
+        """
+        Find, among the users user_auth can see, the user whose mail server login (US_MAIL_SERVER_LOGIN, else its
+        mail fields US_MAIL) is login, e.g. an identifier read from an IMAP ACL. Fills user_to_find (uid from
+        US_FIELD_UID, source_id, contact and source info) like get_contact_info_for_user. Not found, hidden or
+        not unique: user_to_find is left untouched (no source_id).
+
+        :param user_auth: The user doing the search
+        :type user_auth: User
+        :param user_to_find: The user to fill
+        :type user_to_find: User
+        :param login: The mail server login to find
+        :type login: str
+        """
+        for us_uid, us_settings in self.all_user_sources.items():
+            if not us_settings.US_IS_ADDRESSBOOK:
+                continue
+            fields = [us_settings.US_MAIL_SERVER_LOGIN] if us_settings.US_MAIL_SERVER_LOGIN else us_settings.US_MAIL
+            conds: list[Condition.Condition] = [Condition.EqualCondition(field, login) for field in fields]
+            search_cond = self._add_visibility_condition(conds[0] if len(conds) == 1 else Condition.OrCondition(*conds),
+                                                         user_auth, us_settings)
+            if search_cond is None:
+                continue
+            client_us = self._get_manager_for_user_source(us_settings)
+            try:
+                record = client_us.get_user_info(login, search_cond, user_auth.uid, user_auth.domain, user_auth.password)
+            except exc.AggravatedException as ex:
+                if ex.error == err.ERROR_US_NOT_UNIQUE_USER:
+                    logger.warning("Mail server login %s is shared by several users of %s: not resolved", login, us_uid)
+                    continue
+                raise
+            if not record:
+                continue
+            uid = self._first_value(record, us_settings.US_FIELD_UID, "")
+            if not uid or uid in us_settings.US_HIDDEN_USER:
+                continue
+            user_to_find.uid = uid
+            user_to_find.source_id = us_uid
+            self.fill_user_with_contact_info(user_to_find, record)
+            self.fill_user_with_source_info(user_to_find, record)
+            return
+
     def search_for_all_us(self, search: str, user: User, limit:int = 100) -> list[dict]:
         """
         _summary_

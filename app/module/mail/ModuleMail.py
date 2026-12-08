@@ -418,16 +418,21 @@ class ModuleMail:
 
         The "<default>" pseudo to_user (cs.ANYONE_TO_USER, the SOGo convention used by the API
         layer) maps to the real IMAP special identifier "anyone" (RFC 4314); any other to_user
-        is used as-is.
+        is used as-is: the caller gives the IMAP login of the target (its login_mail_server), not its SOGo uid.
         """
         return cs.USER_CLASS_ANY if to_user == cs.ANYONE_TO_USER else to_user
+
+    def _is_owner_identifier(self, identifier: str) -> bool:
+        """True if an IMAP ACL identifier is the folder owner: its IMAP login (login_mail_server), or its SOGo uid."""
+        lowered = identifier.lower()
+        return lowered == (self.user.login_mail_server or "").lower() or lowered == self.user.uid.lower()
 
     def _check_not_self_share(self, users: list[dict]) -> None:
         """Reject any share entry targeting the folder owner itself.
 
-        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself
+        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target is the owner itself
         """
-        if any(entry["uid"] == self.user.uid for entry in users):
+        if any(self._is_owner_identifier(entry["uid"]) for entry in users):
             raise RequestException(error=err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF)
 
     def get_folder_share(self, account_id: str, folder_path: str) -> list[AclEntry]:
@@ -449,7 +454,7 @@ class ModuleMail:
         entries: list[AclEntry] = []
         for identifier, imap_rights in client.get_acl_raw(folder_path):
             to_user = cs.ANYONE_TO_USER if identifier == cs.USER_CLASS_ANY else identifier
-            if to_user == self.user.uid:
+            if self._is_owner_identifier(identifier):
                 continue
             entries.append(AclEntry(
                 resource_type=FOLDER_RESOURCE_TYPE, key=folder_path, owner=self.user.uid, to_user=to_user,
@@ -496,9 +501,9 @@ class ModuleMail:
         """
         self._check_not_self_share(users)
         client = self._open_client_for(account_id)
-        new_uids = {entry["uid"] for entry in users}
+        new_uids = {entry["uid"].lower() for entry in users}
         for existing in self._read_folder_share(client, folder_path):
-            if existing.to_user not in new_uids:
+            if existing.to_user.lower() not in new_uids:
                 client.delete_acl(folder_path, self._imap_identifier(existing.to_user))
         for entry in users:
             client.set_acl_raw(folder_path, self._imap_identifier(entry["uid"]), rights_to_imap_permissions(entry["rights"]))

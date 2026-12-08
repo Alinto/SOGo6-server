@@ -68,6 +68,7 @@ class InterfaceApiMailFolderWithInjectedConf(InterfaceApiMailFolder):
         self.module_user_profile = FakeModuleUserProfile()
         self._user_source_module = FakeUserSourceModule()
         self._share_targets = {}
+        self._share_targets_by_imap = {}
 
 
 class FakeModuleUserProfile:
@@ -82,15 +83,29 @@ class FakeModuleUserProfile:
 
 
 class FakeUserSourceModule:
-    """Fake ModuleUserSource: only the uids listed in known_uids are found in the user sources."""
-    def __init__(self, known_uids=("bob@example.com",)):
+    """Fake ModuleUserSource: only the uids listed in known_uids are found in the user sources.
+    imap_logins maps a uid to its IMAP login (login_mail_server); by default the IMAP login is the uid."""
+    def __init__(self, known_uids=("bob@example.com",), imap_logins=None):
         self.known_uids = set(known_uids)
+        self.imap_logins = imap_logins or {}
+
+    def _fill(self, user_to_find, uid):
+        user_to_find.uid = uid
+        user_to_find.source_id = "fake_source"
+        user_to_find.cn = uid
+        user_to_find.login_mail_server = self.imap_logins.get(uid, uid)
 
     def get_contact_info_for_user(self, user_auth, user_to_find):
         """Simulate a user source hit by setting source_id, as the real module does."""
         if user_to_find.uid in self.known_uids:
-            user_to_find.source_id = "fake_source"
-            user_to_find.cn = user_to_find.uid
+            self._fill(user_to_find, user_to_find.uid)
+
+    def get_contact_info_for_mail_server_login(self, user_auth, user_to_find, login):
+        """Simulate the lookup of an IMAP login."""
+        for uid in self.known_uids:
+            if self.imap_logins.get(uid, uid).lower() == login.lower():
+                self._fill(user_to_find, uid)
+                return
 
 
 class FakeModuleMail:
@@ -890,3 +905,35 @@ def test_action_type_external_account_refused(monkeypatch):
     assert status_code == 400
     assert result["error_code"] == err.ERROR_FOLDER_TYPE_EXT_ACCOUNT.c
     assert interface.module_user_profile.update_user_preferences_args is None
+
+
+# ========== Shares: SOGo uid <-> IMAP login (login_mail_server) ==========
+
+def test_share_writes_the_imap_login_of_the_target(monkeypatch):
+    """A target whose SOGo uid (bob) is not its IMAP login (bob.smith@example.com): the IMAP ACL gets the IMAP login"""
+    fake_module = FakeModuleMail()
+    interface = make_interface(monkeypatch, fake_module)
+    interface._user_source_module = FakeUserSourceModule(known_uids=("bob",), imap_logins={"bob": "bob.smith@example.com"})
+
+    interface.patch_folder_share(account_id=0, folder_path="INBOX",
+                                 share_data=[{"uid": "bob", "user_class": "user", "permissions": ["l"]}])
+
+    _, users = fake_module.patch_folder_share_args
+    assert users[0]["uid"] == "bob.smith@example.com"
+
+
+def test_share_read_back_gives_the_sogo_uid(monkeypatch):
+    """An IMAP ACL identifier (IMAP login, any case) is given back as the SOGo uid of its user"""
+    fake_module = FakeModuleMail()
+    fake_module.get_folder_share_result = [
+        AclEntry(resource_type="folder", key="k", owner="owner@example.com", to_user="Bob.Smith@example.com",
+                 rights={"user_can_view_folder": 1}),
+    ]
+    interface = make_interface(monkeypatch, fake_module)
+    interface._user_source_module = FakeUserSourceModule(known_uids=("bob",), imap_logins={"bob": "bob.smith@example.com"})
+
+    result, status_code = interface.get_folder_share(account_id=0, folder_path="INBOX")
+
+    assert status_code == 200
+    assert result["data"][0]["uid"] == "bob"
+    assert result["data"][0]["user_class"] == cs.USER_CLASS_USER
