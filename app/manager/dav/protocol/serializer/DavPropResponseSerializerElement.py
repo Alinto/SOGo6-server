@@ -33,6 +33,8 @@ from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
+from app.manager.dav.protocol.serializer.DavHrefsSerializerElement import DavHrefsSerializerElement
+from app.manager.dav.protocol.serializer.DavPrivilegeSetSerializerElement import DavPrivilegeSetSerializerElement
 from app.utils.serializer.Serializer import Serializer
 
 if TYPE_CHECKING:
@@ -47,6 +49,10 @@ class DavPropResponseSerializerElement(Serializer[DavPropResponse, Element]):
 
     # Characters outside the Char production of XML 1.0 (section 2.2), which ElementTree writes as is
     _FORBIDDEN_CHARS: re.Pattern[str] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+    def __init__(self) -> None:
+        self._hrefs_serializer: DavHrefsSerializerElement = DavHrefsSerializerElement()
+        self._privilege_set_serializer: DavPrivilegeSetSerializerElement = DavPrivilegeSetSerializerElement()
 
     def serialize(self, data: DavPropResponse) -> Element:
         """Return the response element, with a propstat per status, or the status of the resource."""
@@ -69,12 +75,11 @@ class DavPropResponseSerializerElement(Serializer[DavPropResponse, Element]):
             DavPropResponseSerializerElement._append_propstat(node=node, props=props, status=status)
         return node
 
-    def _write_prop(self, name: str, value: DavPropValue) -> Element:  # pylint: disable=too-many-branches
+    def _write_prop(self, name: str, value: DavPropValue) -> Element:
         """Write a property element holding its value."""
         prop: Element = Element(name)
         if isinstance(value, DavHrefs):
-            for href in value.hrefs:
-                SubElement(prop, DAV_HREF).text = DavHref.encode(href)
+            prop.extend(self._hrefs_serializer.serialize(value))
         elif isinstance(value, DavExpandedHrefs):
             prop.extend(self.serialize(response) for response in value.responses)
         elif isinstance(value, DavResourceType):
@@ -84,8 +89,7 @@ class DavPropResponseSerializerElement(Serializer[DavPropResponse, Element]):
             for component in value.components:
                 SubElement(prop, CALDAV_COMP, attrib={"name": component})
         elif isinstance(value, DavPrivilegeSet):
-            for privilege in value.privileges:
-                SubElement(SubElement(prop, DAV_PRIVILEGE), privilege)
+            prop.extend(self._privilege_set_serializer.serialize(value))
         elif isinstance(value, DavSupportedPrivilegeSet):
             for supported in value.privileges:
                 DavPropResponseSerializerElement._append_supported_privilege(parent=prop, supported=supported)
