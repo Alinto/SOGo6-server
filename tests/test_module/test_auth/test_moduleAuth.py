@@ -62,6 +62,7 @@ class FakeSystemSettings:
         self.SOGO_S_DOMAINLESS_LOGIN = False
         self.SOGO_S_KNOWN_DOMAIN = ["example.com", "test.com"]
         self.SOGO_S_REJECT_UNKNOWN_DOMAIN = True
+        self.SOGO_S_LOGIN_DOMAINS = []
 
 
 class FakeAuthSettings:
@@ -1329,3 +1330,46 @@ def test_logout_from_identity_provider_settings_error(logout_env, monkeypatch):
 def test_build_ui_redirect_url(ui_redirect, expected):
     """The parameters go in the fragment (replaced), the query of the UI url is kept, the values are encoded"""
     assert build_ui_redirect_url(ui_redirect, {"token": "a/b"}) == expected
+
+
+# ========== Domain picked on the login page (SOGO_S_LOGIN_DOMAINS) ==========
+
+def _login_domains_module(monkeypatch, domainless=False):
+    patch_import_manager(monkeypatch, FakeClientSQL())
+    system = FakeSystemSettings()
+    system.SOGO_S_DOMAINLESS_LOGIN = domainless
+    system.SOGO_S_LOGIN_DOMAINS = ["Acme.com", "coyote.com"]
+    return ModuleAuth(FakeProcessSettings(), system, get_default_auth_settings(), get_default_user_sources())
+
+
+def test_picked_domain_is_the_login_domain(monkeypatch):
+    """The login is checked as typed ("john"): no @domain needed, the picked domain gives the domain settings"""
+    module = _login_domains_module(monkeypatch)
+
+    user, _ = module.get_user_and_domain_user_sources("john", "password", login_domain="ACME.com")
+
+    assert (user.login, user.domain, user.login_domain) == ("john", "acme.com", "acme.com")
+
+
+def test_picked_domain_with_domainless_login(monkeypatch):
+    user, _ = _login_domains_module(monkeypatch, domainless=True).get_user_and_domain_user_sources(
+        "john", "password", login_domain="coyote.com")
+
+    assert (user.domain, user.login_domain) == ("coyote.com", "coyote.com")
+
+
+def test_picked_domain_not_listed_is_refused(monkeypatch):
+    module = _login_domains_module(monkeypatch)
+
+    with pytest.raises(RequestException) as error:
+        module.get_plain_login_user_sources("john", login_domain="example.com")
+    assert error.value.error == err.ERROR_LOGIN_DOMAIN_NOT_LISTED
+
+
+def test_no_picked_domain_keeps_the_typed_domain_rules(monkeypatch):
+    """Without a picked domain the login must carry its domain, as before"""
+    user, _ = _login_domains_module(monkeypatch).get_user_and_domain_user_sources("john@example.com", "password")
+
+    assert (user.domain, user.login_domain) == ("example.com", "")
+    with pytest.raises(RequestException):
+        _login_domains_module(monkeypatch).get_plain_login_user_sources("john")

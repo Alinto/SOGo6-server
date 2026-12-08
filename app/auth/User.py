@@ -78,6 +78,7 @@ class User:
         #Sessions created before USER_LOGIN existed: the uid was the typed login
         user.login = user_session.get(cs.USER_LOGIN, uid)
         user.ldap_dn = user_session.get(cs.USER_LDAP_DN, "")
+        user.login_domain = user_session.get(cs.USER_LOGIN_DOMAIN, "")
         user.mail = user_session[cs.USER_EMAIL]
         user.source_id = user_session[cs.USER_SRC_ID]
         user.unit = user_session[cs.USER_UNIT]
@@ -107,6 +108,7 @@ class User:
         #Several logins can lead to the same record, so it must never be used as the identity.
         self.login = uid
         self.ldap_dn = "" #LDAP with US_LDAP_BIND_FIELDS: DN found at login, saves the DN search when the password is checked again
+        self.login_domain = "" #Domain picked on the login page (SOGO_S_LOGIN_DOMAINS): the login is checked in its user sources
         self.cn = cn
         self.password = password
         self.is_domainless = is_domainless
@@ -171,6 +173,7 @@ class User:
             cs.USER_UID:    self.uid,
             cs.USER_LOGIN:  self.login,
             cs.USER_LDAP_DN: self.ldap_dn,
+            cs.USER_LOGIN_DOMAIN: self.login_domain,
             cs.USER_PWD:    self.password,
             cs.USER_DOMAIN: self.domain,
             cs.USER_EMAIL:  self.mail,

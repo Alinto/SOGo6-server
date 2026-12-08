@@ -31,19 +31,21 @@ class FakeModuleAuth:
         self.logout_from_identity_provider_result = ""
         self.generate_voucher_from_user_result = {"voucher": "test-voucher-123", "expiry": "2026-02-13"}
 
-    def get_login_mech(self, user_uid, ui_redirect, callback_url_builder):
+    def get_login_mech(self, user_uid, ui_redirect, callback_url_builder, login_domain=""):
         """Get login mechanism for user."""
         self.get_login_mech_args = (user_uid, ui_redirect)
+        self.get_login_mech_domain = login_domain
         return self.get_login_mech_result
 
-    def get_user_and_domain_user_sources(self, uid, password):
+    def get_user_and_domain_user_sources(self, uid, password, login_domain=""):
         """Get user object and domain user sources."""
         self.get_user_and_domain_user_sources_args = (uid, password)
+        self.login_domain_arg = login_domain
         if self.get_user_and_domain_user_sources_error:
             raise self.get_user_and_domain_user_sources_error
         return self.get_user_and_domain_user_sources_result
 
-    def get_plain_login_user_sources(self, login):
+    def get_plain_login_user_sources(self, login, login_domain=""):
         """Check the domain of a login and get its user sources."""
         if self.get_user_and_domain_user_sources_error:
             raise self.get_user_and_domain_user_sources_error
@@ -173,6 +175,7 @@ class FakeUser:
     def __init__(self, uid, password, authenticated=False):
         self.uid = uid
         self.login = uid
+        self.login_domain = ""
         self.password = password
         self.mail = uid
         self.domain = uid.split("@")[-1]
@@ -276,7 +279,7 @@ def test_get_login_mech_success(monkeypatch):
 def test_get_login_mech_request_exception(monkeypatch):
     """Test error handling when getting login mechanism fails."""
     fake_auth = FakeModuleAuth(None, None, None, None)
-    fake_auth.get_login_mech = lambda x, y, z: (_ for _ in ()).throw(
+    fake_auth.get_login_mech = lambda *args: (_ for _ in ()).throw(
         RequestException("Domain not found", err.ERROR_DOMAIN_NAME_NOT_FOUND)
     )
     fake_profile = FakeModuleUserProfile(None, None)
@@ -865,8 +868,8 @@ def _check_again(monkeypatch, new_dn, login_error=None):
     fake_auth = FakeModuleAuth(None, None, None, None)
     fake_auth.plain_login_args = None
 
-    def get_plain_login_user_sources(login):
-        fake_auth.plain_login_args = login
+    def get_plain_login_user_sources(login, login_domain=""):
+        fake_auth.plain_login_args = (login, login_domain)
         if login_error:
             raise login_error
         return "example.com", {"ldap": {}}
@@ -890,7 +893,7 @@ def test_check_again_checks_the_session_user_itself(monkeypatch):
     success, user, us_instance, fake_auth = _check_again(monkeypatch, "uid=john,ou=users,dc=example,dc=com")
 
     assert success is True
-    assert fake_auth.plain_login_args == "john@example.com"
+    assert fake_auth.plain_login_args == ("john@example.com", "")
     # the session user is checked: its source and DN are used, no new user is built
     assert us_instance.check_login_args == ("john@example.com", "ldap", "uid=john,ou=users,dc=example,dc=com", "example.com")
     assert (user.session_id, user.session_key) == ("sid", "skey")
@@ -910,3 +913,29 @@ def test_check_again_ends_the_session_when_the_domain_is_refused(monkeypatch):
 
     assert success is False
     assert us_instance.check_login_args is None
+
+
+def test_plain_login_passes_the_picked_domain(monkeypatch):
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    fake_auth.get_user_and_domain_user_sources_result = (FakeUser("john", "secret"), {})
+    fake_us = FakeModuleUserSource({})
+    fake_us.check_login_result = False
+    patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), lambda sources: fake_us)
+    interface = InterfaceAuthUser(process={"test": "config"}, system={"SYSTEM_SETTINGS": {"test": "value"}},
+                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=ANONYMOUS_USER)
+
+    interface.plain_login({"username": "john", "password": "secret", "domain": "acme.com"})
+
+    assert fake_auth.get_user_and_domain_user_sources_args == ("john", "secret")
+    assert fake_auth.login_domain_arg == "acme.com"
+
+
+def test_get_login_mech_passes_the_picked_domain(monkeypatch):
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), FakeModuleUserSource)
+    interface = InterfaceAuthUser(process={"test": "config"}, system={"SYSTEM_SETTINGS": {"test": "value"}},
+                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=ANONYMOUS_USER)
+
+    interface.get_login_mech("john", "", lambda kind, domain: "", login_domain="acme.com")
+
+    assert fake_auth.get_login_mech_domain == "acme.com"

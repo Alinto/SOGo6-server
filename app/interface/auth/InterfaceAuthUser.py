@@ -46,7 +46,8 @@ class InterfaceAuthUser:
         self._module_calendar: ModuleCalendar = ModuleCalendar(process)
         self._module_contact: ModuleContact = ModuleContact(process)
 
-    def get_login_mech(self, user_uid:str, redirect:str, callback_url_builder:Callable[[str, str], str]) -> tuple[dict, int]:
+    def get_login_mech(self, user_uid:str, redirect:str, callback_url_builder:Callable[[str, str], str],
+                       login_domain:str = "") -> tuple[dict, int]:
         """
         Get the login mech from a uid
 
@@ -56,16 +57,18 @@ class InterfaceAuthUser:
         :type redirect: str
         :param callback_url_builder: Function (kind, domain) -> url of the API callback for SSO
         :type callback_url_builder: Callable[[str, str], str]
+        :param login_domain: Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if none
+        :type login_domain: str
         :return: Tuple containing the API response dict and HTTP status code
         :rtype: tuple[dict, int]
         """
         try:
-            ret = self.module_auth.get_login_mech(user_uid, redirect, callback_url_builder)
+            ret = self.module_auth.get_login_mech(user_uid, redirect, callback_url_builder, login_domain)
         except RequestException as e:
             return create_api_base_response(str(e), e.error)
         return create_api_base_response(ret)
 
-    def _check_login(self, uid:str, password:str) -> tuple[bool, User, ModuleUserSource]:
+    def _check_login(self, uid:str, password:str, login_domain:str = "") -> tuple[bool, User, ModuleUserSource]:
         """
         Check credentials uid/password of a user, only for a domain with plain authentication (SOGO_D_AUTH_TYPE)
 
@@ -73,12 +76,14 @@ class InterfaceAuthUser:
         :type uid: str
         :param password: password
         :type password: str
+        :param login_domain: Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if none
+        :type login_domain: str
         :raises RequestException: If the domain is invalid or uses a SSO
         :return: True if success, instante of User, instande of Appropriate ModuleUserSource
         :rtype: tuple[bool, User, ModuleUserSource]
         """
         # Prepare the user object for authentication and get domain user sources
-        user, domain_user_sources = self.module_auth.get_user_and_domain_user_sources(uid, password)
+        user, domain_user_sources = self.module_auth.get_user_and_domain_user_sources(uid, password, login_domain)
 
         # Check login using the user source module
         module_us = ModuleUserSource(domain_user_sources)
@@ -90,7 +95,7 @@ class InterfaceAuthUser:
         If the user is already authenticated as this uid, no new session is created
         and the current voucher is returned as is.
 
-        :param data: Dictionary containing 'username' and 'password' keys
+        :param data: Dictionary containing 'username' and 'password' keys, and 'domain' if picked on the login page
         :type data: dict
         :param voucher_data: The raw JWT token from the Authorization header, if any
         :type voucher_data: str
@@ -99,11 +104,13 @@ class InterfaceAuthUser:
         """
         uid = data["username"]
         password = data["password"]
-        if voucher_data and self.user.authenticated and self.user.login == uid:
+        login_domain = data.get("domain", "")
+        if (voucher_data and self.user.authenticated and self.user.login == uid
+                and self.user.login_domain == login_domain.lower()):
             return create_api_base_response({"jwt_token": voucher_data})
 
         try:
-            success, user, module_us = self._check_login(uid, password)
+            success, user, module_us = self._check_login(uid, password, login_domain)
         except RequestException as e:
             return create_api_base_response(str(e), e.error)
 
@@ -201,13 +208,13 @@ class InterfaceAuthUser:
                        and module_us.check_user_without_password(user))
         else:
             try:
-                login_domain, domain_user_sources = self.module_auth.get_plain_login_user_sources(user.login)
+                domain, domain_user_sources = self.module_auth.get_plain_login_user_sources(user.login, user.login_domain)
             except RequestException as e:
                 #The domain is not valid anymore, or uses a SSO now: the password session must end
                 logger_api.info("Plain session of %s not valid anymore: %s", user.uid, str(e))
                 return False
             #The user sources get the domain of the login, as at login (e.g. %d in US_LDAP_BASE_DN)
-            user.domain = login_domain or get_domain_from_mail(user.login) or ""
+            user.domain = domain or get_domain_from_mail(user.login) or ""
             session_dn = user.ldap_dn
             #The session gave the user source (only this one is checked) and the LDAP DN (no DN search)
             success = ModuleUserSource(domain_user_sources).check_login(user)
