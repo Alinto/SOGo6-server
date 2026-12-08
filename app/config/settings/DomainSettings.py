@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Type, Any
 import os
 
-from marshmallow import fields, validate, validates, ValidationError, post_load
+from marshmallow import fields, validate, validates, validates_schema, ValidationError, post_load
 
 from app.config.settings.SogoSchema import SogoSchema
 from app.utils import errors as err
@@ -789,6 +789,21 @@ class MailSettings(SogoSchema):
         """
         if value and (problem := check_sieve_syntax(value)):
             raise ValidationError(f"{data_key} is not a valid Sieve script: {problem}")
+
+    @validates_schema
+    def validate_white_black_lists(self, data: dict, **kwargs: Any) -> None:
+        """
+        A forward / notify entry cannot be both allowed and refused (the blacklist would silently win).
+        Case and surrounding spaces are ignored, as in the address check.
+        """
+        errors = {}
+        for kind in ("FORWARD", "NOTIFY"):
+            whitelist = {entry.strip().lower() for entry in data.get(f"SOGO_D_{kind}_WHITELIST") or []}
+            both = sorted(whitelist & {entry.strip().lower() for entry in data.get(f"SOGO_D_{kind}_BLACKLIST") or []})
+            if both:
+                errors[f"SOGO_D_{kind}_BLACKLIST"] = [f"Also in SOGO_D_{kind}_WHITELIST: {', '.join(both)}"]
+        if errors:
+            raise ValidationError(errors)
 
     @post_load
     def normalize_path(self, data: dict, **kwargs: Any) -> dict:
