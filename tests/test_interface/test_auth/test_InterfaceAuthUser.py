@@ -43,6 +43,12 @@ class FakeModuleAuth:
             raise self.get_user_and_domain_user_sources_error
         return self.get_user_and_domain_user_sources_result
 
+    def get_plain_login_user_sources(self, login):
+        """Check the domain of a login and get its user sources."""
+        if self.get_user_and_domain_user_sources_error:
+            raise self.get_user_and_domain_user_sources_error
+        return "", {}
+
     def generate_voucher_from_user(self, user):
         """Generate voucher for authenticated user."""
         self.generate_voucher_from_user_args = user
@@ -800,10 +806,9 @@ def test_check_user_and_fill_info_sso(monkeypatch):
     """Valid access token and user still in its user source"""
     interface, fake_auth, user = get_sso_check_interface(monkeypatch)
 
-    success, user_found = interface.check_user_and_fill_info(user)
+    success = interface.check_user_and_fill_info(user)
 
-    assert success
-    assert user_found is user
+    assert success is True
     checked_user, auth_settings = fake_auth.check_sso_access_token_args
     assert checked_user is user
     assert auth_settings.SOGO_D_AUTH_TYPE == "openid"
@@ -814,10 +819,9 @@ def test_check_user_and_fill_info_sso_token_not_valid(monkeypatch):
     """Access token expired or revoked on the identity provider: the user is not authenticated anymore"""
     interface, _, user = get_sso_check_interface(monkeypatch, token_valid=False)
 
-    success, user_found = interface.check_user_and_fill_info(user)
+    success = interface.check_user_and_fill_info(user)
 
-    assert not success
-    assert user_found.anonymous
+    assert success is False
     assert FakeSsoModuleUserSource.checked_users == []
 
 
@@ -825,9 +829,7 @@ def test_check_user_and_fill_info_sso_user_not_found(monkeypatch):
     """Valid access token but the user is not in its user source anymore"""
     interface, _, user = get_sso_check_interface(monkeypatch, user_found=False)
 
-    success, _ = interface.check_user_and_fill_info(user)
-
-    assert not success
+    assert interface.check_user_and_fill_info(user) is False
 
 
 def test_check_user_and_fill_info_plain_domain_now_sso(monkeypatch):
@@ -844,10 +846,7 @@ def test_check_user_and_fill_info_plain_domain_now_sso(monkeypatch):
         user=user
     )
 
-    success, user_found = interface.check_user_and_fill_info(user)
-
-    assert not success
-    assert user_found.anonymous
+    assert interface.check_user_and_fill_info(user) is False
 
 
 # ========== Credentials checked again on each request ==========
@@ -862,36 +861,52 @@ def _session_user():
     return user
 
 
-def _check_again(monkeypatch, new_dn):
-    from app.auth.User import User
+def _check_again(monkeypatch, new_dn, login_error=None):
     fake_auth = FakeModuleAuth(None, None, None, None)
-    fake_auth.get_user_and_domain_user_sources_result = (User("john@example.com", "secret", domain="example.com"), {})
+    fake_auth.plain_login_args = None
+
+    def get_plain_login_user_sources(login):
+        fake_auth.plain_login_args = login
+        if login_error:
+            raise login_error
+        return "example.com", {"ldap": {}}
+    fake_auth.get_plain_login_user_sources = get_plain_login_user_sources
 
     class CheckingUserSource(FakeModuleUserSource):
         def check_login(self, user):
-            self.check_login_args = (user.login, user.source_id, user.ldap_dn)
-            user.uid, user.ldap_dn = "john", new_dn
+            self.check_login_args = (user.login, user.source_id, user.ldap_dn, user.domain)
+            user.ldap_dn = new_dn
             return True
 
     us_instance = CheckingUserSource({})
     patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), lambda sources: us_instance)
+    user = _session_user()
     interface = InterfaceAuthUser(process={"test": "config"}, system={"SYSTEM_SETTINGS": {"test": "value"}},
-                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=_session_user())
-    success, user_found = interface.check_user_and_fill_info(_session_user())
-    return success, user_found, us_instance, fake_auth
+                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=user)
+    return interface.check_user_and_fill_info(user), user, us_instance, fake_auth
 
 
-def test_check_again_reuses_the_session_source_and_dn(monkeypatch):
-    success, user_found, us_instance, fake_auth = _check_again(monkeypatch, "uid=john,ou=users,dc=example,dc=com")
+def test_check_again_checks_the_session_user_itself(monkeypatch):
+    success, user, us_instance, fake_auth = _check_again(monkeypatch, "uid=john,ou=users,dc=example,dc=com")
 
-    assert success
-    assert fake_auth.get_user_and_domain_user_sources_args == ("john@example.com", "secret")
-    assert us_instance.check_login_args == ("john@example.com", "ldap", "uid=john,ou=users,dc=example,dc=com")
-    assert (user_found.session_id, user_found.session_key) == ("sid", "skey")
+    assert success is True
+    assert fake_auth.plain_login_args == "john@example.com"
+    # the session user is checked: its source and DN are used, no new user is built
+    assert us_instance.check_login_args == ("john@example.com", "ldap", "uid=john,ou=users,dc=example,dc=com", "example.com")
+    assert (user.session_id, user.session_key) == ("sid", "skey")
+    assert fake_auth.generate_voucher_from_user_args is None
     assert not getattr(fake_auth, "saved_sessions", [])       # same DN: the session is not saved again
 
 
 def test_check_again_saves_the_session_when_the_dn_changed(monkeypatch):
-    _, user_found, _, fake_auth = _check_again(monkeypatch, "uid=john,ou=moved,dc=example,dc=com")
+    _, user, _, fake_auth = _check_again(monkeypatch, "uid=john,ou=moved,dc=example,dc=com")
 
-    assert fake_auth.saved_sessions == [user_found]
+    assert fake_auth.saved_sessions == [user]
+
+
+def test_check_again_ends_the_session_when_the_domain_is_refused(monkeypatch):
+    """E.g. the domain uses a SSO now"""
+    success, _, us_instance, _ = _check_again(monkeypatch, "", login_error=RequestException(error=err.ERROR_PLAIN_LOGIN_NOT_ALLOWED))
+
+    assert success is False
+    assert us_instance.check_login_args is None

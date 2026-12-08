@@ -529,6 +529,25 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         logger_auth.info("SSO access token of %s refreshed", user.uid)
         return True
 
+    def get_plain_login_user_sources(self, login:str) -> tuple[str, dict[str, UserSourceSettingsObj]]:
+        """
+        Check the domain of a login for a plain (password) authentication and get the user sources of this domain.
+        Used at login, and on each request to check the credentials of the session again.
+
+        :param login: What the user typed to log in (uid, mail...)
+        :type login: str
+        :raises RequestException: If the domain is invalid or does not use plain authentication (SOGO_D_AUTH_TYPE)
+        :return: Tuple of (domain of the login, empty with SOGO_S_DOMAINLESS_LOGIN; domain user sources settings)
+        :rtype: tuple[str, dict[str, UserSourceSettingsObj]]
+        """
+        domain = self._check_domain(login)
+        domain_auth_settings, domain_user_sources = self._get_domain_auth_and_user_source_settings(domain)
+        #A domain using a SSO must not accept the password of the user source: it would skip the identity provider (MFA, lockout...)
+        if domain_auth_settings.SOGO_D_AUTH_TYPE != cs.AUTH_KIND_PLAIN:
+            logger_auth.info("Login with password refused for %s, its domain uses %s", login, domain_auth_settings.SOGO_D_AUTH_TYPE)
+            raise RequestException(error=err.ERROR_PLAIN_LOGIN_NOT_ALLOWED)
+        return domain, domain_user_sources
+
     def get_user_and_domain_user_sources(self, username:str, password:str) -> tuple[User, dict[str, UserSourceSettingsObj]]:
         """
         Prepare a User object for plain login authentication and get the domain user sources
@@ -541,13 +560,7 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         :return: Tuple of (User object ready for authentication, domain user sources settings)
         :rtype: tuple[User, dict[str, UserSourceSettingsObj]]
         """
-
-        domain = self._check_domain(username)
-        domain_auth_settings, domain_user_sources = self._get_domain_auth_and_user_source_settings(domain)
-        #A domain using a SSO must not accept the password of the user source: it would skip the identity provider (MFA, lockout...)
-        if domain_auth_settings.SOGO_D_AUTH_TYPE != cs.AUTH_KIND_PLAIN:
-            logger_auth.info("Login with password refused for %s, its domain uses %s", username, domain_auth_settings.SOGO_D_AUTH_TYPE)
-            raise RequestException(error=err.ERROR_PLAIN_LOGIN_NOT_ALLOWED)
+        domain, domain_user_sources = self.get_plain_login_user_sources(username)
 
         if self.domainless:
             user = User(username, password, is_domainless=True)
