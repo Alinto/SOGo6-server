@@ -208,6 +208,12 @@ FILTER_ACTION_FLAG     = "addflag"
 FILTER_ACTION_NOTIFY   = "notify"
 FILTER_ACTION_STOP     = "stop"
 
+#Addresses a user can forward / notify to (SOGO_D_FORWARD_SCOPE, SOGO_D_NOTIFY_SCOPE)
+RECIPIENT_SCOPE_ALL          = "all"          #Anybody
+RECIPIENT_SCOPE_DOMAIN       = "domain"       #Users the user can see (address book user sources, visibility rules)
+RECIPIENT_SCOPE_USER_SOURCES = "user_sources" #Any user of the domain user sources, ignoring visibility
+RECIPIENT_SCOPES = (RECIPIENT_SCOPE_ALL, RECIPIENT_SCOPE_DOMAIN, RECIPIENT_SCOPE_USER_SOURCES)
+
 #LDAP
 LDAP_SCOPE_BASE = "BASE"
 LDAP_SCOPE_ONE  = "ONE"

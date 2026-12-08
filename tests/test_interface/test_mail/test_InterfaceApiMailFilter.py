@@ -14,7 +14,7 @@ from app.utils.constants import (
 class InterfaceApiMailFilterWithInjectedConf(InterfaceApiMailFilter):
     """Subclass of InterfaceApiMailFilter that allows injecting modules directly for testing."""
 
-    def __init__(self, filter_module, user_module=None, mail_settings=None):
+    def __init__(self, filter_module, user_module=None, mail_settings=None, user_source_module=None):
         """Initialize with injected modules for testing.
 
         Does not call the parent __init__ to avoid requiring all the parameters it needs.
@@ -24,6 +24,7 @@ class InterfaceApiMailFilterWithInjectedConf(InterfaceApiMailFilter):
         self.user_module = user_module
         self.mail_settings = MailSettingsObj(mail_settings)
         self.user = FakeUser()
+        self._user_source_module = user_source_module
 
 
 class FakeModuleFilter:
@@ -73,9 +74,9 @@ class FakeUser:
     cn = "Test User"
 
 
-def make_interface(fake_filter_module, fake_user_module=None, mail_settings=None):
+def make_interface(fake_filter_module, fake_user_module=None, mail_settings=None, user_source_module=None):
     """Create an InterfaceApiMailFilterWithInjectedConf with the given fake modules."""
-    return InterfaceApiMailFilterWithInjectedConf(fake_filter_module, fake_user_module, mail_settings)
+    return InterfaceApiMailFilterWithInjectedConf(fake_filter_module, fake_user_module, mail_settings, user_source_module)
 
 
 VACATION_TEMPLATES = {
@@ -473,3 +474,102 @@ def test_get_notification_module_exception():
 
     assert result["error_code"] == "S001504"
     assert status_code >= 500
+
+
+# ========== Forward / notify address constraints (SOGO_D_*_SCOPE, _WHITELIST, _BLACKLIST) ==========
+
+class FakeModuleUserSource:
+    """Fake ModuleUserSource.is_email_known: visible users, and users only known without visibility rules."""
+
+    def __init__(self, visible=(), hidden=()):
+        self.visible = set(visible)
+        self.hidden = set(hidden)
+        self.calls = []
+
+    def is_email_known(self, user_auth, email, visible_only):
+        self.calls.append((email, visible_only))
+        return email in self.visible or (not visible_only and email in self.hidden)
+
+
+USERS = FakeModuleUserSource(visible={"bob@acme.org"}, hidden={"ceo@acme.org"})
+
+
+def _forward(addresses):
+    return {"forward_address": addresses, "enabled": True, "keep_copy": False, "always_send": False}
+
+
+def _set_forward(settings, addresses, users=USERS):
+    users.calls.clear()
+    return make_interface(FakeModuleFilter(), mail_settings=settings, user_source_module=users).set_forward(_forward(addresses))
+
+
+def test_forward_scope_all_without_blacklist_looks_nothing_up():
+    result, status = _set_forward({}, ["anyone@gmail.com"])
+
+    assert status == 200
+    assert not USERS.calls
+
+
+def test_forward_blacklist_refuses_domain_or_address_case_insensitively():
+    settings = {"SOGO_D_FORWARD_BLACKLIST": ["Spam.example", "bad@gmail.com"]}
+
+    result, status = _set_forward(settings, ["x@spam.EXAMPLE", "bad@gmail.com", "ok@gmail.com"])
+
+    assert status == 403
+    assert result["error_code"] == err.ERROR_MAIL_FILTER_ADDRESS_NOT_ALLOWED.c
+    assert result["data"] == {"refused_addresses": ["x@spam.EXAMPLE", "bad@gmail.com"]}
+
+
+def test_forward_scope_domain_needs_a_visible_user():
+    result, status = _set_forward({"SOGO_D_FORWARD_SCOPE": "domain"}, ["bob@acme.org", "ceo@acme.org", "x@gmail.com"])
+
+    assert status == 403
+    assert result["data"] == {"refused_addresses": ["ceo@acme.org", "x@gmail.com"]}
+    assert ("ceo@acme.org", True) in USERS.calls
+
+
+def test_forward_scope_user_sources_ignores_visibility():
+    result, status = _set_forward({"SOGO_D_FORWARD_SCOPE": "user_sources"}, ["bob@acme.org", "ceo@acme.org"])
+
+    assert status == 200
+    assert ("ceo@acme.org", False) in USERS.calls
+
+
+def test_forward_whitelist_allows_outside_the_scope_but_blacklist_wins():
+    settings = {"SOGO_D_FORWARD_SCOPE": "domain", "SOGO_D_FORWARD_WHITELIST": ["partner.org", "spam.example"],
+                "SOGO_D_FORWARD_BLACKLIST": ["spam.example"]}
+
+    result, status = _set_forward(settings, ["a@partner.org", "b@spam.example"])
+
+    assert status == 403
+    assert result["data"] == {"refused_addresses": ["b@spam.example"]}
+    assert not USERS.calls
+
+
+def test_notification_uses_the_notify_settings():
+    interface = make_interface(FakeModuleFilter(), mail_settings={"SOGO_D_NOTIFY_SCOPE": "domain",
+                                                                  "SOGO_D_FORWARD_SCOPE": "all"},
+                               user_source_module=USERS)
+
+    result, status = interface.set_notification({"enabled": True, "notify_addresses": ["x@gmail.com"]})
+
+    assert status == 403
+    assert result["data"] == {"refused_addresses": ["x@gmail.com"]}
+
+
+def test_filters_redirect_and_notify_actions_are_checked():
+    fake_module = FakeModuleFilter()
+    interface = make_interface(fake_module, mail_settings={"SOGO_D_FORWARD_SCOPE": "domain",
+                                                           "SOGO_D_NOTIFY_SCOPE": "domain"},
+                               user_source_module=USERS)
+    filters = [{"name": "f", "enabled": True, "rules": {}, "actions": [
+        {"method": "redirect", "arguments": {"addresses": ["bob@acme.org", "x@gmail.com"]}},
+        {"method": "notify", "arguments": {"method": "mailto:y@gmail.com,bob@acme.org?subject=hi"}},
+        {"method": "fileinto", "arguments": {"folders": ["INBOX"]}},
+    ]}]
+
+    result, status = interface.set_filters(filters)
+
+    assert status == 403
+    assert result["data"] == {"refused_addresses": ["x@gmail.com", "y@gmail.com"]}
+    assert fake_module.set_section_args is None

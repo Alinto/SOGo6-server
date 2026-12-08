@@ -203,7 +203,7 @@ class ClientSQLUserSource(ClientUserSource):
         us_table = Table(self.db_table, columns=[us_col_uid])
         raws = list(self.client_sql.select_from_table(us_table, columns=[], condition=extra_condition))
 
-        if n := len(raws) == 1:
+        if (n := len(raws)) == 1:
             user = dict(zip(columns_name, raws[0]))
             return parse_db_user_record(user)
         elif n > 1:

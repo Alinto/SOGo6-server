@@ -674,15 +674,11 @@ class MailSettings(SogoSchema):
         "SOGO_D_VACATION_TEMPLATE_SUBJECT": ("SOGO_D_VACATION_ENABLED", True),
         "SOGO_D_VACATION_TEMPLATE_TEXT": ("SOGO_D_VACATION_ENABLED", True),
         "SOGO_D_FORWARD_ENABLED": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
-        "SOGO_D_FORWARD_ALLOW_USER_DOMAIN": ("SOGO_D_FORWARD_ENABLED", True),
-        "SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN": ("SOGO_D_FORWARD_ENABLED", True),
-        "SOGO_D_FORWARD_ALLOW_EXT_DOMAIN": ("SOGO_D_FORWARD_ENABLED", True),
+        "SOGO_D_FORWARD_SCOPE": ("SOGO_D_FORWARD_ENABLED", True),
         "SOGO_D_FORWARD_WHITELIST": ("SOGO_D_FORWARD_ENABLED", True),
         "SOGO_D_FORWARD_BLACKLIST": ("SOGO_D_FORWARD_ENABLED", True),
         "SOGO_D_NOTIFY_ENABLED": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
-        "SOGO_D_NOTIFY_ALLOW_USER_DOMAIN": ("SOGO_D_NOTIFY_ENABLED", True),
-        "SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN": ("SOGO_D_NOTIFY_ENABLED", True),
-        "SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN": ("SOGO_D_NOTIFY_ENABLED", True),
+        "SOGO_D_NOTIFY_SCOPE": ("SOGO_D_NOTIFY_ENABLED", True),
         "SOGO_D_NOTIFY_WHITELIST": ("SOGO_D_NOTIFY_ENABLED", True),
         "SOGO_D_NOTIFY_BLACKLIST": ("SOGO_D_NOTIFY_ENABLED", True),
 
@@ -744,17 +740,13 @@ class MailSettings(SogoSchema):
     SOGO_D_VACATION_TEMPLATE_SUBJECT = fields.String() #Subject proposed to users for their auto-reply
     SOGO_D_VACATION_TEMPLATE_TEXT = fields.String() #Text proposed to users for their auto-reply
     SOGO_D_FORWARD_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Allow users to set forward sieve rule
-    SOGO_D_FORWARD_ALLOW_USER_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set forward sieve rule towards its own domain
-    SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set forward sieve rule towards other sogo's domains
-    SOGO_D_FORWARD_ALLOW_EXT_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set forward sieve rule towards external domains
-    SOGO_D_FORWARD_WHITELIST = fields.List(fields.String()) #Whitelist for forward sieve rule
-    SOGO_D_FORWARD_BLACKLIST = fields.List(fields.String()) #Blacklist for forward sieve rule
+    SOGO_D_FORWARD_SCOPE = fields.String(load_default=cs.RECIPIENT_SCOPE_ALL, dump_default=cs.RECIPIENT_SCOPE_ALL, validate=validate.OneOf(cs.RECIPIENT_SCOPES)) #Addresses users can forward to: "all"; "domain" = users they can see (address book user sources, unit / domain partition rules); "user_sources" = any user of the domain user sources, ignoring visibility. Also checked on filter redirect actions
+    SOGO_D_FORWARD_WHITELIST = fields.List(fields.String()) #Mail domains (or full addresses) always allowed for forward, whatever SOGO_D_FORWARD_SCOPE
+    SOGO_D_FORWARD_BLACKLIST = fields.List(fields.String()) #Mail domains (or full addresses) always refused for forward, wins over the whitelist
     SOGO_D_NOTIFY_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Allow users to set notify sieve rule
-    SOGO_D_NOTIFY_ALLOW_USER_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set notify sieve rule towards its own domain
-    SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set notify sieve rule towards other sogo's domains
-    SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN = fields.Boolean(load_default=True, dump_default=True) #Allow users to set notify sieve rule towards external domains
-    SOGO_D_NOTIFY_WHITELIST = fields.List(fields.String()) #Whitelist for notify sieve rule
-    SOGO_D_NOTIFY_BLACKLIST = fields.List(fields.String()) #Blacklist for notify sieve rule
+    SOGO_D_NOTIFY_SCOPE = fields.String(load_default=cs.RECIPIENT_SCOPE_ALL, dump_default=cs.RECIPIENT_SCOPE_ALL, validate=validate.OneOf(cs.RECIPIENT_SCOPES)) #Same as SOGO_D_FORWARD_SCOPE for notify (also filter notify actions)
+    SOGO_D_NOTIFY_WHITELIST = fields.List(fields.String()) #Same as SOGO_D_FORWARD_WHITELIST for notify
+    SOGO_D_NOTIFY_BLACKLIST = fields.List(fields.String()) #Same as SOGO_D_FORWARD_BLACKLIST for notify
 
 
     SOGO_D_MAIL_OUTGOING_TYPE = fields.String(load_default="smtp", dump_default="smtp", validate=validate.OneOf(('smtp', 'sendmail'))) #For sendmail, look at SOGO_S_SENDMAIL
@@ -844,15 +836,11 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_VACATION_TEMPLATE_SUBJECT: str = ""
     SOGO_D_VACATION_TEMPLATE_TEXT: str = ""
     SOGO_D_FORWARD_ENABLED: bool = True
-    SOGO_D_FORWARD_ALLOW_USER_DOMAIN: bool = True
-    SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN: bool = True
-    SOGO_D_FORWARD_ALLOW_EXT_DOMAIN: bool = True
+    SOGO_D_FORWARD_SCOPE: str = cs.RECIPIENT_SCOPE_ALL
     SOGO_D_FORWARD_WHITELIST: list[str] = []
     SOGO_D_FORWARD_BLACKLIST: list[str] = []
     SOGO_D_NOTIFY_ENABLED: bool = True
-    SOGO_D_NOTIFY_ALLOW_USER_DOMAIN: bool = True
-    SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN: bool = True
-    SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN: bool = True
+    SOGO_D_NOTIFY_SCOPE: str = cs.RECIPIENT_SCOPE_ALL
     SOGO_D_NOTIFY_WHITELIST: list[str] = []
     SOGO_D_NOTIFY_BLACKLIST: list[str] = []
     SOGO_D_MAIL_OUTGOING_TYPE: str = "smtp"

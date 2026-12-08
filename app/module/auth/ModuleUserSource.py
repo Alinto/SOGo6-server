@@ -259,131 +259,126 @@ class ModuleUserSource:
 
             search_cond = Condition.OrCondition(*list_cond)
 
-        #Add hidden users
-        list_hidden = []
-        for hidden in us.US_HIDDEN_USER:
-            list_hidden.append(Condition.NotEqualCondition(us.US_FIELD_UID, hidden))
-        if size := len(list_hidden):
-            if size == 1:
-                search_cond = Condition.AndCondition(search_cond, list_hidden[0])
-            else:
-                search_cond = Condition.AndCondition(search_cond, Condition.OrCondition(*list_hidden))
+        #Add hidden users: none of them (AND, an OR of "!=" would always be true)
+        list_hidden = [Condition.NotEqualCondition(us.US_FIELD_UID, hidden) for hidden in us.US_HIDDEN_USER]
+        if list_hidden:
+            search_cond = Condition.AndCondition(search_cond, *list_hidden)
+
+        visible_cond = self._add_visibility_condition(search_cond, user, us)
+        logger.debug("Conditions for autocomplete: %s", visible_cond)
+        return visible_cond
+
+    @staticmethod
+    def _add_visibility_condition(search_cond: Condition.Condition, user: User,
+                                  us: UserSourceSettingsObj) -> Condition.Condition|None:
+        """
+        Restrict search_cond to the users that user can see in this user source:
+        same unit (US_UNIT_FIELD), or the domain partition rules (US_DOMAIN_PARTITION,
+        US_DOMAIN_VISIBLE, US_DOMAIN_NOT_VISIBLE).
+
+        :param search_cond: Condition selecting the wanted users
+        :type search_cond: Condition.Condition
+        :param user: The user looking for others
+        :type user: User
+        :param us: The user source settings
+        :type us: UserSourceSettingsObj
+        :return: The restricted condition, or None when user can see nobody in this user source
+        :rtype: Condition.Condition|None
+        """
+        wildcard = "%" if us.US_TYPE == "db" else "*"
 
         #Add UNIT condition
         if us.US_UNIT_FIELD:
             if not user.unit:
                 return None
-            search_cond = Condition.AndCondition(search_cond, Condition.EqualCondition(us.US_UNIT_FIELD, user.unit))
-        #OR Add Domain Partition
-        elif us.US_DOMAIN_PARTITION:
-            if us.US_DOMAIN_PARTITION == 1:
-                #User can only see user with the same mail domain
-                mail_criteria = f"{wildcard}{user.domain}"
-                list_cond = [Condition.LikeCondition(us.US_MAIL[0], mail_criteria)]
-                for domain in us.US_DOMAIN_VISIBLE:
-                    mail_criteria = f"{wildcard}{domain}"
-                    list_cond.append(Condition.LikeCondition(us.US_MAIL[0], mail_criteria))
-                if len(list_cond) == 1:
-                    search_cond = Condition.AndCondition(search_cond, list_cond[0])
-                else:
-                    search_cond = Condition.AndCondition(search_cond, Condition.OrCondition(*list_cond))
-            if us.US_DOMAIN_PARTITION == -1:
-                #User can't see anybody except the one set in US_DOMAIN_VISIBLE
-                list_cond = []
-                for domain in us.US_DOMAIN_VISIBLE:
-                    mail_criteria = f"{wildcard}{domain}"
-                    list_cond.append(Condition.LikeCondition(us.US_MAIL[0], mail_criteria))
-                if len(list_cond) == 0:
-                    #Cannot see anybody with no whitelist, return empty list
-                    return None
-                elif len(list_cond) == 1:
-                    search_cond = Condition.AndCondition(search_cond, list_cond[0])
-                else:
-                    search_cond = Condition.AndCondition(search_cond, Condition.OrCondition(*list_cond))
-        else:
-            #means US_DOMAIN_PARTITION == 0, means everyone see everyone except for US_DOMAIN_NOT_VISIBLE
-            list_cond = []
-            for domain in us.US_DOMAIN_NOT_VISIBLE:
-                mail_criteria = f"{wildcard}{domain}"
-                list_cond.append(Condition.NotLikeCondition(us.US_MAIL[0], mail_criteria))
-            if len(list_cond) == 1:
-                search_cond = Condition.AndCondition(search_cond, list_cond[0])
-            elif len(list_cond) > 1:
-                search_cond = Condition.AndCondition(search_cond, Condition.OrCondition(*list_cond))
+            return Condition.AndCondition(search_cond, Condition.EqualCondition(us.US_UNIT_FIELD, user.unit))
 
-        logger.debug("Conditions for autocomplete: %s", search_cond)
-        return search_cond
+        list_cond: list[Condition.Condition]
+        if us.US_DOMAIN_PARTITION == 1:
+            #User can only see user with the same mail domain, plus US_DOMAIN_VISIBLE
+            list_cond = [Condition.LikeCondition(us.US_MAIL[0], f"{wildcard}{domain}")
+                         for domain in [user.domain, *us.US_DOMAIN_VISIBLE]]
+        elif us.US_DOMAIN_PARTITION == -1:
+            #User can't see anybody except the one set in US_DOMAIN_VISIBLE
+            list_cond = [Condition.LikeCondition(us.US_MAIL[0], f"{wildcard}{domain}")
+                         for domain in us.US_DOMAIN_VISIBLE]
+            if not list_cond:
+                return None
+        else:
+            #US_DOMAIN_PARTITION == 0: everyone see everyone except US_DOMAIN_NOT_VISIBLE
+            #(AND: an OR of "not like" would always be true)
+            not_visible = [Condition.NotLikeCondition(us.US_MAIL[0], f"{wildcard}{domain}")
+                           for domain in us.US_DOMAIN_NOT_VISIBLE]
+            return Condition.AndCondition(search_cond, *not_visible) if not_visible else search_cond
+
+        if len(list_cond) == 1:
+            return Condition.AndCondition(search_cond, list_cond[0])
+        return Condition.AndCondition(search_cond, Condition.OrCondition(*list_cond))
 
     def _build_condition_for_match(self, uid_to_find:str, user:User, us:UserSourceSettingsObj) -> Condition.Condition|None:
         """
-        _summary_
+        Condition to find the user uid_to_find in this user source, among the users user can see.
 
-        :param user: _description_
+        :param uid_to_find: Uid of the user to find
+        :type uid_to_find: str
+        :param user: The user looking for uid_to_find
         :type user: User
-        :param us: _description_
+        :param us: The user source settings
         :type us: UserSourceSettingsObj
-        :return: _description_
-        :rtype: Condition
+        :return: The condition, or None when uid_to_find cannot be seen by user in this user source
+        :rtype: Condition.Condition|None
         """
 
         #Check if uid_to_find is hidden
         if uid_to_find in us.US_HIDDEN_USER:
             return None
 
-        #Build condition, US_FILTER is already given to the user source
-        list_cond: list[Condition.Condition] = []
-
-        #Add default condition
-        search_cond: Condition.Condition = Condition.EqualCondition(us.US_FIELD_UID, uid_to_find)
-
-        wildcard = '*'
-        if us.US_TYPE == "db":
-            wildcard = "%"
-
-        #Add UNIT condition
-        if us.US_UNIT_FIELD:
-            if not user.unit:
-                return None
-            search_cond = Condition.AndCondition(search_cond, Condition.EqualCondition(us.US_UNIT_FIELD, user.unit))
-        #OR Add Domain Partition
-        elif us.US_DOMAIN_PARTITION:
-            if us.US_DOMAIN_PARTITION == 1:
-                #User can only see user with the same mail domain
-                mail_criteria = f"{wildcard}{user.domain}"
-                list_cond = [Condition.LikeCondition(us.US_MAIL[0], mail_criteria)]
-                for domain in us.US_DOMAIN_VISIBLE:
-                    mail_criteria = f"{wildcard}{domain}"
-                    list_cond.append(Condition.LikeCondition(us.US_MAIL[0], mail_criteria))
-                if len(list_cond) == 1:
-                    search_cond = Condition.AndCondition(search_cond, list_cond[0])
-                else:
-                    search_cond = Condition.AndCondition(search_cond, Condition.OrCondition(*list_cond))
-            if us.US_DOMAIN_PARTITION == -1:
-                #User can't see anybody except the one set in US_DOMAIN_VISIBLE
-                list_cond = []
-                for domain in us.US_DOMAIN_VISIBLE:
-                    mail_criteria = f"{wildcard}{domain}"
-                    list_cond.append(Condition.LikeCondition(us.US_MAIL[0], mail_criteria))
-                if len(list_cond) == 0:
-                    #Cannot see anybody with no whitelist, return empty list
-                    return None
-                elif len(list_cond) == 1:
-                    search_cond = Condition.AndCondition(search_cond, list_cond[0])
-                else:
-                    search_cond = Condition.AndCondition(search_cond, Condition.OrCondition(*list_cond))
-        else:
-            #means US_DOMAIN_PARTITION == 0, means everyone see everyone except for US_DOMAIN_NOT_VISIBLE
-            list_cond = []
-            for domain in us.US_DOMAIN_NOT_VISIBLE:
-                mail_criteria = f"{wildcard}{domain}"
-                list_cond.append(Condition.NotLikeCondition(us.US_MAIL[0], mail_criteria))
-            if len(list_cond) == 1:
-                search_cond = Condition.AndCondition(search_cond, list_cond[0])
-            elif len(list_cond) > 1:
-                search_cond = Condition.AndCondition(search_cond, Condition.OrCondition(*list_cond))
-
-        logger.debug("Conditions for autocomplete: %s", search_cond)
+        #US_FILTER is already given to the user source
+        search_cond = self._add_visibility_condition(Condition.EqualCondition(us.US_FIELD_UID, uid_to_find), user, us)
+        logger.debug("Conditions for match: %s", search_cond)
         return search_cond
+
+    def is_email_known(self, user_auth: User, email: str, visible_only: bool) -> bool:
+        """
+        Tell if email is the address (any US_MAIL field) of a user of the user sources.
+        Used to restrict forward / notify addresses (SOGO_D_FORWARD_SCOPE, SOGO_D_NOTIFY_SCOPE).
+
+        :param user_auth: The user asking
+        :type user_auth: User
+        :param email: Address to look for
+        :type email: str
+        :param visible_only: True: only the users user_auth can see (address book sources, hidden
+            users, unit and domain partition rules). False: any user of any user source of the domain.
+        :type visible_only: bool
+        :return: True if a user has this address
+        :rtype: bool
+        """
+        for us_settings in self.all_user_sources.values():
+            if visible_only and not us_settings.US_IS_ADDRESSBOOK:
+                continue
+
+            mail_conds: list[Condition.Condition] = [Condition.EqualCondition(field, email) for field in us_settings.US_MAIL]
+            search_cond: Condition.Condition = (mail_conds[0] if len(mail_conds) == 1
+                                                else Condition.OrCondition(*mail_conds))
+            if visible_only:
+                hidden = [Condition.NotEqualCondition(us_settings.US_FIELD_UID, uid) for uid in us_settings.US_HIDDEN_USER]
+                if hidden:
+                    search_cond = Condition.AndCondition(search_cond, *hidden)
+                visible_cond = self._add_visibility_condition(search_cond, user_auth, us_settings)
+                if visible_cond is None:
+                    continue
+                search_cond = visible_cond
+
+            client_us = self._get_manager_for_user_source(us_settings)
+            try:
+                if client_us.get_user_info(email, search_cond, user_auth.uid, user_auth.domain, user_auth.password):
+                    return True
+            except exc.AggravatedException as ex:
+                #Several users share this address: it is known
+                if ex.error == err.ERROR_US_NOT_UNIQUE_USER:
+                    return True
+                raise
+        return False
 
 
     def fill_user_with_contact_info(self, user:User, user_info:dict) -> None:

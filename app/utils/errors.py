@@ -192,6 +192,7 @@ ERROR_SIEVE_PUSH_FAILED           = E("S001508", "Failed To Push Filters To Siev
 ERROR_SIEVE_CAPABILITY_NOT_FOUND  = E("S001509", "Sieve capability not found in server response", HTTPStatus.INTERNAL_SERVER_ERROR)
 ERROR_MAIL_FILTERING_DISABLED     = E("S001510", "Mail Filtering Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_MAIL_FILTER_FEATURE_DISABLED = E("S001511", "This Mail Filter Feature Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
+ERROR_MAIL_FILTER_ADDRESS_NOT_ALLOWED = E("S001512", "Forward Or Notify Address Not Allowed For This Domain", HTTPStatus.FORBIDDEN)
 
 #Search
 ERROR_MAIL_SEARCH_FAILED = E("S000338", "IMAP search command failed", HTTPStatus.INTERNAL_SERVER_ERROR)
