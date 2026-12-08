@@ -158,6 +158,7 @@ class FakeUser:
     """Fake User object for testing."""
     def __init__(self, uid, password, authenticated=False):
         self.uid = uid
+        self.login = uid
         self.password = password
         self.mail = uid
         self.domain = uid.split("@")[-1]

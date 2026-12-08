@@ -127,7 +127,7 @@ class ModuleUserSource:
         """
         client_us = self._get_manager_for_user_source(source_settings)
 
-        return client_us.check_login(user.uid, user.password, user.domain)
+        return client_us.check_login(user.login, user.password, user.domain)
 
     def check_login(self, user:User) -> bool:
         """
@@ -140,14 +140,15 @@ class ModuleUserSource:
         """
         auth = False
         raw_policy: dict = {}
-        raw_content: dict[str, list[str]] = {}
+        raw_contact: dict[str, list[str]] = {}
 
         #If we check for a user already authenticated (jwt token) directly get the proper user source
         if user.source_id and user.source_id in self.all_user_sources:
             source_settings = self.all_user_sources[user.source_id]
-            if source_settings.US_CAN_AUTH:
+            if not source_settings.US_CAN_AUTH:
                 logger.warning("Registered user source %s for user %s forbid authentication." \
                 "Might happend if the user source US_CAN_AUTH has changed", user.source_id, user.uid)
+                return False
             else:
                 auth, raw_policy, raw_contact = self._make_us_check_login(source_settings, user)
                 if not auth:
@@ -169,6 +170,10 @@ class ModuleUserSource:
         if not user.authenticated:
             # Creds false or user missing from user source
             return False
+
+        #The identity is the US_FIELD_UID value of the record, whatever login was typed (uid, mail, other bind field, case):
+        #several logins leading to the same record must give the same user
+        user.uid = self._first_value(raw_contact, self.all_user_sources[user.source_id].US_FIELD_UID, user.uid)
 
         #Get user info
         self.fill_user_with_contact_info(user, raw_contact)

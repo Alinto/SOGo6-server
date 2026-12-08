@@ -99,7 +99,7 @@ class InterfaceAuthUser:
         """
         uid = data["username"]
         password = data["password"]
-        if voucher_data and self.user.authenticated and self.user.uid == uid:
+        if voucher_data and self.user.authenticated and self.user.login == uid:
             return create_api_base_response({"jwt_token": voucher_data})
 
         try:
@@ -201,7 +201,7 @@ class InterfaceAuthUser:
             user_found = user
         else:
             try:
-                success, user_found, module_us = self._check_login(user.uid, user.password)
+                success, user_found, module_us = self._check_login(user.login, user.password)
             except RequestException as e:
                 #The domain is not valid anymore, or uses a SSO now: the password session must end
                 logger_api.info("Plain session of %s not valid anymore: %s", user.uid, str(e))

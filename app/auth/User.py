@@ -75,6 +75,8 @@ class User:
         password = user_session[cs.USER_PWD]
         domain = user_session[cs.USER_DOMAIN]
         user = User(uid, password, domain=domain, is_domainless=is_domainless)
+        #Sessions created before USER_LOGIN existed: the uid was the typed login
+        user.login = user_session.get(cs.USER_LOGIN, uid)
         user.mail = user_session[cs.USER_EMAIL]
         user.source_id = user_session[cs.USER_SRC_ID]
         user.unit = user_session[cs.USER_UNIT]
@@ -99,7 +101,10 @@ class User:
         :param is_domainless: True if sogo use domainless login, defaults to False
         :type is_domainless: bool, optional
         """
-        self.uid = uid
+        self.uid = uid #Identity of the user, key of all its data. After a login: the US_FIELD_UID value of its record
+        #What the user typed to log in (uid, mail, any US_LDAP_BIND_FIELDS...): used to check the password again.
+        #Several logins can lead to the same record, so it must never be used as the identity.
+        self.login = uid
         self.cn = cn
         self.password = password
         self.is_domainless = is_domainless
@@ -162,6 +167,7 @@ class User:
         """
         ret = {
             cs.USER_UID:    self.uid,
+            cs.USER_LOGIN:  self.login,
             cs.USER_PWD:    self.password,
             cs.USER_DOMAIN: self.domain,
             cs.USER_EMAIL:  self.mail,

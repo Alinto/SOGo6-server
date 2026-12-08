@@ -16,6 +16,7 @@ API_ADMIN = "admin" #Api for admin
 
 #LOGIN, USER SESSION, VOUCHER
 USER_UID    = "uid"
+USER_LOGIN  = "login" #What the user typed to log in (uid, mail...), used to check the password again. USER_UID is the identity (US_FIELD_UID)
 USER_PWD    = "password"
 USER_DOMAIN = "domain"
 USER_EMAIL  = "email"
