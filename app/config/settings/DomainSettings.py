@@ -348,8 +348,10 @@ class UserSourceSettings(SogoSchema):
 
     US_FIELD_KIND = fields.String() #sqldap field where to check if a user is a resource or not
     US_MODULE_ACCESS = fields.Dict(fields.String(validate=validate.OneOf(('Calendar', 'Mail', 'Contact'))),
-                                   fields.Dict()) # Module constraints. E.g. {"Calendars": {"c_calendar_disable": True}} means that all users that
-                                                  # have the sqldap field c_calendar_disable set at True, it doens't have Calendar access.
+                                   fields.Dict(fields.String(), fields.String()))
+                                   # Who may use a module (allow logic, as SOGo 5 ModulesConstraints). E.g. {"Calendar": {"ou": "employees"}}:
+                                   # only users whose sqldap field ou is "employees" have Calendar. A module needs all its constraints to match;
+                                   # one value of a multi-valued field is enough; case insensitive, * and ? wildcards. Modules not listed are allowed.
 
     #Seach/autocompletion
     US_IS_ADDRESSBOOK = fields.Boolean(required=True) #This US is shown for autocompletion and shared address book

@@ -1,4 +1,5 @@
 import base64
+import functools
 import re
 import unicodedata
 
@@ -48,6 +49,28 @@ class SecretString(str):
         if hasattr(self, "_censored"):
             return self._censored
         return "SecretString('***')"
+
+@functools.lru_cache(maxsize=256)
+def _compile_like_pattern(pattern: str) -> re.Pattern[str]:
+    """Regex of a LIKE pattern: ``*`` any characters, ``?`` one character, the rest literal, case ignored."""
+    regex = "".join(".*" if char == "*" else "." if char == "?" else re.escape(char) for char in pattern)
+    return re.compile(regex, re.IGNORECASE | re.DOTALL)
+
+
+def like_match(value: str, pattern: str) -> bool:
+    """
+    Case insensitive LIKE match of the whole value: ``*`` matches any characters, ``?`` one character
+    (SOGo 5 ``caseInsensitiveMatches``, used by US_MODULE_ACCESS).
+
+    :param value: The value to check
+    :type value: str
+    :param pattern: The pattern, e.g. ``employees`` or ``*@sales.acme.org``
+    :type pattern: str
+    :return: True if the whole value matches the pattern
+    :rtype: bool
+    """
+    return _compile_like_pattern(pattern).fullmatch(value) is not None
+
 
 def get_domain_from_mail(string_input: str) -> str|None:
     """

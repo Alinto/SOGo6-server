@@ -8,7 +8,7 @@ from app.utils.db import Condition
 from app.utils import errors as err
 from app.utils.module.importManager import import_and_instantiate_manager
 from app.utils.logger.logger import logger
-from app.utils.strings import get_domain_from_mail
+from app.utils.strings import get_domain_from_mail, like_match
 
 if TYPE_CHECKING:
     from app.auth.User import User
@@ -439,24 +439,56 @@ class ModuleUserSource:
         user.login_mail_server = user.mail
         user.login_mail_outgoing = user.mail
         user.login_mail_filtering = user.mail
+        # Record values are lists (several LDAP values), the first one is used
         if user_source_settings.US_MAIL_SERVER_LOGIN:
-            user.login_mail_server = user_info.get(user_source_settings.US_MAIL_SERVER_LOGIN, user.mail)
+            user.login_mail_server = self._first_value(user_info, user_source_settings.US_MAIL_SERVER_LOGIN, user.mail)
         if user_source_settings.US_MAIL_OUTGOING_LOGIN:
-            user.login_mail_outgoing = user_info.get(user_source_settings.US_MAIL_OUTGOING_LOGIN, user.mail)
+            user.login_mail_outgoing = self._first_value(user_info, user_source_settings.US_MAIL_OUTGOING_LOGIN, user.mail)
         if user_source_settings.US_MAIL_FILTERING_LOGIN:
-            user.login_mail_filtering = user_info.get(user_source_settings.US_MAIL_FILTERING_LOGIN, user.mail)
+            user.login_mail_filtering = self._first_value(user_info, user_source_settings.US_MAIL_FILTERING_LOGIN, user.mail)
 
         # Get, if needed, the proper imap DEPRECATED
         if user_source_settings.US_IMAP_HOST_FIELDNAME:
-            user.imap_host = user_info.get(user_source_settings.US_IMAP_HOST_FIELDNAME, "")
+            user.imap_host = self._first_value(user_info, user_source_settings.US_IMAP_HOST_FIELDNAME, "")
         if user_source_settings.US_SIEVE_HOST_FIELDNAME:
-            user.sieve_host = user_info.get(user_source_settings.US_SIEVE_HOST_FIELDNAME, "")
+            user.sieve_host = self._first_value(user_info, user_source_settings.US_SIEVE_HOST_FIELDNAME, "")
 
-        if user_source_settings.US_MODULE_ACCESS:
-            for module_name, conditions in user_source_settings.US_MODULE_ACCESS.items():
-                for cond_name, cond_value in conditions.items():
-                    if user_info.get(cond_name, None) == cond_value:
-                        setattr(user.access, module_name.lower(), False)
+        # Allow logic (SOGo 5 ModulesConstraints): a listed module needs every constraint to match
+        for module_name, constraints in user_source_settings.US_MODULE_ACCESS.items():
+            setattr(user.access, module_name.lower(), self._match_constraints(user_info, constraints))
+
+    @staticmethod
+    def _first_value(user_info: dict, field: str, default: str) -> str:
+        """
+        First value of a record field, as a string.
+
+        :param user_info: User record, each field is a list of values
+        :type user_info: dict
+        :param field: Field name
+        :type field: str
+        :param default: Returned when the field has no value
+        :type default: str
+        :return: The first value, or default
+        :rtype: str
+        """
+        values = user_info.get(field) or []
+        return str(values[0]) if values and values[0] is not None else default
+
+    @staticmethod
+    def _match_constraints(user_info: dict, constraints: dict[str, str]) -> bool:
+        """
+        True if, for every constraint, one of the field values matches the pattern
+        (case insensitive, ``*`` and ``?`` wildcards), as SOGo 5 ModulesConstraints.
+
+        :param user_info: User record, each field is a list of values
+        :type user_info: dict
+        :param constraints: Field name -> pattern
+        :type constraints: dict[str, str]
+        :return: True if the user matches all the constraints
+        :rtype: bool
+        """
+        return all(any(value is not None and like_match(str(value), pattern) for value in user_info.get(field) or [])
+                   for field, pattern in constraints.items())
 
 
     def get_contact_info_for_user(self, user_auth:User, user_to_find:User) -> None:
