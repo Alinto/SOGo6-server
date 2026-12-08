@@ -113,6 +113,7 @@ class ModuleMail:
                 # External server chosen by the user: always verified against the system CAs
                 "check_cert": cs.CERT_TRUSTED,
                 "ca_path": "",
+                "timeout": self.mail_settings.SOGO_D_IMAP_TIMEOUT,
             }
             #TODO How to handle folder type for external account ?? By name?
             user_mail_conf["args"]["folders_map"] = self.mail_settings.get_mail_server_settings_for_type("imap")["folders_map"]

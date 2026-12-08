@@ -76,6 +76,7 @@ class ModuleMailOutgoing:
                     "auth_mech": self.mail_settings.SOGO_D_SMTP_AUTH_MECH,
                     "check_cert": self.mail_settings.SOGO_D_SMTP_CHECK_CERT,
                     "ca_path": self.mail_settings.SOGO_D_SMTP_CA_PATH,
+                    "timeout": self.mail_settings.SOGO_D_SMTP_TIMEOUT,
                 }
             else:
                 # sendmail and future mechanisms: no connection args needed
@@ -104,6 +105,7 @@ class ModuleMailOutgoing:
                 # External server chosen by the user: always verified against the system CAs
                 "check_cert": cs.CERT_TRUSTED,
                 "ca_path": "",
+                "timeout": self.mail_settings.SOGO_D_SMTP_TIMEOUT,
             }
 
         return conf
