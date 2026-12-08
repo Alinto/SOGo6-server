@@ -15,14 +15,14 @@ from app.manager.dav.protocol.DavProtocolConst import (
 )
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
+from app.manager.dav.protocol.serializer.DavTimeRangeDeserializerElement import DavTimeRangeDeserializerElement
 from app.utils import errors as err
-from app.utils.datetime.DateTimeUtils import parse_ical_utc
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_dav
 from app.utils.serializer.Deserializer import Deserializer
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 
 
 class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
@@ -32,6 +32,9 @@ class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
     are ignored (RFC 4918 section 17). Any other condition of CalDAV is refused: ignored, it would answer objects the
     client excludes.
     """
+
+    def __init__(self) -> None:
+        self._time_range_deserializer: DavTimeRangeDeserializerElement = DavTimeRangeDeserializerElement()
 
     def deserialize(self, data: Element) -> CalendarFilter:
         """
@@ -58,11 +61,11 @@ class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
         time_range: Element | None = self._condition(component_filter, CALDAV_TIME_RANGE)
         if time_range is None:
             return CalendarFilter(component=component)
-        start: datetime | None = self._bound(time_range.get("start"))
-        end: datetime | None = self._bound(time_range.get("end"))
-        if (start is None and end is None) or (start is not None and end is not None and end <= start):
-            raise RequestException(error=err.ERROR_DAV_FILTER_INVALID)
-        return CalendarFilter(component=component, start=start, end=end)
+        try:
+            bounds: DavTimeRange = self._time_range_deserializer.deserialize(time_range)
+        except RequestException as ex:
+            raise RequestException(error=err.ERROR_DAV_FILTER_INVALID) from ex
+        return CalendarFilter(component=component, start=bounds.start, end=bounds.end)
 
     @staticmethod
     def _condition(scope: Element, tag: str) -> Element | None:
@@ -92,16 +95,3 @@ class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
             return RequestException(error=err.ERROR_DAV_FILTER_INVALID)
         logger_dav.warning("Filter not supported: %r in %s %r", condition.tag[:100], refused.tag, name[:100])
         return DavFilterException(DavRefusedFilter(element=refused.tag, name=name))
-
-    @staticmethod
-    def _bound(value: str | None) -> datetime | None:
-        """Return a bound of a time range, None for an attribute missing: the time range is open at this end.
-
-        :raises RequestException: ERROR_DAV_FILTER_INVALID for a bound that is not a date with UTC time
-        """
-        if value is None:
-            return None
-        try:
-            return parse_ical_utc(value)
-        except ValueError as ex:
-            raise RequestException(error=err.ERROR_DAV_FILTER_INVALID) from ex

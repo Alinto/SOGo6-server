@@ -455,6 +455,12 @@ def test_calendar_data_whole_or_expanded():
     assert calendar_object.calendar_data(expand) == "INSTANCES k-event.ics 2026-2027"
 
 
+def test_calendar_data_expand_without_both_bounds():
+    calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
+    with pytest.raises(BugException):
+        calendar_object.calendar_data(DavTimeRange(start=datetime(2026, 11, 1, tzinfo=timezone.utc)))
+
+
 # ========== Tests for the account alias ==========
 
 

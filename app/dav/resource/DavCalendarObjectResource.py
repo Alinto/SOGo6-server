@@ -17,7 +17,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.module.calendar.CalendarConst import MAX_EVENT_ICS_BYTES
 from app.utils import errors as err
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import BugException, RequestException
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
@@ -66,11 +66,14 @@ class DavCalendarObjectResource(DavResource):
 
     def calendar_data(self, expand: DavTimeRange | None) -> str | None:
         """Return the VCALENDAR of the object, or of its instances over the time range of an expand, None without
-        instance in that range."""
+        instance in that range. The time range of an expand has both bounds (CalendarDataRequestDeserializerElement).
+        """
         if expand is None:
             return self._calendar_interface.get_event_ics(
                 calendar_name=self._calendar_name, object_name=self._object_name
             )
+        if expand.start is None or expand.end is None:
+            raise BugException("Expand read without both bounds")
         return self._calendar_interface.get_event_instances_ics(
             calendar_name=self._calendar_name, object_name=self._object_name, start=expand.start, end=expand.end
         )

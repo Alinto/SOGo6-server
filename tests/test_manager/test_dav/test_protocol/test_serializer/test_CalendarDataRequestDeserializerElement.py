@@ -10,6 +10,8 @@ from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 from app.manager.dav.protocol.serializer.CalendarDataRequestDeserializerElement import (
     CalendarDataRequestDeserializerElement,
 )
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 _deserializer = CalendarDataRequestDeserializerElement()
 
@@ -53,3 +55,11 @@ def test_expand_of_the_first_prop():
             start=datetime(2026, 11, 1, tzinfo=timezone.utc), end=datetime(2026, 12, 1, tzinfo=timezone.utc)
         )
     )
+
+
+def test_expand_not_ical_form():
+    # The bounds of an expand are dates with UTC time in the iCalendar form, as 20261101T000000Z (RFC 4791 section
+    # 9.6.5): the extended ISO form is refused
+    with pytest.raises(RequestException) as ex:
+        _deserialize(_prop_expand("2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z"))
+    assert ex.value.error is err.ERROR_DAV_XML_INVALID

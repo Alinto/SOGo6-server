@@ -5,13 +5,13 @@ from xml.etree.ElementTree import Element
 
 from app.manager.dav.protocol.DavProtocolConst import CALDAV_TIME_RANGE
 from app.manager.dav.protocol.model.FreeBusyQueryRequest import FreeBusyQueryRequest
+from app.manager.dav.protocol.serializer.DavTimeRangeDeserializerElement import DavTimeRangeDeserializerElement
 from app.utils import errors as err
-from app.utils.datetime.DateTimeUtils import parse_ical_utc
 from app.utils.exceptions import RequestException
 from app.utils.serializer.Deserializer import Deserializer
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 
 
 class FreeBusyQueryRequestDeserializerElement(Deserializer[Element, FreeBusyQueryRequest]):
@@ -19,6 +19,9 @@ class FreeBusyQueryRequestDeserializerElement(Deserializer[Element, FreeBusyQuer
     least, each one a date with UTC time (RFC 4791 section 9.9). A range open on one side is read as such: whether it is
     served is not decided here.
     """
+
+    def __init__(self) -> None:
+        self._time_range_deserializer: DavTimeRangeDeserializerElement = DavTimeRangeDeserializerElement()
 
     def deserialize(self, data: Element) -> FreeBusyQueryRequest:
         """
@@ -34,14 +37,5 @@ class FreeBusyQueryRequestDeserializerElement(Deserializer[Element, FreeBusyQuer
         ranges: list[Element] = data.findall(CALDAV_TIME_RANGE)
         if len(ranges) != 1:
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-        bounds: tuple[str | None, str | None] = (ranges[0].get("start"), ranges[0].get("end"))
-        if bounds[0] is None and bounds[1] is None:
-            raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-        try:
-            start: datetime | None = parse_ical_utc(bounds[0]) if bounds[0] is not None else None
-            end: datetime | None = parse_ical_utc(bounds[1]) if bounds[1] is not None else None
-        except ValueError as ex:
-            raise RequestException(error=err.ERROR_DAV_XML_INVALID) from ex
-        if start is not None and end is not None and end <= start:
-            raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-        return FreeBusyQueryRequest(start=start, end=end)
+        time_range: DavTimeRange = self._time_range_deserializer.deserialize(ranges[0])
+        return FreeBusyQueryRequest(start=time_range.start, end=time_range.end)
