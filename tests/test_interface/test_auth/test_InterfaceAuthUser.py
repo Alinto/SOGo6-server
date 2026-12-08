@@ -51,6 +51,10 @@ class FakeModuleAuth:
             raise self.get_user_and_domain_user_sources_error
         return "", {}
 
+    def record_login_result(self, login, login_domain, success):
+        """Count a failed login or forget the failures."""
+        self.login_results = getattr(self, "login_results", []) + [(login, login_domain, success)]
+
     def generate_voucher_from_user(self, user):
         """Generate voucher for authenticated user."""
         self.generate_voucher_from_user_args = user
@@ -330,6 +334,7 @@ def test_plain_login_success(monkeypatch):
     assert result["data"]["voucher"] == "test-voucher-123"
     assert fake_auth.get_user_and_domain_user_sources_args == ("testuser@example.com", "secret123")
     assert fake_us_instance.check_login_args == fake_user
+    assert fake_auth.login_results == [("testuser@example.com", "", True)]
 
 
 def test_plain_login_failed_authentication(monkeypatch):
@@ -358,6 +363,7 @@ def test_plain_login_failed_authentication(monkeypatch):
     _result, status_code = interface.plain_login(data)
 
     assert status_code == 401
+    assert fake_auth.login_results == [("testuser@example.com", "", False)]
 
 
 def test_plain_login_domain_with_sso(monkeypatch):
@@ -939,3 +945,24 @@ def test_get_login_mech_passes_the_picked_domain(monkeypatch):
     interface.get_login_mech("john", "", lambda kind, domain: "", login_domain="acme.com")
 
     assert fake_auth.get_login_mech_domain == "acme.com"
+
+
+def test_plain_login_blocked_after_too_many_failures(monkeypatch):
+    """A login blocked by SOGO_D_LOGIN_CHECK_*: refused with 429 before any password check, nothing recorded"""
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    fake_auth.get_user_and_domain_user_sources_error = RequestException(error=err.ERROR_LOGIN_BLOCKED)
+    fake_us_instance = FakeModuleUserSource({})
+    patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), lambda sources: fake_us_instance)
+    interface = InterfaceAuthUser(
+        process={"test": "config"},
+        system={"SYSTEM_SETTINGS": {"test": "value"}},
+        default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}},
+        user=ANONYMOUS_USER
+    )
+
+    result, status_code = interface.plain_login({"username": "john@example.com", "password": "right"})
+
+    assert status_code == 429
+    assert result["error_code"] == err.ERROR_LOGIN_BLOCKED.c
+    assert fake_us_instance.check_login_args is None
+    assert getattr(fake_auth, "login_results", []) == []

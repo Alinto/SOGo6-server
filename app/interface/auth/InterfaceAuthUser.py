@@ -113,6 +113,8 @@ class InterfaceAuthUser:
             success, user, module_us = self._check_login(uid, password, login_domain)
         except RequestException as e:
             return create_api_base_response(str(e), e.error)
+        #Failed logins limit (SOGO_D_LOGIN_CHECK_*): count the failure, or forget the failures
+        self.module_auth.record_login_result(uid, login_domain, success)
 
         if not success:
             return create_api_base_response(None, err.ERROR_LOGIN_FAILED)

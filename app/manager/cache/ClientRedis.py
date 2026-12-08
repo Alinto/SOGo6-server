@@ -3,6 +3,7 @@ from json import dumps as json_dumps, loads as json_loads
 from json.decoder import JSONDecodeError
 from typing import cast, Type
 import logging
+from uuid import uuid4
 
 from redis import Redis, exceptions as rexc, ConnectionPool
 from redis.cache import CacheConfig
@@ -242,6 +243,44 @@ class ClientRedis():
         removed = cast(int, self.redis.zrem(zset_key, *members))
         logger_cache.debug("zrem %s -> members=%s removed=%d", zset_key, members, removed)
         return removed
+
+    def zset_add_in_window(self, zset_key: str, now: float, window: int) -> int:
+        """
+        Record an event at `now` in a sliding window and return the number of events of the last `window` seconds,
+        this one included. One transaction (MULTI/EXEC): events older than the window are removed, the event is added,
+        and the whole set expires `window` seconds after this last event, so it never stays without expiry.
+
+        :param zset_key: name of the sorted set
+        :type zset_key: str
+        :param now: time of the event, Unix timestamp
+        :type now: float
+        :param window: length of the window in seconds
+        :type window: int
+        :raises BugException: If the window is below 1
+        :return: number of events in the window, this one included
+        :rtype: int
+        """
+        if window < 1:
+            logger_cache.error("Window for redis is below 1: %s", window)
+            raise BugException(f"Window for redis is below 1: {window}", err.ERROR_CACHE_TTL_BELOW_0)
+        pipe = self.redis.pipeline(transaction=True)
+        pipe.zremrangebyscore(zset_key, "-inf", now - window)
+        pipe.zadd(zset_key, {f"{now}:{uuid4().hex}": now}) #Unique member: two events at the same time are both counted
+        pipe.zcard(zset_key)
+        pipe.expire(zset_key, window)
+        count = cast(int, pipe.execute()[2])
+        logger_cache.debug("Event in window %s (%ss): %d events", zset_key, window, count)
+        return count
+
+    def exists(self, key: str) -> bool:
+        """
+        Return True if the key exists
+
+        :param key: the key
+        :type key: str
+        :rtype: bool
+        """
+        return bool(self.redis.exists(key))
 
     def zset_count(self, zset_key: str) -> int:
         """

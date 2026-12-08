@@ -821,3 +821,49 @@ class TestSortFieldToZset:
         assert SORT_FIELD_TO_ZSET[cs.SESSION_LAST_SEEN] == cs.ZSET_USER_SESSIONS_ACTIVITY
         assert SORT_FIELD_TO_ZSET[cs.USER_UID] == cs.ZSET_USER_SESSIONS_UID
         assert SORT_FIELD_TO_ZSET[cs.USER_DOMAIN] == cs.ZSET_USER_SESSIONS_DOMAIN
+
+
+# ===========================================================================
+# Tests: zset_add_in_window / exists (failed logins, SOGO_D_LOGIN_CHECK_*)
+# ===========================================================================
+
+class TestClientRedisWindow:
+
+    def test_window_runs_one_transaction_and_returns_the_count(self):
+        client = make_client()
+        pipe = MagicMock()
+        pipe.execute.return_value = [0, 1, 3, True]
+        client.redis.pipeline = MagicMock(return_value=pipe)
+
+        count = client.zset_add_in_window("login_fail:k", 1000.0, 10)
+
+        assert count == 3
+        client.redis.pipeline.assert_called_once_with(transaction=True)
+        pipe.zremrangebyscore.assert_called_once_with("login_fail:k", "-inf", 990.0)
+        member_score = pipe.zadd.call_args.args[1]
+        assert list(member_score.values()) == [1000.0]
+        pipe.zcard.assert_called_once_with("login_fail:k")
+        pipe.expire.assert_called_once_with("login_fail:k", 10)
+
+    def test_window_members_are_unique_for_the_same_time(self):
+        client = make_client()
+        pipe = MagicMock()
+        pipe.execute.return_value = [0, 1, 1, True]
+        client.redis.pipeline = MagicMock(return_value=pipe)
+
+        client.zset_add_in_window("k", 5.0, 10)
+        client.zset_add_in_window("k", 5.0, 10)
+
+        first, second = (call.args[1] for call in pipe.zadd.call_args_list)
+        assert first.keys() != second.keys()
+
+    def test_window_below_one_raises(self):
+        with pytest.raises(BugException):
+            make_client().zset_add_in_window("k", 5.0, 0)
+
+    def test_exists(self):
+        client = make_client()
+        client.redis.exists = MagicMock(side_effect=lambda key: 1 if key == "there" else 0)
+
+        assert client.exists("there") is True
+        assert client.exists("missing") is False

@@ -65,6 +65,10 @@ SSO_TOKEN_CHECK_KEY_PREFIX = "sso_token_check:"
 # the concurrent requests of the same session wait for it instead of refreshing too
 SSO_REFRESH_LOCK_KEY_PREFIX = "sso_refresh_lock:"
 SSO_REFRESH_LOCK_TTL = 30 #Max time to refresh, in seconds: discovery + token request, each with a timeout of 10s
+
+#Failed password logins (SOGO_D_LOGIN_CHECK_*): sorted set of the failure times of a login, and the block of a login
+LOGIN_FAIL_KEY_PREFIX = "login_fail:"
+LOGIN_BLOCK_KEY_PREFIX = "login_block:"
 SSO_REFRESH_LOCK_WAIT = 5 #Max time a concurrent request waits for the refresh, in seconds. Then it uses the current token if not expired
 SSO_REFRESH_MARGIN = 60 #The access token is refreshed when it expires in less than this, in seconds
 SSO_METADATA_TTL = 3600 #The metadata of the identity provider (openid discovery, jwks) is kept in memory for this time, in seconds
