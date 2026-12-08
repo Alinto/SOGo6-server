@@ -6,7 +6,9 @@ from xml.etree.ElementTree import Element
 
 from app.manager.dav.protocol.DavProtocolConst import DAV_HREF
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
-from app.manager.dav.protocol.serializer.DavTimeRangeDeserializerElement import DavTimeRangeDeserializerElement
+from app.manager.dav.protocol.serializer.CalendarDataRequestDeserializerElement import (
+    CalendarDataRequestDeserializerElement,
+)
 from app.manager.dav.protocol.serializer.PropfindRequestDeserializerElement import PropfindRequestDeserializerElement
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -27,7 +29,9 @@ class CalendarMultigetRequestDeserializerElement(Deserializer[Element, CalendarM
 
     def __init__(self) -> None:
         self._propfind_deserializer: PropfindRequestDeserializerElement = PropfindRequestDeserializerElement()
-        self._time_range_deserializer: DavTimeRangeDeserializerElement = DavTimeRangeDeserializerElement()
+        self._calendar_data_deserializer: CalendarDataRequestDeserializerElement = (
+            CalendarDataRequestDeserializerElement()
+        )
 
     def deserialize(self, data: Element) -> CalendarMultigetRequest:
         """
@@ -41,7 +45,7 @@ class CalendarMultigetRequestDeserializerElement(Deserializer[Element, CalendarM
         :rtype: CalendarMultigetRequest
         """
         propfind: PropfindRequest = self._propfind_deserializer.deserialize(data)
-        expand: DavTimeRange | None = self._time_range_deserializer.deserialize(data)
+        expand: DavTimeRange | None = self._calendar_data_deserializer.deserialize(data).expand
         hrefs: list[str] = [
             CalendarMultigetRequestDeserializerElement._path(child.text or "")
             for child in data

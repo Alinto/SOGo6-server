@@ -4,8 +4,10 @@ from xml.etree.ElementTree import Element
 
 from app.manager.dav.protocol.DavProtocolConst import CALDAV_FILTER, CALDAV_TIMEZONE
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.serializer.CalendarDataRequestDeserializerElement import (
+    CalendarDataRequestDeserializerElement,
+)
 from app.manager.dav.protocol.serializer.CalendarFilterDeserializerElement import CalendarFilterDeserializerElement
-from app.manager.dav.protocol.serializer.DavTimeRangeDeserializerElement import DavTimeRangeDeserializerElement
 from app.manager.dav.protocol.serializer.PropfindRequestDeserializerElement import PropfindRequestDeserializerElement
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -19,7 +21,9 @@ class CalendarQueryRequestDeserializerElement(Deserializer[Element, CalendarQuer
     def __init__(self) -> None:
         self._propfind_deserializer: PropfindRequestDeserializerElement = PropfindRequestDeserializerElement()
         self._filter_deserializer: CalendarFilterDeserializerElement = CalendarFilterDeserializerElement()
-        self._time_range_deserializer: DavTimeRangeDeserializerElement = DavTimeRangeDeserializerElement()
+        self._calendar_data_deserializer: CalendarDataRequestDeserializerElement = (
+            CalendarDataRequestDeserializerElement()
+        )
 
     def deserialize(self, data: Element) -> CalendarQueryRequest:
         """
@@ -38,6 +42,6 @@ class CalendarQueryRequestDeserializerElement(Deserializer[Element, CalendarQuer
         return CalendarQueryRequest(
             propfind=self._propfind_deserializer.deserialize(data),
             calendar_filter=self._filter_deserializer.deserialize(filters[0]),
-            expand=self._time_range_deserializer.deserialize(data),
+            expand=self._calendar_data_deserializer.deserialize(data).expand,
             timezone=data.findtext(CALDAV_TIMEZONE),
         )
