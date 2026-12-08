@@ -26,7 +26,7 @@ class ClientUserSource(metaclass=ABCMeta):
 
 
     @abstractmethod
-    def check_login(self, username: str, password: str, domain:str) -> tuple[bool, dict, dict[str, list[str]]]:
+    def check_login(self, username: str, password: str, domain:str, known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
         """
         Check the credentials of a usermary
 
@@ -41,6 +41,8 @@ class ClientUserSource(metaclass=ABCMeta):
         :type password: str
         :param domain: mail's domain of the user
         :type domain: str
+        :param known_dn: LDAP only: DN found at a previous check of the same user, saves the DN search (US_LDAP_BIND_FIELDS)
+        :type known_dn: str
         :return: A tuple, the boolean True is the login is successful, the dict has extra info for the login/passwword policy 
         :rtype: tuple[bool, dict, dict]
         """

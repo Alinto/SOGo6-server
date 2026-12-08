@@ -48,6 +48,11 @@ class FakeModuleAuth:
         self.generate_voucher_from_user_args = user
         return self.generate_voucher_from_user_result
 
+    def save_user_session(self, user):
+        """Save again the user session."""
+        self.saved_sessions = getattr(self, "saved_sessions", []) + [user]
+        return True
+
     def logout_user(self, voucher_data):
         """Revoke the session associated with the given voucher."""
         self.logout_user_args = voucher_data
@@ -112,6 +117,9 @@ class FakeModuleUserProfile:
     def update_user_folders(self, uid, calendar_key, addressbook_key):
         """Update user folders with calendar and addressbook keys."""
         self.update_user_folders_args = (uid, calendar_key, addressbook_key)
+
+    def get_user_profile(self, user):
+        """Load the profile of the user."""
 
     def get_partial_user_preferences(self, uid, subparent):
         """Return fake general preferences carrying the user timezone."""
@@ -840,3 +848,50 @@ def test_check_user_and_fill_info_plain_domain_now_sso(monkeypatch):
 
     assert not success
     assert user_found.anonymous
+
+
+# ========== Credentials checked again on each request ==========
+
+def _session_user():
+    from app.auth.User import User
+    user = User("john", "secret", domain="example.com")
+    user.login = "john@example.com"
+    user.source_id = "ldap"
+    user.ldap_dn = "uid=john,ou=users,dc=example,dc=com"
+    user.session_id, user.session_key = "sid", "skey"
+    return user
+
+
+def _check_again(monkeypatch, new_dn):
+    from app.auth.User import User
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    fake_auth.get_user_and_domain_user_sources_result = (User("john@example.com", "secret", domain="example.com"), {})
+
+    class CheckingUserSource(FakeModuleUserSource):
+        def check_login(self, user):
+            self.check_login_args = (user.login, user.source_id, user.ldap_dn)
+            user.uid, user.ldap_dn = "john", new_dn
+            return True
+
+    us_instance = CheckingUserSource({})
+    patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), lambda sources: us_instance)
+    interface = InterfaceAuthUser(process={"test": "config"}, system={"SYSTEM_SETTINGS": {"test": "value"}},
+                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=_session_user())
+    success, user_found = interface.check_user_and_fill_info(_session_user())
+    return success, user_found, us_instance, fake_auth
+
+
+def test_check_again_reuses_the_session_source_and_dn(monkeypatch):
+    success, user_found, us_instance, fake_auth = _check_again(monkeypatch, "uid=john,ou=users,dc=example,dc=com")
+
+    assert success
+    assert fake_auth.get_user_and_domain_user_sources_args == ("john@example.com", "secret")
+    assert us_instance.check_login_args == ("john@example.com", "ldap", "uid=john,ou=users,dc=example,dc=com")
+    assert (user_found.session_id, user_found.session_key) == ("sid", "skey")
+    assert not getattr(fake_auth, "saved_sessions", [])       # same DN: the session is not saved again
+
+
+def test_check_again_saves_the_session_when_the_dn_changed(monkeypatch):
+    _, user_found, _, fake_auth = _check_again(monkeypatch, "uid=john,ou=moved,dc=example,dc=com")
+
+    assert fake_auth.saved_sessions == [user_found]

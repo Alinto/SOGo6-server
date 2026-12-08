@@ -77,6 +77,7 @@ class User:
         user = User(uid, password, domain=domain, is_domainless=is_domainless)
         #Sessions created before USER_LOGIN existed: the uid was the typed login
         user.login = user_session.get(cs.USER_LOGIN, uid)
+        user.ldap_dn = user_session.get(cs.USER_LDAP_DN, "")
         user.mail = user_session[cs.USER_EMAIL]
         user.source_id = user_session[cs.USER_SRC_ID]
         user.unit = user_session[cs.USER_UNIT]
@@ -105,6 +106,7 @@ class User:
         #What the user typed to log in (uid, mail, any US_LDAP_BIND_FIELDS...): used to check the password again.
         #Several logins can lead to the same record, so it must never be used as the identity.
         self.login = uid
+        self.ldap_dn = "" #LDAP with US_LDAP_BIND_FIELDS: DN found at login, saves the DN search when the password is checked again
         self.cn = cn
         self.password = password
         self.is_domainless = is_domainless
@@ -168,6 +170,7 @@ class User:
         ret = {
             cs.USER_UID:    self.uid,
             cs.USER_LOGIN:  self.login,
+            cs.USER_LDAP_DN: self.ldap_dn,
             cs.USER_PWD:    self.password,
             cs.USER_DOMAIN: self.domain,
             cs.USER_EMAIL:  self.mail,

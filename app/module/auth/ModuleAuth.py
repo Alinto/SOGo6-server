@@ -569,6 +569,17 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         voucher_data = voucher_user_service.generate_voucher_from_user(user)
         return {"jwt_token": voucher_data}
 
+    def save_user_session(self, user: User) -> bool:
+        """
+        Save again the user session (sensitive data) of a user read from a voucher, e.g. when its LDAP DN changed.
+
+        :param user: User read from a voucher (session_id and session_key are set)
+        :type user: User
+        :return: False if the user has no session or the session does not exist anymore
+        :rtype: bool
+        """
+        return VoucherUserService(self.process_settings).save_user_session(user)
+
     def logout_user(self, voucher_data: str) -> None:
         """
         Revoke the session associated with the given voucher.

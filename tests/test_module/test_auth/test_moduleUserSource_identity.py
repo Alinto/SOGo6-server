@@ -15,11 +15,15 @@ class FakeClient:
 
     def __init__(self):
         self.logins = []
+        self.known_dns = []
 
-    def check_login(self, login, password, domain):
+    def check_login(self, login, password, domain, known_dn=""):
         self.logins.append(login)
+        self.known_dns.append(known_dn)
         known = {"john", "john.doe@acme.org"}
-        return (login.lower() in known and password == "secret"), {}, RECORD
+        if login.lower() in known and password == "secret":
+            return True, {"dn": "uid=john,ou=users,dc=acme,dc=org"}, RECORD
+        return False, {}, {}
 
 
 def _module(monkeypatch, client, can_auth=True) -> ModuleUserSource:
@@ -75,3 +79,24 @@ def test_registered_source_that_cannot_authenticate_anymore_refuses(monkeypatch)
 
     assert not _module(monkeypatch, client, can_auth=False).check_login(user)
     assert client.logins == []
+
+
+def test_ldap_dn_is_kept_in_the_session_and_reused(monkeypatch):
+    user = User("john.doe@acme.org", "secret")
+    first = FakeClient()
+    _module(monkeypatch, first).check_login(user)
+    assert first.known_dns == [""]                       # first login: no DN known yet
+    assert user.ldap_dn == "uid=john,ou=users,dc=acme,dc=org"
+
+    session_user = User.init_from_user_session(user.get_user_session())
+    client = FakeClient()
+    assert _module(monkeypatch, client).check_login(session_user)
+    assert client.known_dns == ["uid=john,ou=users,dc=acme,dc=org"]
+
+
+def test_session_without_ldap_dn():
+    """Sessions created before USER_LDAP_DN existed: the DN is searched as before"""
+    session = User("john", "secret").get_user_session()
+    del session[cs.USER_LDAP_DN]
+
+    assert User.init_from_user_session(session).ldap_dn == ""

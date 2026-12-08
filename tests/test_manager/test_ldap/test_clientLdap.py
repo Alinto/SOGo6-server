@@ -459,11 +459,42 @@ class TestCheckLogin:
              patch.object(client, "_search_small", return_value=[self.RECORD]) as search:
             ok, extra, contact = client.check_login("john", "pwd", "example.org")
         assert ok is True
-        assert extra == {}
+        assert extra == {"dn": self.USER_DN}
         assert contact == {"uid": ["john"], "cn": ["John"], "dn": [self.USER_DN]}
         # user bind, then rebind as admin
         assert bind.call_count == 2
         search.assert_called_once_with(self.USER_DN, client.filter)
+
+    def test_known_dn_skips_the_dn_search_with_bind_fields(self, client):
+        client.bind_fields = ["mail"]
+        with patch.object(client, "_get_dn_for_user") as get_dn, \
+             patch.object(client, "_bind", return_value=(True, {})) as bind, \
+             patch.object(client, "_search_small", return_value=[self.RECORD]):
+            ok, extra, _ = client.check_login("john@example.org", "pwd", "example.org", known_dn=self.USER_DN)
+        assert ok is True
+        assert extra == {"dn": self.USER_DN}
+        get_dn.assert_not_called()
+        assert bind.call_args_list[0].args[:2] == (self.USER_DN, "pwd")
+
+    def test_known_dn_that_fails_is_searched_again(self, client):
+        """Entry moved or renamed: the bind with the old DN fails, the DN is searched again"""
+        client.bind_fields = ["mail"]
+        new_dn = "uid=john,ou=moved,dc=example,dc=org"
+        with patch.object(client, "_get_dn_for_user", return_value=new_dn) as get_dn, \
+             patch.object(client, "_bind", side_effect=[(False, {}), (True, {}), (True, {})]), \
+             patch.object(client, "_search_small", return_value=[(new_dn, {"uid": [b"john"]})]):
+            ok, extra, _ = client.check_login("john@example.org", "pwd", "example.org", known_dn=self.USER_DN)
+        assert ok is True
+        assert extra == {"dn": new_dn}
+        get_dn.assert_called_once()
+
+    def test_known_dn_ignored_without_bind_fields(self, client):
+        """Without bind fields the DN is built from the login, no search to save"""
+        with patch.object(client, "_get_dn_for_user", return_value=self.USER_DN) as get_dn, \
+             patch.object(client, "_bind", return_value=(True, {})), \
+             patch.object(client, "_search_small", return_value=[self.RECORD]):
+            client.check_login("john", "pwd", "example.org", known_dn="uid=other,dc=example,dc=org")
+        get_dn.assert_called_once()
 
     def test_bind_as_user_does_not_rebind_as_admin(self, client):
         client.bind_as_user = True

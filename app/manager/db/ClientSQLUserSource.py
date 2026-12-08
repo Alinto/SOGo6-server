@@ -76,7 +76,7 @@ class ClientSQLUserSource(ClientUserSource):
     def connect(self) -> None:
         self.client_sql.connect()
 
-    def check_login(self, username: str, password: str, domain:str) -> tuple[bool, dict, dict[str, list[str]]]:
+    def check_login(self, username: str, password: str, domain:str, known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
         """
         Check the credentials of a usermary
         

@@ -6,6 +6,7 @@ from app.module.auth.model.CardGABContact import CardGABContact
 from app.utils import exceptions as exc
 from app.utils.db import Condition
 from app.utils import errors as err
+from app.utils import constants as cs
 from app.utils.module.importManager import import_and_instantiate_manager
 from app.utils.logger.logger import logger
 from app.utils.strings import get_domain_from_mail, like_match
@@ -114,20 +115,23 @@ class ModuleUserSource:
         return {}
 
 
-    def _make_us_check_login(self, source_settings: UserSourceSettingsObj, user: User) -> tuple[bool, dict, dict[str, list[str]]]:
+    def _make_us_check_login(self, source_settings: UserSourceSettingsObj, user: User,
+                             known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
         """
-        _summary_
+        Check the login and password of the user in one user source
 
-        :param source_settings: _description_
+        :param source_settings: The user source
         :type source_settings: UserSourceSettingsObj
-        :param user: _description_
+        :param user: The user, its typed login (user.login) is checked
         :type user: User
+        :param known_dn: LDAP DN of the user in this source, found at a previous check (saves the DN search)
+        :type known_dn: str
         :return: _description_
         :rtype: tuple[bool, dict, dict]
         """
         client_us = self._get_manager_for_user_source(source_settings)
 
-        return client_us.check_login(user.login, user.password, user.domain)
+        return client_us.check_login(user.login, user.password, user.domain, known_dn=known_dn)
 
     def check_login(self, user:User) -> bool:
         """
@@ -150,7 +154,7 @@ class ModuleUserSource:
                 "Might happend if the user source US_CAN_AUTH has changed", user.source_id, user.uid)
                 return False
             else:
-                auth, raw_policy, raw_contact = self._make_us_check_login(source_settings, user)
+                auth, raw_policy, raw_contact = self._make_us_check_login(source_settings, user, known_dn=user.ldap_dn)
                 if not auth:
                     return False
                 user.authenticated = True
@@ -174,6 +178,7 @@ class ModuleUserSource:
         #The identity is the US_FIELD_UID value of the record, whatever login was typed (uid, mail, other bind field, case):
         #several logins leading to the same record must give the same user
         user.uid = self._first_value(raw_contact, self.all_user_sources[user.source_id].US_FIELD_UID, user.uid)
+        user.ldap_dn = raw_policy.get(cs.LOGIN_EXTRA_DN, "")
 
         #Get user info
         self.fill_user_with_contact_info(user, raw_contact)

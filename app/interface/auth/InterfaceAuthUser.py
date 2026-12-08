@@ -65,20 +65,28 @@ class InterfaceAuthUser:
             return create_api_base_response(str(e), e.error)
         return create_api_base_response(ret)
 
-    def _check_login(self, uid:str, password:str) -> tuple[bool, User, ModuleUserSource]:
+    def _check_login(self, uid:str, password:str, session_user: User|None = None) -> tuple[bool, User, ModuleUserSource]:
         """
         Check credentials uid/password of a user, only for a domain with plain authentication (SOGO_D_AUTH_TYPE)
 
-        :param uid: uid of the user
-        :type username: str
+        :param uid: login typed by the user
+        :type uid: str
         :param password: password
         :type password: str
+        :param session_user: The user read from its session, when its credentials are checked again (each request):
+                             its user source and LDAP DN are reused, and its session reference is kept
+        :type session_user: User|None
         :raises RequestException: If the domain is invalid or uses a SSO
         :return: True if success, instante of User, instande of Appropriate ModuleUserSource
         :rtype: tuple[bool, User, ModuleUserSource]
         """
         # Prepare the user object for authentication and get domain user sources
         user, domain_user_sources = self.module_auth.get_user_and_domain_user_sources(uid, password)
+        if session_user is not None:
+            user.source_id = session_user.source_id
+            user.ldap_dn = session_user.ldap_dn
+            user.session_id = session_user.session_id
+            user.session_key = session_user.session_key
 
         # Check login using the user source module
         module_us = ModuleUserSource(domain_user_sources)
@@ -201,11 +209,14 @@ class InterfaceAuthUser:
             user_found = user
         else:
             try:
-                success, user_found, module_us = self._check_login(user.login, user.password)
+                success, user_found, module_us = self._check_login(user.login, user.password, session_user=user)
             except RequestException as e:
                 #The domain is not valid anymore, or uses a SSO now: the password session must end
                 logger_api.info("Plain session of %s not valid anymore: %s", user.uid, str(e))
                 return False, UserAnonymous()
+            if success and user_found.ldap_dn != user.ldap_dn:
+                #LDAP entry moved or renamed (or session older than the DN cache): keep the new DN for the next requests
+                self.module_auth.save_user_session(user_found)
         if success:
             self.module_user_profile.get_user_profile(user_found)
             return True, user_found

@@ -329,24 +329,37 @@ class ClientLdap(ClientUserSource):
 
 
 
-    def check_login(self, username: str, password: str, domain:str) -> tuple[bool, dict, dict[str, list[str]]]:
-        """Check the user credentials"""
+    def check_login(self, username: str, password: str, domain:str, known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
+        """
+        Check the user credentials.
+
+        With US_LDAP_BIND_FIELDS, the DN is searched with the admin account before the user bind.
+        known_dn (the DN found at a previous check of the same session) skips this search;
+        if the bind with it fails (entry moved or renamed, password changed), the DN is searched again.
+
+        :return: (success, {"dn": DN used for the bind}, contact info)
+        """
         #An empty password is an unauthenticated bind, refused by the server with an error instead of invalid credentials
         if not password:
             return False, {}, {}
 
-        #Create the base dn
-        base_dn = self._get_dn_for_user(username, domain)
-        if not base_dn:
-            #Can happen if SOGo first fetch the dn from the source instead of building it
-            return False, {}, {}
-
-        #bind
+        base_dn = ""
         #TODO ret is useless for now  but wIll be useful later when the password policy will be implemented
-        success, ret = self._bind(base_dn, password, throw_error=False)
+        if known_dn and self.bind_fields:
+            success, ret = self._bind(known_dn, password, throw_error=False)
+            if success:
+                base_dn = known_dn
 
-        if not success:
-            return False, {}, {}
+        if not base_dn:
+            #Create the base dn
+            base_dn = self._get_dn_for_user(username, domain)
+            if not base_dn:
+                #Can happen if SOGo first fetch the dn from the source instead of building it
+                return False, {}, {}
+
+            success, ret = self._bind(base_dn, password, throw_error=False)
+            if not success:
+                return False, {}, {}
 
         #Search contact info for this the user
         if not self.bind_as_user:
@@ -362,7 +375,7 @@ class ClientLdap(ClientUserSource):
 
         contact = parse_python_ldap_record(list_records[0])
 
-        return True, {}, contact
+        return True, {cs.LOGIN_EXTRA_DN: base_dn}, contact
 
 
 

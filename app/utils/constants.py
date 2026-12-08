@@ -17,6 +17,8 @@ API_ADMIN = "admin" #Api for admin
 #LOGIN, USER SESSION, VOUCHER
 USER_UID    = "uid"
 USER_LOGIN  = "login" #What the user typed to log in (uid, mail...), used to check the password again. USER_UID is the identity (US_FIELD_UID)
+USER_LDAP_DN = "ldap_dn" #LDAP with US_LDAP_BIND_FIELDS: DN found at login, saves the DN search when the password is checked again
+LOGIN_EXTRA_DN = "dn" #Key of the DN in the extra info returned by ClientUserSource.check_login
 USER_PWD    = "password"
 USER_DOMAIN = "domain"
 USER_EMAIL  = "email"
