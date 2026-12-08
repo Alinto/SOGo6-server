@@ -659,6 +659,7 @@ class MailSettings(SogoSchema):
         "SOGO_D_IMAP_AUTH_MECH": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
         "SOGO_D_IMAP_CHECK_CERT": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
         "SOGO_D_IMAP_CA_PATH": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
+        "SOGO_D_IMAP_GROUP_PREFIX": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
 
         "SOGO_D_MAIL_FILTERING_TYPE": ("SOGO_D_MAIL_FILTERING_ENABLED", True),
         "SOGO_D_SIEVE_SERVER": ("SOGO_D_MAIL_FILTERING_TYPE", "sieve"),
@@ -709,6 +710,7 @@ class MailSettings(SogoSchema):
     SOGO_D_IMAP_AUTH_MECH =  fields.String(load_default="login", dump_default="login", validate=validate.OneOf(('login', 'plain', 'xoauth2')))
     SOGO_D_IMAP_CHECK_CERT = fields.String(load_default=cs.CERT_TRUSTED, dump_default=cs.CERT_TRUSTED, validate=validate.OneOf(cs.CERT_OPTIONS)) #trusted -> check cert and hostname, legacy/none -> no check
     SOGO_D_IMAP_CA_PATH = fields.String() #path to the ca cert in case of trusted (replaces the system CAs)
+    SOGO_D_IMAP_GROUP_PREFIX = fields.String(load_default="$", dump_default="$", validate=validate.Length(min=1)) #Prefix of group names in IMAP ACLs (RFC 4314): Dovecot "$", Cyrus "group:"
     SOGO_D_MAIL_INBOX = fields.String(load_default="INBOX", dump_default="INBOX") #Name of the inbox folder, cannot be change by user
     SOGO_D_MAIL_SENT = fields.String(load_default="Sent", dump_default="Sent") #Name of the Sent folder
     SOGO_D_MAIL_DRAFT = fields.String(load_default="Drafts", dump_default="Drafts") #Name of the Draft folder
@@ -826,6 +828,7 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_IMAP_AUTH_MECH: str = "login"
     SOGO_D_IMAP_CHECK_CERT: str = cs.CERT_TRUSTED
     SOGO_D_IMAP_CA_PATH: str = ""
+    SOGO_D_IMAP_GROUP_PREFIX: str = "$"
     SOGO_D_SOFT_EMAIL_QUOTA: int = 10000
     SOGO_D_MAIL_INBOX: str = "INBOX"
     SOGO_D_MAIL_SENT: str = "Sent"
