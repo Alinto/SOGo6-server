@@ -62,7 +62,7 @@ system_526 = {
 
     #Login
     "SOGoMaximumFailedLoginCount":    "SOGO_D_LOGIN_CHECK_MAX_ATTEMPT", #Logic to block user an amount of time after too many fails attempt.
-    "SOGoMaximumFailedLoginInterval": "SOGO_D_LOGIN_CHECK_TIME_SPAN",   #Add a parameter in SOGo 6 to enbale it  See SOGO_D_LOGIN_CHECK_FAIL
+    "SOGoMaximumFailedLoginInterval": "SOGO_D_LOGIN_CHECK_TIME_SPAN",   #Enforced in SOGo 6 (sliding window in Redis), off when SOGO_D_LOGIN_CHECK_MAX_ATTEMPT = 0
     "SOGoFailedLoginBlockInterval":   "SOGO_D_LOGIN_CHECK_BLOCK_TIME",
 
     "SOGoForbidUnknownDomainsAuth": "SOGO_S_REJECT_UNKNOWN_DOMAIN", #If domains have been defined in sogo, forbid any logi nrequest without a correct domain
@@ -70,7 +70,7 @@ system_526 = {
 
     #Multi-domain
     "SOGoEnableDomainBasedUID": None, #TODO Not needed anymore, force user to login with the full email.
-    "SOGoLoginDomains": None, #TODO list of domains the user can choose from when login. Still usefull?
+    "SOGoLoginDomains": "SOGO_S_LOGIN_DOMAINS", #Domains the user can pick on the login page
     "SOGoDomainsVisibility": None, #TODO was used to tell which domain can wee which, is refactored in SOGo 6.
 
     #Mailing - Those parameters are also set byt the SMTP server, but it tells sogo how to act before actually requetsing the smtp server
@@ -95,8 +95,8 @@ system_526 = {
 
     #Passwords
     "SOGoPasswordRecoveryEnabled": "SOGO_D_PWD_RECOVERY", #Allow user to set a method to recover passwords. Was a system  param, now domains
-    "SOGoPasswordRecoveryDomains": None, #Allow domains that enable password recovery if SOGoPasswordRecoveryEnabled is not set
-                                         #Now that SOGO_D_PWD_RECOVERY is a domain param instead, no need of this one anymore
+    "SOGoPasswordRecoveryDomains": "SOGO_D_PWD_RECOVERY", #D11: restricts SOGoPasswordRecoveryEnabled to the listed mail domains:
+                                                          #listed domains true, others false; () -> off everywhere
 
     "SOGoJWTSecret": None, #Token used to encrypt/decrypt word used in secondary email passsword recovery. No need to migrate this secret
 
@@ -162,7 +162,7 @@ domain_526 = {
                                                    #I see a case where sogo is only used for calendar sharing and does not have a smtp server...
     "SOGoCalendarDefaultRoles":          None, #Determines the 'default' acl of a user when opening the share view. Useless
     "SOGoCalendarJitsiBaseUrl":          "SOGO_D_JITSI_BASE_URL", #See SOGoCalendarEnableJitsiLink in system_526
-    "SOGoCalendarJitsiRoomPrefix":       None, #Merge with SOGO_D_JITSI_BASE_URL = SOGoCalendarJitsiBaseUrl + SOGoCalendarJitsiRoomPrefix
+    "SOGoCalendarJitsiRoomPrefix":       "SOGO_D_JITSI_BASE_URL", #A prefix ending in / is appended to SOGoCalendarJitsiBaseUrl, anything else: INFO, not migrated
     "SOGoHideSystemEMail":               None, #Hide the true value for calendar-user-address-set DAV param. No need and no info on that on internet. 
     "SOGoiPhoneForceAllDayTransparency": None, #Made in 2010 to force allDay event coming from iphone to be transparent for freebusy, irrelevant today.
     "SOGoNotifyOnPersonalModifications": None, #Useless as user can ovveride it in calendar property
@@ -252,8 +252,9 @@ domain_526 = {
                                                                 #TODO ask exploit about that. I was so confused when JMAP dev tell me imap needs
                                                                 #lasting connection, happends that sogo cuts it after 5 min by default.
                                                                 #After  minutes, sogo does a simple logout command to the imap server
-    "NGImap4ConnectionGroupIdPrefix": None, #TODO Apprently there are goups defined in imap server (statring with $ or @)
-                                          #This is a unix thing, see https://en.wikipedia.org/wiki/Group_identifier
+    "NGImap4ConnectionGroupIdPrefix": "SOGO_D_IMAP_GROUP_PREFIX", #Prefix of group names in IMAP ACLs (Dovecot $, Cyrus group:)
+    "NGImap4ConnectionTimeout": "SOGO_D_IMAP_TIMEOUT", #Seconds to wait for the IMAP server
+    "NGSmtpConnectionTimeout":  "SOGO_D_SMTP_TIMEOUT", #Seconds to wait for the SMTP server
 
     #Webmail config
     "SOGoExternalAvatarsEnabled": "SOGO_D_ALLOW_EXT_AVATAR", #Allow user to load external avatar like gravatar
@@ -265,21 +266,21 @@ domain_526 = {
     "SOGoSieveScriptFooterTemplateFile": "SOGO_D_SIEVE_FOOTER", #Set a siever filter that will at the foot of each user, was a path to a sieve file now is directly a ddb ready value
     "SOGoVacationEnabled": "SOGO_D_VACATION_ENABLED", #Allow user to set a sieve autoreply. (default value change)
     "SOGoVacationPeriodEnabled": None, #Was used in case the sieve server hadn't the capability "date". They all have it by now.
-    "SOGoVacationDefaultSubject": None , #default vacancy (autoreply) subject if not set by the user. it was "Auto: <original_subject>".
-                                         #TODO change this to a prefix, e.g. if you want your campany name to be at first
-    "SOGoVacationHeaderTemplateFile": "", #TODO was a path to the hmtl template vor vacancy message. Is still useful as the user will only add a text not a full html message.
-    "SOGoVacationFooterTemplateFile": "", #See above
+    "SOGoVacationDefaultSubject": "SOGO_D_VACATION_TEMPLATE_SUBJECT", #Subject used when the user sets none. SOGo 6 proposes it to the user
+                                                                     #while their own subject is empty (%{username} still replaced)
+    "SOGoVacationHeaderTemplateFile": "SOGO_D_VACATION_TEMPLATE_TEXT", #C10: header + footer files merged into one template proposed to users,
+    "SOGoVacationFooterTemplateFile": "SOGO_D_VACATION_TEMPLATE_TEXT", #no longer added at send time
     "SOGoVacationAllowZeroDays": "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS", #Allow user to set 0 for vacation response delay, meaning the vacation will be send to every message without delay.
                                     #It was a community PR but the rfc does not agree -> https://datatracker.ietf.org/doc/html/rfc5230.html#section-4.1, dovecot seems to allow that
                                     #https://doc.dovecot.org/2.3/settings/pigeonhole-ext/vacation/#pigeonhole_setting-sieve_vacation_min_period
     "SOGoForwardEnabled": "SOGO_D_FORWARD_ENABLED", #ALlow user to set a forward rule (default value change)
-    "SOGoForwardConstraints": None, #Set constraint on which domain you can or not set a forward rule
-                                                           #TODO refactor the constrains system as it was not great on sogo (onlt whitelist, no blalcklist...)
-                                                           #0 -> "No constraints"
-                                                           #1 -> "Only internals domains"
-                                                           #2 -> "Only extenral domain"
-                                                           #3 -> "Internals domains + SOGoForwardConstraintsDomains"
-    "SOGoForwardConstraintsDomains": None, #See SOGoForwardConstraints
+    "SOGoForwardConstraints": "SOGO_D_FORWARD_SCOPE", #Which addresses a forward rule can target
+                                                      #Written to SOGO_D_FORWARD_* and SOGO_D_NOTIFY_* (SOGo 5 applied it to both), review F:
+                                                      #0 "No constraints" -> all
+                                                      #1 "Only internal domains" -> domain (stricter: SOGo 5 only compared mail domains)
+                                                      #2 "Only the listed external domains" -> domain + whitelist, WARNING (SOGo 6 also allows the domain users)
+                                                      #3 "Internal domains + SOGoForwardConstraintsDomains" -> domain + whitelist
+    "SOGoForwardConstraintsDomains": "SOGO_D_FORWARD_WHITELIST", #Domains of constraints 2 and 3; also SOGO_D_NOTIFY_WHITELIST
     "SOGoNotificationEnabled": "SOGO_D_NOTIFY_ENABLED", #Allow user to set notify sieve rule (default value change)
 }
 
@@ -300,11 +301,8 @@ user_source_256 = {
     "IMAPLoginFieldName": "US_MAIL_SERVER_LOGIN", #sqldap field where to fetch the imap login for a user (default to UIDFieldName for ldap or c_uid for sql)
     "SieveHostFieldName": "US_SIEVE_HOST_FIELDNAME", #sqldap field with the Sieve server (host or sieve:// URL) of the user, overrides SOGO_D_SIEVE_*
 
-    "userPasswordAlgorithm": "US_PWD_ALGO", #Encryption algorithm for users' password (#TODO keep all crypt supported by sogo? )
-                                            #https://bugs.sogo.nu/view.php?id=5837
-                                            #https://bugs.sogo.nu/view.php?id=4869
-    "keyPath":               "US_SIM_KEY_TYPE", #TODO US_SIM_KEY_TYPE = "path" + US_SIM_KEY_VALUE = <path>. SYmetric key when the algo needs one.
-                                                    #On sogo 5 this is the path of a file, in sogo 6 we can set it differently, see US_PWD_ALGO_SIM_KEY 
+    "userPasswordAlgorithm": "US_PWD_ALGO", #Encryption algorithm for users' password, same names as SOGo 5 (case-insensitive)
+    "keyPath":               "US_SIM_KEY_TYPE", #US_SIM_KEY_TYPE = "path" + US_SIM_KEY_VALUE = <path>. Symmetric key when the algo needs one (sym-aes-128-cbc)
     "canAuthenticate":       "US_CAN_AUTH", #This user source is used for authentication (ohterwise used for Address Book and autocompletion)
     "isAddressBook":         "US_IS_ADDRESSBOOK", #True if this user source is an address book and will be shown in shared address book.
     "displayName":           "US_DISPLAY_NAME", #human name of this US
@@ -314,9 +312,8 @@ user_source_256 = {
                                                 #how much to return with pagination?
     "disableSubgroups": None, #It was add for a problem with SOGo5 that was looping when looking at a user with the same name as a group.
                               #No need to migrate it as the problem won't be migrated ;)
-    "ModulesConstraints": None, #Used to limit access to Mail, Calendar, ActiveSYnc to users dependings on a column
-                                #Exemple: only user with c_test = mailer can access Mail
-                                #TODO, move to domain settings SOGO_D_MODULE_ACCESS but for legacy let it be
+    "ModulesConstraints": "US_MODULE_ACCESS", #Limit access to Mail, Calendar, Contact to users depending on a field
+                                              #Exemple: only user with c_test = mailer can access Mail. ActiveSync entry dropped
         
     "mapping": "US_MAPPING", #TODO map sqldap field to vcard field https://www.sogo.nu/files/docs/SOGoInstallationGuide.html#_ldap_attributes_mapping
 
@@ -379,8 +376,7 @@ user_source_256 = {
 
     "authenticationFilter": "US_FILTER", #TODO new syntax. Additionnal where clause when querying the users
 
-    "LoginFieldNames": None, #TODO default to c_uid, we could defined here mutliple column to check the user login
-                           #Like 'WHERE (field1 = login OR field2 = login...). But uneccessary as in sql we force the table strucuture as opposite of ldap who already have its own structure
+    "LoginFieldNames": "US_FIELD_UID", #D-ID-4 (LOGIN_IDENTITY): c_uid if absent or listed, else the first column; identity rename + WARNING
 
     "DomainFieldName": "US_UNIT_FIELD", #sqldap field where to find the user unit.
 
@@ -391,20 +387,19 @@ users_default_526 = {
     #Common
     "SOGoLanguage": "SOGO_U_LANGUAGE", #USer language
     "SOGoTimeZone": "SOGO_U_TIMEZONE", #Timezone for the user
-    "SOGoTimeFormat": "SOGO_U_TIME_FORMAT", #format of the time. Beware, you have to convert objective c format to react format
-    "SOGoLongDateFormat": "SOGO_U_LONG_DATE", #Format of long date
-    "SOGoShortDateFormat": "SOGO_U_SHORT_DATE", #Short date format
+    "SOGoTimeFormat": None, #C12: not migrated, SOGo 6 offers a short fixed list (SOGO_U_TIME_FORMAT), unrelated to strftime; users pick again
+    "SOGoLongDateFormat": None, #idem (SOGO_U_LONG_DATE)
+    "SOGoShortDateFormat": None, #idem (SOGO_U_SHORT_DATE)
     "SOGoDayStartTime": "SOGO_U_WORKDAY_START_TIME", #Tell at which hour the workday start, use by other functionalities
     "SOGoDayEndTime": "SOGO_U_WORKDAY_END_TIME",     #Same but for the end
     "SOGoBusyOffHours": "SOGO_U_BUSY_OFF_HOURS", #Automaticaly be busy outside of working hour defined by SOGoDayStartTime and SOGoDayEndTime
 
     #Passwords
-    #TODO Should migrate that data about user but format change
-    "SOGoPasswordRecoveryMode": "SOGO_U_PWD_RECOVERY", #Method (singular) set to recover password. Was SecretQuetion or SecondaryEmail in SOGo5
-                                                              #SHould be a tuple of all methods set
-    "SOGoPasswordRecoveryQuestion":       "SOGO_U_PWD_QUESTION",        #In SOGo 5 the question is written by the user as well as the answer (not bad)
-    "SOGoPasswordRecoveryQuestionAnswer": "SOGO_U_PWD_QUESTION_ANSWER", #Beware, answer and question should'nt be in plain text in database
-    "SOGoPasswordRecoverySecondaryEmail": "SOGO_U_PWD_SECOND_MAIL", #Only one mail for SOGo5, several for SOGo 6?
+    #C22 / D15: per-user data, not migrated from sogo.conf (WARNING if present), handled by the user-data migration
+    "SOGoPasswordRecoveryMode": None, #User-data migration: SecretQuestion -> secretQuestion, SecondaryEmail -> secondaryEmail (SOGO_U_PWD_RECOVERY)
+    "SOGoPasswordRecoveryQuestion":       None, #User-data migration: SOGO_U_PWD_QUESTION
+    "SOGoPasswordRecoveryQuestionAnswer": None, #User-data migration: SOGO_U_PWD_QUESTION_ANSWER
+    "SOGoPasswordRecoverySecondaryEmail": None, #User-data migration: SOGO_U_PWD_SECOND_MAIL
 
     #Mail Folders' name, user can change which folder is what from the webmail
     #TODO it does not change any imap property, it only change the name folder when you're doing action from webui like trash or junk
@@ -430,9 +425,9 @@ users_default_526 = {
     "SOGoMailReplyTo": None, #Idem
     "SOGoMailReplyPlacement": "SOGO_U_REPLY_POSITION", #When replying to a mail, where to put the original message: above or below the user answer?
     "SOGoMailSignaturePlacement": "SOGO_U_SIGNATURE_POSITION", #When replying, forwarding a mail where to put the signature. Below the quoted message or above it
-    "SOGoMailUseSignatureOnNew": None, #TODO Instead of three settings, convert them in a list SOGO_U_USE_SIGNATURE
-    "SOGoMailUseSignatureOnReply": None, #idem
-    "SOGoMailUseSignatureOnForward": None, #Idem
+    "SOGoMailUseSignatureOnNew":     "SOGO_U_USE_SIGNATURE", #The three booleans become one list: YES adds 'new'
+    "SOGoMailUseSignatureOnReply":   "SOGO_U_USE_SIGNATURE", #idem, 'reply'
+    "SOGoMailUseSignatureOnForward": "SOGO_U_USE_SIGNATURE", #idem, 'forward'
     "SOGoMailComposeMessageType": "SOGO_U_COMPOSE_MAIL_TYPE_DEFAULT", #TODO Should be a switch on the mail editor instead of a settings BUT is the default value
     "SOGoMailComposeWindow": "SOGO_U_COMPOSE_MAIL_WINDOW", #When writting a new mail, is in an inline html or a pop up?
     "SOGoMailComposeFontSize": None, #TODO osef, Default font size apply to an html mail sent (you don't see the size when writting, only the receiver will see it)
@@ -440,7 +435,8 @@ users_default_526 = {
     "SOGoMailDisplayAttachmentAbove": "SOGO_U_ATTACHMENT_POSITION", #TODO from bool to string above/below
     "SOGoMailAutoMarkAsReadDelay": "SOGO_U_MARK_READ_DELAY", #Time in second before a mail is marked as read (0 means immediately)
     "SOGoMailAutoSave": None, #sogo 6 auto save directly no need to set it
-    "SOGoMailReceiptAllow": None, #Allow mail to ask for receipt #TODO move to identities
+    "SOGoMailReceiptAllow": None, #D7: about answering receipt requests (SOGO_U_MAIL_ALLOW_RECEIPT is the other direction).
+                                  #User preference: user-data migration, not sogo.conf
     "SOGoMailReceiptNonRecipientAction": None,
     "SOGoMailReceiptOutsideDomainAction": None,
     "SOGoMailReceiptAnyAction": None,
@@ -478,10 +474,8 @@ users_default_526 = {
     "SOGoCalendarWeekdays": "SOGO_U_CALENDAR_DAYS_SHOWED", #Days to show in calendar view
     "SOGoCalendarShouldDisplayWeekend": None, #Deprecated in SOGO 5 already
     "SOGoCalendarCategories": "SOGO_U_CALENDAR_CATEGORIES", #Name of the calendar categories, in an array 
-    "SOGoCalendarCategoriesColors": None,                     #Colors of the calendar categories, in an array with same index
-                                                            #TODO rework that for SOGo6 to not have 2 arrays, array of tuple (name, color, is_default)
-                                                            #is_default means that the categorie was here by default, and can be translated.
-                                                            #is_default = False means this is custom categorie from the user can can't be translated
+    "SOGoCalendarCategoriesColors": "SOGO_U_CALENDAR_CATEGORIES", #Dict name -> color, merged with SOGoCalendarCategories into one list of
+                                                                  #(name, color, is_default). is_default: built-in category, name is a translation key
     "SOGoCalendarEventsDefaultClassification": "SOGO_U_EVENT_DEFAULT_CLASS", #Which event class is set when creating new event (public, confidential, private)
     "SOGoCalendarTasksDefaultClassification":  "SOGO_U_TASK_DEFAULT_CLASS", #Which task class is set when creating new task (public, confidential, private)
     "SOGoCalendarDefaultReminder": "SOGO_U_EVENT_DEFAULT_REMINDER", #Default reminder used for new events she enabling it
@@ -493,12 +487,13 @@ users_default_526 = {
     #Contacts
     "SOGoMailAddOutgoingAddresses": "SOGO_U_COLLECT_UNKNWON_ADDRESSES", #Boolean, set to yes ot add unknwon address (= not in any addressbook folders, including the global one)
                                                                        #Add it to the next address book
-    "SOGoSelectedAddressBook": "SOGO_U_COLLECT_UNKNWON_ADDRESSBOOK_NAME", #Name of the address book that collects all unknwonw address, default to 'Collected' (translated)
+    "SOGoSelectedAddressBook": None, #D5: id of an existing address book (collected / personal), user preference: user-data migration
     "SOGoContactsCategories": "SOGO_U_CONTACT_CATEGORIES", #List of contacts category #TODO format change in SOGo 6
 
 
     #Sieve
-    "SOGoSieveFilters": "SOGO_D_SIEVE_FIRST_FILTER", #TODO new format and location First sieve filtre set for new users, can be changed afterwards.
+    "SOGoSieveFilters": None, #C25: not migrated, WARNING with the filter names (SOGo 6 has no admin default filters; use Dovecot
+                              #sieve_before/after or recreate per user). User filters come with the user-data migration
     "Vacation": None, #TODO move to new location
     "Forward": None, #idem
     "Notification": None, #idem
