@@ -34,11 +34,12 @@ def test_get_all_calendars():
     module = _build_module()
     own = CalCalendar(user_uid="alice@example.com", name="Personal", key="own", source_type=CalendarSourceType.LOCAL)
     other = CalCalendar(user_uid="bob@example.com", name="Team", key="other", source_type=CalendarSourceType.LOCAL)
-    module._sources.get_all.return_value = [_source(own), _source(other)]
-    assert module.get_all_calendars(User("alice@example.com")) == [own, other]
+    module._sources.get_listed.return_value = [_source(own), _source(other)]
+    # A subscribed calendar whose share grants nothing is not listed
+    assert module.get_all_calendars(User("alice@example.com")) == [own]
     assert own.permissions == CalendarPermissions.owner()
     assert other.permissions == CalendarPermissions.denied()
-    module._sources.get_all.assert_called_once_with("alice@example.com")
+    module._sources.get_listed.assert_called_once_with("alice@example.com", [])
 
 
 # ========== Tests for get_all_owned_calendars ==========

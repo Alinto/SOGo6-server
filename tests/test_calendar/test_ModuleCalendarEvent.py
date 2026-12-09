@@ -131,7 +131,8 @@ def _build_module(sources: dict):
     sources_mock.require_event.side_effect = _require_event
 
     def _get_events(
-        uid, start, end, search, calendar_key=None, subscribed_keys=None, expand=True, object_names=None
+        uid, start, end, search, calendar_key=None, subscribed_keys=None, listed_shared_keys=None, expand=True,
+        object_names=None,
     ):
         if calendar_key is not None:
             source = sources.get(calendar_key)
