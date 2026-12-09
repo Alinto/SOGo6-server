@@ -7,14 +7,17 @@ from unittest.mock import patch
 import pytest
 
 from app.auth.User import User, UserAnonymous
-from app.config.settings.DomainSettings import AuthSettings
+from app.config.settings.DomainSettings import AuthSettings, CalendarContactSettings
 from app.config.settings.SystemSettings import SystemSettings
 from app.dav.DavAuthenticator import DavAuthenticator
 from app.dav.model.DavRequest import DavRequest
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
-USER_DOMAIN = {AuthSettings.subparent: {"SOGO_D_AUTH_TYPE": "plain", "SOGO_D_LOGIN_CHECK_MAX_ATTEMPT": 5}}
+USER_DOMAIN = {
+    AuthSettings.subparent: {"SOGO_D_AUTH_TYPE": "plain", "SOGO_D_LOGIN_CHECK_MAX_ATTEMPT": 5},
+    CalendarContactSettings.subparent: {"SOGO_D_CALDAV_ENABLED": True},
+}
 OPENID_DOMAIN = {AuthSettings.subparent: {"SOGO_D_AUTH_TYPE": "openid"}}
 CACHE = SimpleNamespace()
 SYSTEM = {SystemSettings.subparent: {}}
@@ -252,9 +255,36 @@ def test_identity_provider_domain_of_account_refused(env):
     assert not env.interface.onboarded
 
 
+def test_caldav_disabled_domain_refused(env):
+    disabled = {**USER_DOMAIN, CalendarContactSettings.subparent: {"SOGO_D_CALDAV_ENABLED": False}}
+    with patch("app.dav.DavAuthenticator.init_get_user_domain_settings", return_value=disabled):
+        with pytest.raises(RequestException) as ex:
+            _authenticator().authenticate(_request(), CACHE)
+    assert ex.value.error is err.ERROR_DAV_CALDAV_DISABLED
+    assert not env.limiter.checked
+    assert not env.interface.checked
+
+
+def test_caldav_disabled_domain_of_account_refused(env):
+    env.interface.domain = "other.example.org"
+    disabled = {**USER_DOMAIN, CalendarContactSettings.subparent: {"SOGO_D_CALDAV_ENABLED": False}}
+    with patch(
+        "app.dav.DavAuthenticator.init_get_user_domain_settings", side_effect=[USER_DOMAIN, disabled]
+    ) as settings:
+        with pytest.raises(RequestException) as ex:
+            _authenticator().authenticate(_request(), CACHE)
+    assert ex.value.error is err.ERROR_LOGIN_FAILED
+    assert settings.call_args.args[0].domain == "other.example.org"
+    assert env.limiter.failures == [("alice@example.org", "secret", 5)]
+    assert not env.interface.onboarded
+
+
 def test_account_domain_reloaded_lowercased(env):
     env.interface.domain = "Other.Example.org"
-    other_domain = {AuthSettings.subparent: {"SOGO_D_AUTH_TYPE": "plain"}}
+    other_domain = {
+        AuthSettings.subparent: {"SOGO_D_AUTH_TYPE": "plain"},
+        CalendarContactSettings.subparent: {"SOGO_D_CALDAV_ENABLED": True},
+    }
     with patch(
         "app.dav.DavAuthenticator.init_get_user_domain_settings", side_effect=[USER_DOMAIN, other_domain]
     ) as settings:

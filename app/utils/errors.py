@@ -329,6 +329,7 @@ ERROR_DAV_CALENDAR_DATA_INVALID       = E("S001214", "Calendar Object Is Not Val
 ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE   = E("S001217", "Calendar Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
 ERROR_DAV_PROPERTY_NOT_WRITABLE   = E("S001218", "DAV Property Cannot Be Written", HTTPStatus.FORBIDDEN)
 ERROR_DAV_PROPERTY_VALUE_INVALID  = E("S001219", "Value Of The DAV Property Not Valid", HTTPStatus.CONFLICT)
+ERROR_DAV_CALDAV_DISABLED         = E("S001220", "CalDAV Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

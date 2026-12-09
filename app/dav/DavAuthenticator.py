@@ -5,7 +5,12 @@ from base64 import b64decode
 
 from app.auth.User import User
 from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
-from app.config.settings.DomainSettings import AuthSettings, AuthSettingsObj
+from app.config.settings.DomainSettings import (
+    AuthSettings,
+    AuthSettingsObj,
+    CalendarContactSettings,
+    CalendarContactSettingsObj,
+)
 from app.config.settings.SystemSettings import SystemSettings, SystemSettingsObj
 from app.dav.DavConst import DAV_ACCOUNT_ALIAS_SEPARATOR, DAV_LOGIN_FORBIDDEN_CHARS
 from app.dav.DavLoginLimiter import DavLoginLimiter
@@ -42,7 +47,8 @@ class DavAuthenticator:
         Basic credentials travel in clear and are refused without TLS (RFC 4918 section 20.1, RFC 4791
         section 11). That refusal is a 403: a 401 would carry the Basic challenge, forbidden as well.
 
-        A user signing in for the first time is onboarded once the domain of its account accepts passwords.
+        A user signing in for the first time is onboarded once the domain of its account accepts passwords and
+        CalDAV.
 
         A login "<login>!<alias>" signs in as the login. The alias is kept in the account of the context, with the
         root the request went through.
@@ -52,9 +58,10 @@ class DavAuthenticator:
         :param cache: The cache client of the request, keeping the wrong passwords, the blocked logins and the
             onboarding lock
         :type cache: ClientRedis
-        :raises RequestException: 403 without TLS or when the domain of the login refuses passwords, 401
+        :raises RequestException: 403 without TLS or when the domain of the login refuses passwords or CalDAV, 401
             when the credentials are missing, malformed or refused, or when the domain of the account refuses
-            passwords, 429 while the login is blocked, 503 while another request onboards the user for too long
+            passwords or CalDAV, 429 while the login is blocked, 503 while another request onboards the user for too
+            long
         :return: The context of the request, with the authenticated user
         :rtype: DavContext
         """
@@ -73,9 +80,10 @@ class DavAuthenticator:
         user: User = User(login, password)
         user_domain_settings: dict = init_get_user_domain_settings(user, default_domain_settings)
         auth_settings: AuthSettingsObj = AuthSettingsObj(user_domain_settings[AuthSettings.subparent])
-        if not DavAuthenticator._password_login_allowed(auth_settings):
-            # The password would bypass the identity provider and its second factor, it is never tried
-            raise RequestException(error=err.ERROR_DAV_PASSWORD_LOGIN_DISABLED)
+        refusal: err.E | None = DavAuthenticator._domain_refusal(user_domain_settings)
+        if refusal is not None:
+            # Refused before the password is tried: no request to the user source
+            raise RequestException(error=refusal)
         limiter: DavLoginLimiter = DavLoginLimiter(cache)
         limiter.check_not_blocked(login=login, auth_settings=auth_settings)
 
@@ -92,10 +100,10 @@ class DavAuthenticator:
             # The login only chose the user source: the account may belong to another domain, whose rules apply.
             # The password has been checked: a refusal other than the one of a wrong password would confirm it.
             user_domain_settings = init_get_user_domain_settings(user_found, default_domain_settings)
-            account_auth_settings: AuthSettingsObj = AuthSettingsObj(user_domain_settings[AuthSettings.subparent])
-            if not DavAuthenticator._password_login_allowed(account_auth_settings):
+            refusal = DavAuthenticator._domain_refusal(user_domain_settings)
+            if refusal is not None:
                 logger_dav.info(
-                    "Login %s refused, the domain %s of the account refuses passwords", login, user_found.domain
+                    "Login %s refused by the domain %s of the account: %s", login, user_found.domain, refusal.m
                 )
                 limiter.record_failure(login=login, password=password, auth_settings=auth_settings)
                 raise RequestException(error=err.ERROR_LOGIN_FAILED)
@@ -184,3 +192,18 @@ class DavAuthenticator:
     def _password_login_allowed(auth_settings: AuthSettingsObj) -> bool:
         """Whether the domain checks passwords against its user sources (not an identity provider)."""
         return auth_settings.SOGO_D_AUTH_TYPE == cs.AUTH_KIND_PLAIN
+
+    @staticmethod
+    def _domain_refusal(user_domain_settings: dict) -> err.E | None:
+        """Return the error refusing the DAV requests of a domain, None when the domain serves them: a domain
+        authenticated by an identity provider, whose second factor the password would bypass, or a domain that
+        disables CalDAV (SOGO_D_CALDAV_ENABLED)."""
+        auth_settings: AuthSettingsObj = AuthSettingsObj(user_domain_settings[AuthSettings.subparent])
+        if not DavAuthenticator._password_login_allowed(auth_settings):
+            return err.ERROR_DAV_PASSWORD_LOGIN_DISABLED
+        calendar_settings: CalendarContactSettingsObj = CalendarContactSettingsObj(
+            user_domain_settings[CalendarContactSettings.subparent]
+        )
+        if not calendar_settings.SOGO_D_CALDAV_ENABLED:
+            return err.ERROR_DAV_CALDAV_DISABLED
+        return None
