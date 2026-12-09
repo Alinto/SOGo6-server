@@ -14,6 +14,8 @@ from app.manager.db.ClientMySQL import (
     condition_to_query,
     add_column_to_query,
     modify_column_to_query,
+    _row_converters,
+    _convert_row,
 )
 from app.utils.exceptions import RequestException, BugException
 from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
@@ -266,7 +268,10 @@ class FakeMySQLCursor:
                 self.rowcount = 0
         # select
         elif s.upper().startswith("SELECT"):
-            if "INNER JOIN" in s and "`test_join`" in s:
+            if "INNER JOIN" in s and "`test_join_null`" in s:
+                self._rows = [(None, None, '{"a": 1}', 1)]
+                self.rowcount = 1
+            elif "INNER JOIN" in s and "`test_join`" in s:
                 self._rows = [("evt-1", "popup", 15, "Meeting", "user@test")]
                 self.rowcount = 1
             elif "`test_select`" in s or '"test_select"' in s or "FROM `test_select`" in s:
@@ -617,6 +622,40 @@ def test_client_select_from_several_table(mock_db: MockerFixture):
     assert results[0][0] == "evt-1"
     assert results[0][3] == "Meeting"
     assert results[0][4] == "user@test"
+
+
+def test_client_select_from_several_table_null_values(mock_db: MockerFixture):
+    """
+    A NULL stays None in a join: no json.loads(None), a NULL bool is not False
+    """
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+    client.connect()
+
+    main = Table("test_join_null", columns=[Column("info", data_type="json", is_nullable=True),
+                                            Column("flag", data_type="bool", is_nullable=True)])
+    other = Table("test_other", columns=[Column("data", data_type="dict"), Column("done", data_type="bool")])
+    results = list(client.select_from_several_table(
+        table=main,
+        joins=[JoinClause(table="test_other", left_col="test_join_null.key", right_col="test_other.key")],
+        columns_dict=OrderedDict({main.name: main.columns, other.name: other.columns}),
+        condition=TrueCondition(),
+    ))
+    assert results == [(None, None, {"a": 1}, True)]
+
+
+def test_row_conversion_follows_the_selected_columns():
+    """
+    The values are converted by their position in the SELECT, whatever the order of the table
+    (a column added by an update is at the end of the table, not at its place in tables.py)
+    """
+    info = Column("info", data_type="dict")
+    flag = Column("flag", data_type="bool")
+    name = Column("name", data_type="str")
+    converters = _row_converters([flag, name, info])
+    assert _convert_row((1, "a", '{"k": 1}'), converters) == (True, "a", {"k": 1})
+    assert _convert_row((None, None, None), converters) == (None, None, None)
+    # SELECT *: nothing is converted, the order of the values is unknown
+    assert _convert_row((1, "a"), _row_converters([])) == (1, "a")
 
 
 def test_client_count_row_in_table(mock_db: MockerFixture):

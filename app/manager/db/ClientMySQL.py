@@ -169,6 +169,33 @@ def _col_ref(name: str) -> str:
     return f"`{parts[0]}`"
 
 
+def _row_converters(columns: list[Column]) -> dict[int, Callable[[Any], Any]]:
+    """
+    Return, by position in the SELECT, the function converting a MySQL value to its python type.
+    The positions are those of the selected columns, not of the table: no conversion for SELECT *.
+    """
+    converters: dict[int, Callable[[Any], Any]] = {}
+    for idx, col in enumerate(columns):
+        if col.data_type in {"json", "dict", "list"}:
+            converters[idx] = json.loads
+        elif col.data_type == "bool":
+            converters[idx] = bool
+    return converters
+
+
+def _convert_row(record: tuple[Any, ...], converters: dict[int, Callable[[Any], Any]]) -> tuple[Any, ...]:
+    """
+    Convert the values of a row, a NULL stays None
+    """
+    if not converters:
+        return record
+    values = list(record)
+    for idx, conv in converters.items():
+        if values[idx] is not None:
+            values[idx] = conv(values[idx])
+    return tuple(values)
+
+
 def _boolean_prefix(terms: list[str]) -> str:
     """Boolean-mode search string requiring each term as a prefix (joe -> +joe*)."""
     return " ".join(f"+{term}*" for term in terms)
@@ -634,24 +661,12 @@ class ClientMySQL(ClientSQL):
                     logger_sql.info("QUERY RESULT: empty")
                 else:
                     logger_sql.info("QUERY RESULT: fetch %s rows", rows_fetched)
-                convert_type: dict[int, Callable] = {}
+                converters = _row_converters(columns)
                 while True:
                     record = cursor.fetchone()
                     if record is None:
                         break
-                    #Check if we need to convert json string to python type
-                    if not convert_type:
-                        for idx, col in enumerate(columns):
-                            if col.data_type in {"json", "dict", "list"}:
-                                convert_type[idx] = json.loads
-                            elif col.data_type in {"bool"}:
-                                convert_type[idx] = bool
-                    for idx, conv in convert_type.items():
-                        lst = list(record)
-                        if lst[idx] is not None:
-                            lst[idx] = conv(lst[idx])
-                        record = tuple(lst)
-                    yield record
+                    yield _convert_row(record, converters)
             except Error as e:
                 logger_sql.error("Error when selecting table %s: %s", table.name, e)
             finally:
@@ -704,23 +719,12 @@ class ClientMySQL(ClientSQL):
                     logger_sql.info("QUERY JOIN RESULT: empty")
                 else:
                     logger_sql.info("QUERY JOIN RESULT: fetch %s rows", cursor.rowcount)
-                convert_type: dict[int, Callable] = {}
+                converters = _row_converters(columns_list)
                 while True:
                     record = cursor.fetchone()
                     if record is None:
                         break
-                    #Check if we need to convert json string to python type
-                    if not convert_type:
-                        for idx, col in enumerate(columns_list):
-                            if col.data_type in {"json", "dict", "list"}:
-                                convert_type[idx] = json.loads
-                            elif col.data_type in {"bool"}:
-                                convert_type[idx] = bool
-                    for idx, conv in convert_type.items():
-                        lst = list(record)
-                        lst[idx] = conv(lst[idx])
-                        record = tuple(lst)
-                    yield record
+                    yield _convert_row(record, converters)
             except Error as e:
                 logger_sql.error("Error in select_from_several_table: %s", e)
             finally:
