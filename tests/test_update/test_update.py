@@ -2,15 +2,16 @@
 Unit tests for the selection and the execution of the database updates
 """
 import importlib
-import sys
-from types import ModuleType
 
 import pytest
 from packaging.version import Version
 
 import app.update
-from app.update import LIST_UPDATE_VERSIONS, get_versions_to_update, run_update
+from app.update import get_versions_to_update, run_update
 from app.utils.exceptions import AggravatedException
+from tests.test_update.scripts import update_6_1
+
+TEST_SCRIPTS = "tests.test_update.scripts"
 
 
 @pytest.mark.parametrize("stored, current, expected", [
@@ -35,20 +36,32 @@ def test_get_versions_to_update(monkeypatch, stored, current, expected):
     assert get_versions_to_update(Version(stored), Version(current)) == [Version(v) for v in expected]
 
 
-def test_list_update_versions_is_consistent():
-    """Only major and minor versions, each one with its script"""
-    for version in LIST_UPDATE_VERSIONS:
+def _check_update_versions() -> None:
+    """Only major and minor versions, each one with its script in the update package"""
+    for version in app.update.LIST_UPDATE_VERSIONS:
         assert version == Version(f"{version.major}.{version.minor}")
-        assert callable(importlib.import_module(f"playground.update_{version.major}_{version.minor}").update)
+        module = importlib.import_module(f"{app.update.UPDATE_PACKAGE}.update_{version.major}_{version.minor}")
+        assert callable(module.update)
+
+
+def test_list_update_versions_is_consistent():
+    _check_update_versions()
+
+
+def test_check_update_versions_with_test_scripts(monkeypatch):
+    monkeypatch.setattr(app.update, "LIST_UPDATE_VERSIONS", [Version("6.1")])
+    monkeypatch.setattr(app.update, "UPDATE_PACKAGE", TEST_SCRIPTS)
+    _check_update_versions()
+    monkeypatch.setattr(app.update, "LIST_UPDATE_VERSIONS", [Version("6.2")])
+    with pytest.raises(ModuleNotFoundError):
+        _check_update_versions()
 
 
 def test_run_update(monkeypatch):
-    calls = []
-    script = ModuleType("app.update.update_6_1")
-    script.update = lambda: calls.append("update")
-    monkeypatch.setitem(sys.modules, "app.update.update_6_1", script)
+    monkeypatch.setattr(app.update, "UPDATE_PACKAGE", TEST_SCRIPTS)
+    monkeypatch.setattr(update_6_1, "CALLS", [])
     run_update(Version("6.1"))
-    assert calls == ["update"]
+    assert update_6_1.CALLS == ["update"]
 
 
 def test_run_update_missing_script():

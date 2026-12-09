@@ -25,6 +25,22 @@ class ClientSQL(metaclass=ABCMeta):
         raise NotImplementedError
 
     @abstractmethod
+    def is_connected(self) -> bool:
+        """
+        Return True if the client has an open connection to the database
+        """
+        logger.error("Method 'is_connected' of clientSQL must be implemented by the children %s", type(self).__name__)
+        raise NotImplementedError
+
+    def connect_if_needed(self) -> None:
+        """
+        Connect to the database only if there is no open connection, so that the current one is not
+        replaced without being closed
+        """
+        if not self.is_connected():
+            self.connect()
+
+    @abstractmethod
     def get_table_info(self, table_name: str) -> dict[str,str] | None:
         """
         Return None if the table was not found
@@ -59,16 +75,17 @@ class ClientSQL(metaclass=ABCMeta):
         """
         Add a column at the end of an existing table. Does nothing if the column already exists.
 
-        A NOT NULL column added to a table which already has rows needs a default value.
-        The default value only fills the existing rows, it is removed afterwards so the schema
-        stays the same as a table created from scratch.
+        A NOT NULL column needs a default value. The default fills the existing rows and is kept,
+        so that the previous version of SOGo, which does not know the column, can still insert rows
+        (updates only add, see app/update).
 
         :param table: Table to alter
         :type table: Table
         :param column: Column to add
         :type column: Column
-        :param default: Value for the existing rows, None means no value
+        :param default: Default value of the column, None means no default
         :type default: Any, optional
+        :raises BugException: raise if the column is NOT NULL without a default
         :raises RequestException: raise if the database refuses the alteration
         """
         logger.error("Method 'add_column' of clientSQL must be implemented by the children %s", type(self).__name__)
@@ -79,6 +96,8 @@ class ClientSQL(metaclass=ABCMeta):
         """
         Change the type and the nullability of an existing column to match the given Column.
 
+        Only to widen a column (longer VARCHAR, NOT NULL to NULL, int8 to int), so that the previous
+        version of SOGo still works on it: narrowing is done manually by the administrator.
         Column.is_unique is ignored: existing unique constraints are kept and none is added.
 
         :param table: Table to alter

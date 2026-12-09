@@ -122,9 +122,12 @@ def table_to_query(table: Table) -> str:
 
 def add_column_to_query(table: Table, column: Column, default: Any = None) -> tuple[str, list[Any]]:
     """
-    Return the SQL string to add a column to a table in MariaDB, and its parameters
+    Return the SQL string to add a column to a table in MySQL/MariaDB, and its parameters
 
-    "ADD COLUMN IF NOT EXISTS" is a MariaDB syntax, MySQL does not have it.
+    Works on both MySQL and MariaDB:
+    * no "ADD COLUMN IF NOT EXISTS", it is MariaDB only: the caller checks the column first;
+    * the default is an expression "DEFAULT (value)": MySQL refuses a literal default on
+      JSON/TEXT/BLOB columns (MySQL 8.0.13+, MariaDB 10.2+).
     """
     params: list[Any] = []
     sql_column = f"`{column.name}` {column_to_type(column)}"
@@ -133,20 +136,13 @@ def add_column_to_query(table: Table, column: Column, default: Any = None) -> tu
         sql_column += " NOT NULL"
 
     if default is not None:
-        sql_column += " DEFAULT %s"
+        sql_column += " DEFAULT (%s)"
         params.append(json.dumps(default) if isinstance(default, (dict, list)) else default)
 
     if column.is_unique:
         sql_column += " UNIQUE"
 
-    return f"ALTER TABLE `{table.name}` ADD COLUMN IF NOT EXISTS {sql_column}", params
-
-
-def drop_default_to_query(table: Table, column: Column) -> str:
-    """
-    Return the SQL string to remove the default value of a column in MySQL
-    """
-    return f"ALTER TABLE `{table.name}` ALTER COLUMN `{column.name}` DROP DEFAULT"
+    return f"ALTER TABLE `{table.name}` ADD COLUMN {sql_column}", params
 
 
 def modify_column_to_query(table: Table, column: Column) -> str:
@@ -288,6 +284,12 @@ class ClientMySQL(ClientSQL):
             logger.error("Cannot connect to %s reason: %s", self.safe_conn_string, repr(e))
             raise RequestException("MySQL database connection error") from e
 
+    def is_connected(self) -> bool:
+        """
+        Return True if the client has an open connection to the database
+        """
+        return self.db_conn is not None and self.db_conn.is_connected()
+
     def get_table_info(self, table_name: str) -> OrderedDict | None:
         """
         Return None if the table was not found.
@@ -415,21 +417,48 @@ class ClientMySQL(ClientSQL):
             finally:
                 cursor.close()
 
+    def _column_exists(self, table: Table, column: Column) -> bool:
+        """
+        Return True if the column exists in the table
+
+        :raises RequestException: if the database could not be queried
+        """
+        if self.db_conn is None or not self.db_conn.is_connected():
+            self.connect()
+
+        sql_query = ("SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS "
+                     "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s")
+        params = (str(self.conn_config["database"]), table.name, column.name)
+        logger_sql.info("QUERY COMMAND: %s -- params=%s", sql_query, params)
+
+        cursor = self.db_conn.cursor()
+        try:
+            cursor.execute(sql_query, params)
+            return bool(cursor.fetchall())
+        except Error as e:
+            logger_sql.error("Error when looking for column %s in table %s: %s", column.name, table.name, e)
+            raise RequestException(f"Error when looking for column {column.name} in table {table.name}") from e
+        finally:
+            cursor.close()
+
     def add_column(self, table: Table, column: Column, default: Any = None) -> None:
         """
         Add a column at the end of an existing table. Does nothing if the column already exists.
 
-        The default value only fills the existing rows, it is removed afterwards so the schema
-        stays the same as a table created from scratch.
+        A NOT NULL column needs a default, which is kept (see ClientSQL.add_column).
         """
+        if not column.is_nullable and default is None:
+            raise BugException(f"Column {column.name} added to table {table.name} is NOT NULL and needs a default")
+        if self._column_exists(table, column):
+            logger_sql.info("Column %s already exists in table %s, not added", column.name, table.name)
+            return
         sql_query, params = add_column_to_query(table, column, default)
         self._alter_table(table, sql_query, params)
-        if default is not None:
-            self._alter_table(table, drop_default_to_query(table, column))
 
     def modify_column(self, table: Table, column: Column) -> None:
         """
         Change the type and the nullability of an existing column to match the given Column.
+        Only to widen a column (see ClientSQL.modify_column).
 
         Column.is_unique is ignored: existing unique constraints are kept and none is added.
         """

@@ -1,7 +1,14 @@
 """
 Updates of the SOGo database between versions
 
-Each version of LIST_UPDATE_VERSIONS has a script update_MAJOR_MINOR.py with a method update()
+Each version of LIST_UPDATE_VERSIONS has a script update_MAJOR_MINOR.py in UPDATE_PACKAGE with a method update()
+
+Rules for the scripts:
+* only changes the startup check can see: new table, new column, column type;
+* only add or widen (new table, nullable column or NOT NULL column with a default, longer type...),
+  so that the previous version of SOGo still runs on a database updated or half-updated;
+* each step must be safe to run twice: a failed script runs again entirely at the next start.
+Anything else (drop, rename, narrow, data migration) is done manually by the administrator.
 """
 from importlib import import_module
 
@@ -11,8 +18,10 @@ from app.utils.exceptions import AggravatedException
 from app.utils.logger.logger import logger
 
 # Versions which need an update of the database. Only major and minor versions, never a patch (6.1 OK, 6.1.5 KO)
-#LIST_UPDATE_VERSIONS: list[Version] = []
-LIST_UPDATE_VERSIONS: list[Version] = [Version("6.0")]
+LIST_UPDATE_VERSIONS: list[Version] = []
+
+# Package holding the update scripts, changed by the tests to use their own scripts
+UPDATE_PACKAGE = __name__
 
 
 def _major_minor(version: Version) -> tuple[int, int]:
@@ -48,7 +57,7 @@ def run_update(version: Version) -> None:
     :raises AggravatedException: if the update failed, whatever the reason
     """
     try:
-        import_module(f"{__name__}.update_{version.major}_{version.minor}").update()
+        import_module(f"{UPDATE_PACKAGE}.update_{version.major}_{version.minor}").update()
     except Exception as e:
         logger.error("Update of the database to version %s failed: %s", version, repr(e))
         raise AggravatedException(f"Update of the database to version {version} failed: {e}") from e

@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from packaging.version import Version
 
-from app.config.db.tables import ALL_TABLES, TABLE_USER
+from app.config.db.tables import ALL_TABLES, TABLE_SETTINGS, TABLE_USER
 from app.module import ModuleInitSogo as module_init
 from app.module.ModuleInitSogo import ModuleInitSogo
 from app.utils.exceptions import AggravatedException
@@ -184,3 +184,66 @@ def test_failing_update_stops_everything(database, updates):
     with pytest.raises(AggravatedException, match="version 6.1 failed: boom"):
         ModuleInitSogo(MagicMock()).check_sogo_database()
     assert not database.set_versions
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Fake time: sleep moves the clock forward and runs the given callbacks, one per sleep"""
+    state = {"now": 0.0, "on_sleep": []}
+
+    def fake_sleep(seconds):
+        state["now"] += seconds
+        if state["on_sleep"]:
+            state["on_sleep"].pop(0)()
+
+    monkeypatch.setattr(module_init, "monotonic", lambda: state["now"])
+    monkeypatch.setattr(module_init, "sleep", fake_sleep)
+    return state
+
+
+def test_wait_correct_database_returns_at_once(database, clock):
+    init = ModuleInitSogo(MagicMock())
+    init.wait_for_sogo_database(timeout=60, interval=5)
+    assert not init.errors
+    assert clock["now"] == 0
+    assert not database.created
+    assert not database.set_versions
+
+
+def test_wait_never_creates_nor_updates(database, clock, updates):
+    """Empty database: the server creates it, the waiting process only reports the differences"""
+    database.tables = {}
+    init = ModuleInitSogo(MagicMock())
+    init.wait_for_sogo_database(timeout=20, interval=5)
+    assert len(init.errors) == len(ALL_TABLES)
+    assert not database.created
+    assert not database.set_versions
+    updates.assert_not_called()
+
+
+def test_wait_until_the_server_updated_the_database(database, clock):
+    info = database.tables[TABLE_USER.name]
+    column_type = info.pop(MISSING_COLUMN)
+    # The server adds the column while the process waits for the second time
+    clock["on_sleep"] = [lambda: None, lambda: info.__setitem__(MISSING_COLUMN, column_type)]
+    init = ModuleInitSogo(MagicMock())
+    init.wait_for_sogo_database(timeout=60, interval=5)
+    assert not init.errors
+    assert clock["now"] == 10
+
+
+def test_wait_timeout(database, clock):
+    del database.tables[TABLE_USER.name][MISSING_COLUMN]
+    init = ModuleInitSogo(MagicMock())
+    init.wait_for_sogo_database(timeout=20, interval=5)
+    assert len(init.errors) == 1
+    assert MISSING_COLUMN in init.errors[0]
+    assert clock["now"] <= 20
+
+
+def test_missing_settings_table_is_a_clear_error(database, updates):
+    """Without sogo_settings the stored version cannot be read: say so, not only that no version is stored"""
+    del database.tables[TABLE_SETTINGS.name]
+    with pytest.raises(AggravatedException, match=f"Table {TABLE_SETTINGS.name} is missing"):
+        ModuleInitSogo(MagicMock()).check_sogo_database()
+    updates.assert_not_called()

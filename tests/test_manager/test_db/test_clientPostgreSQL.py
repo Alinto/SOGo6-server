@@ -77,6 +77,11 @@ def test_add_column_to_query():
     assert add_column_to_query(table, col, default={"a": 1}).as_string() == \
         "ALTER TABLE \"test\" ADD COLUMN IF NOT EXISTS \"new\" jsonb NOT NULL DEFAULT '{\"a\": 1}'::jsonb"
 
+    # A list is JSON in a json column...
+    col = Column(name="new", data_type="json")
+    assert add_column_to_query(table, col, default=["a"]).as_string() == \
+        "ALTER TABLE \"test\" ADD COLUMN IF NOT EXISTS \"new\" jsonb NOT NULL DEFAULT '[\"a\"]'::jsonb"
+
 def test_modify_column_to_query():
     """
     Test the proper sql query generation to modify a column. A unique column doesn't add a constraint.
@@ -271,6 +276,9 @@ class FakePostgresqlConn:
     def commit(self):
         pass
 
+    def rollback(self):
+        pass
+
     def close(self):
         pass
 
@@ -296,6 +304,21 @@ def test_client_connect(mock_db: MockerFixture):
     mock_db.patch('psycopg.connect', side_effect=OperationalError)
     with pytest.raises(RequestException, match="Postgresql database connection error"):
         client.connect()
+
+def test_client_connect_if_needed(mock_db: MockerFixture):
+    """
+    connect_if_needed keeps an open connection and replaces a closed one
+    """
+    client = ClientPostgreSQL(db_user= "", db_pwd= "", db_host= "", db_port= 25,  db_ssl= False, db_enc= "")
+    assert not client.is_connected()
+    client.connect_if_needed()
+    first = client.db_conn
+    client.connect_if_needed()
+    assert client.db_conn is first
+    first.closed = True
+    mock_db.patch('psycopg.connect', mock.Mock(return_value=FakePostgresqlConn()))
+    client.connect_if_needed()
+    assert client.db_conn is not first
 
 def test_client_get_table_info(mock_db: MockerFixture):
     """
@@ -367,16 +390,22 @@ def test_client_add_column(mock_db: MockerFixture):
     col   = Column(name="new", data_type='str')
     table = Table(name="test", columns=[col])
     client.add_column(table, col, default="a")
-    assert client.db_conn.executed == ["ALTER TABLE \"test\" ADD COLUMN IF NOT EXISTS \"new\" varchar NOT NULL DEFAULT 'a'",
-                                       "ALTER TABLE \"test\" ALTER COLUMN \"new\" DROP DEFAULT"]
+    # The default is kept, so the previous version of SOGo can still insert rows
+    assert client.db_conn.executed == ["ALTER TABLE \"test\" ADD COLUMN IF NOT EXISTS \"new\" varchar NOT NULL DEFAULT 'a'"]
 
     client.db_conn.executed.clear()
-    client.add_column(table, col)
-    assert client.db_conn.executed == ["ALTER TABLE \"test\" ADD COLUMN IF NOT EXISTS \"new\" varchar NOT NULL"]
+    nullable = Column(name="new", data_type='str', is_nullable=True)
+    client.add_column(table, nullable)
+    assert client.db_conn.executed == ["ALTER TABLE \"test\" ADD COLUMN IF NOT EXISTS \"new\" varchar"]
+
+    client.db_conn.executed.clear()
+    with pytest.raises(BugException, match="is NOT NULL and needs a default"):
+        client.add_column(table, col)
+    assert client.db_conn.executed == []
 
     table_error = Table(name="error", columns=[col])
     with pytest.raises(RequestException, match="Error when altering table error"):
-        client.add_column(table_error, col)
+        client.add_column(table_error, col, default="a")
 
 def test_client_modify_column(mock_db: MockerFixture):
     """

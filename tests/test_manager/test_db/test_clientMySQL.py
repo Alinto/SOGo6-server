@@ -72,18 +72,18 @@ def test_add_column_to_query():
     table = Table(name="test", columns=[Column(name="test1", data_type="str")])
 
     col = Column(name="new", data_type="str", extra_args={"max_len": 64})
-    assert add_column_to_query(table, col) == ("ALTER TABLE `test` ADD COLUMN IF NOT EXISTS `new` VARCHAR(64) NOT NULL", [])
+    assert add_column_to_query(table, col) == ("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(64) NOT NULL", [])
 
     col = Column(name="new", data_type="str", is_nullable=True)
-    assert add_column_to_query(table, col) == ("ALTER TABLE `test` ADD COLUMN IF NOT EXISTS `new` VARCHAR(255)", [])
+    assert add_column_to_query(table, col) == ("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(255)", [])
 
     col = Column(name="new", data_type="int8", is_unique=True)
     assert add_column_to_query(table, col, default=0) == \
-        ("ALTER TABLE `test` ADD COLUMN IF NOT EXISTS `new` SMALLINT NOT NULL DEFAULT %s UNIQUE", [0])
+        ("ALTER TABLE `test` ADD COLUMN `new` SMALLINT NOT NULL DEFAULT (%s) UNIQUE", [0])
 
     col = Column(name="new", data_type="dict")
     assert add_column_to_query(table, col, default={"a": 1}) == \
-        ("ALTER TABLE `test` ADD COLUMN IF NOT EXISTS `new` JSON NOT NULL DEFAULT %s", ['{"a": 1}'])
+        ("ALTER TABLE `test` ADD COLUMN `new` JSON NOT NULL DEFAULT (%s)", ['{"a": 1}'])
 
 
 def test_modify_column_to_query():
@@ -211,6 +211,12 @@ class FakeMySQLCursor:
             else:
                 self._rows = []
                 self.rowcount = 0
+        # _column_exists query: only the column "existing" exists
+        elif s.upper().startswith("SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS"):
+            if params[1] == "error":
+                raise Error("fake error")
+            self._rows = [(1,)] if params[2] == "existing" else []
+            self.rowcount = len(self._rows)
         # create_index
         elif s.upper().startswith("CREATE") and "INDEX" in s.upper():
             self._rows = []
@@ -342,6 +348,22 @@ def test_client_connect(mock_db: MockerFixture):
         client.connect()
 
 
+def test_client_connect_if_needed(mock_db: MockerFixture):
+    """
+    connect_if_needed keeps an open connection and replaces a closed one
+    """
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+    assert not client.is_connected()
+    client.connect_if_needed()
+    first = client.db_conn
+    client.connect_if_needed()
+    assert client.db_conn is first
+    first.is_connected = lambda: False
+    mock_db.patch("mysql.connector.connect", mock.Mock(return_value=FakeMySQLConn()))
+    client.connect_if_needed()
+    assert client.db_conn is not first
+
+
 def test_client_get_table_info(mock_db: MockerFixture):
     """
     Test getting table information.
@@ -412,16 +434,26 @@ def test_client_add_column(mock_db: MockerFixture):
     col = Column(name="new", data_type="str")
     table = Table(name="test", columns=[col])
     client.add_column(table, col, default="a")
-    assert client.db_conn.altered == [("ALTER TABLE `test` ADD COLUMN IF NOT EXISTS `new` VARCHAR(255) NOT NULL DEFAULT %s", ("a",)),
-                                      ("ALTER TABLE `test` ALTER COLUMN `new` DROP DEFAULT", None)]
+    # The default is kept, so the previous version of SOGo can still insert rows
+    assert client.db_conn.altered == [("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(255) NOT NULL DEFAULT (%s)", ("a",))]
 
     client.db_conn.altered.clear()
-    client.add_column(table, col)
-    assert client.db_conn.altered == [("ALTER TABLE `test` ADD COLUMN IF NOT EXISTS `new` VARCHAR(255) NOT NULL", None)]
+    client.add_column(table, Column(name="new", data_type="str", is_nullable=True))
+    assert client.db_conn.altered == [("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(255)", None)]
+
+    client.db_conn.altered.clear()
+    with pytest.raises(BugException, match="is NOT NULL and needs a default"):
+        client.add_column(table, col)
+    assert client.db_conn.altered == []
+
+    # Existing column: nothing is altered, even with a default
+    client.db_conn.altered.clear()
+    client.add_column(table, Column(name="existing", data_type="str"), default="a")
+    assert client.db_conn.altered == []
 
     table_error = Table(name="error", columns=[col])
-    with pytest.raises(RequestException, match="Error when altering table error"):
-        client.add_column(table_error, col)
+    with pytest.raises(RequestException, match="Error when looking for column new in table error"):
+        client.add_column(table_error, col, default="a")
 
 
 def test_client_modify_column(mock_db: MockerFixture):

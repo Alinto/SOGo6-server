@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from os import getpid
+from time import monotonic, sleep
 
 from packaging.version import InvalidVersion, Version
 
@@ -19,6 +20,10 @@ if TYPE_CHECKING:
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.db.ClientSQL import ClientSQL
 
+
+# Wait of the processes started next to the server (agent, agent beat) for the database to be created or updated
+DB_WAIT_TIMEOUT_SECONDS  = 600
+DB_WAIT_INTERVAL_SECONDS = 5
 
 
 class ModuleInitSogo:
@@ -82,7 +87,7 @@ class ModuleInitSogo:
 
         if not table_ok:
             #No tables already set, SOGo has not been set yet
-            logger.warning("SOGo database is emtpy. It's normal if this is the first time you run it")
+            logger.warning("SOGo database is empty. It's normal if this is the first time you run it")
             sogo_db_manager.create_several_table(ALL_TABLES)
             sogo_db_manager.close()
             return
@@ -91,11 +96,43 @@ class ModuleInitSogo:
         sogo_db_manager.close()
 
         if schema_errors:
+            if TABLE_SETTINGS.name not in table_ok:
+                raise AggravatedException(f"Table {TABLE_SETTINGS.name} is missing, the version of the database is unknown: {schema_errors}")
             self._update_database(schema_errors)
         else:
             self._store_version_if_newer()
         if not self.errors:
             self.first_init = False
+
+    def wait_for_sogo_database(self, timeout: float = DB_WAIT_TIMEOUT_SECONDS,
+                               interval: float = DB_WAIT_INTERVAL_SECONDS) -> None:
+        """
+        Wait until the database has the expected structure, without changing it: only the server creates
+        and updates the database (check_sogo_database). Used by the processes started next to the server
+        (agent, agent beat), which may start before the server has finished.
+
+        The differences still found after the timeout are added to the errors.
+
+        :param timeout: Maximum time to wait, in seconds
+        :type timeout: float
+        :param interval: Time between two checks, in seconds
+        :type interval: float
+        """
+        deadline = monotonic() + timeout
+        while True:
+            sogo_db_manager: ClientSQL = get_sogo6_database(self.process_settings)
+            try:
+                _, schema_errors = self._check_tables(sogo_db_manager)
+            finally:
+                sogo_db_manager.close()
+            if not schema_errors:
+                return
+            if monotonic() + interval > deadline:
+                logger.error("SOGo database is still not created or up to date after %s seconds", timeout)
+                self.errors.extend(schema_errors)
+                return
+            logger.info("Waiting for the server to create or update the SOGo database (%s differences)", len(schema_errors))
+            sleep(interval)
 
     def _check_tables(self, sogo_db_manager: ClientSQL) -> tuple[list[str], list[str]]:
         """

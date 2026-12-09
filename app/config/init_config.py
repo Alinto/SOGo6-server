@@ -193,12 +193,14 @@ def init_worker() -> tuple[int, ClientRedis, ClientAgent]:
 
 def init_infra() -> tuple[ClientRedis, JobPersistency]:
     """
-    Check shared infrastructure (DB, Redis) and build the resources used by both
-    the Flask server and the agent worker. Raises ``AggravatedException`` if any
-    component is unreachable.
+    Check shared infrastructure (DB, Redis) and build the resources used by the agent
+    worker and beat. Raises ``AggravatedException`` if any component is unreachable.
+
+    The database is only checked: the server creates and updates it (``init_once``),
+    so this waits until the server is done.
     """
     init_module = ModuleInitSogo(process_config)
-    init_module.check_sogo_database()
+    init_module.wait_for_sogo_database()
     cache_client = init_module.get_cache()
     if init_module.errors:
         raise AggravatedException(f"Sogo cannot be initiated because: {init_module.errors}")

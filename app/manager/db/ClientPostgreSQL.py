@@ -157,7 +157,8 @@ def add_column_to_query(table: Table, column: Column, default: Any = None) -> Co
         sql_column = Composed([sql_column, SQL(" NOT NULL")])
 
     if default is not None:
-        default_value = Jsonb(default) if isinstance(default, dict) else default
+        # A list is a JSON value in a json/dict column, but an array in a list column
+        default_value = Jsonb(default) if column.data_type in {"json", "dict"} else default
         sql_column = Composed([sql_column, SQL(" DEFAULT {}").format(Literal(default_value))])
 
     if column.is_unique:
@@ -166,15 +167,6 @@ def add_column_to_query(table: Table, column: Column, default: Any = None) -> Co
     return SQL("ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {column}").format(
         table_name=Identifier(table.name),
         column=sql_column,
-    )
-
-def drop_default_to_query(table: Table, column: Column) -> Composed:
-    """
-    Return the SQL query to remove the default value of a column
-    """
-    return SQL("ALTER TABLE {table_name} ALTER COLUMN {column_name} DROP DEFAULT").format(
-        table_name=Identifier(table.name),
-        column_name=Identifier(column.name),
     )
 
 def modify_column_to_query(table: Table, column: Column) -> Composed:
@@ -301,6 +293,12 @@ class ClientPostgreSQL(ClientSQL):
             raise RequestException("Postgresql database connection error") from e
 
 
+    def is_connected(self) -> bool:
+        """
+        Return True if the client has an open connection to the database
+        """
+        return self.db_conn is not None and not self.db_conn.closed
+
     def get_table_info(self, table_name: str) -> OrderedDict | None:
         """
         Return None if the table was not found
@@ -414,26 +412,26 @@ class ClientPostgreSQL(ClientSQL):
         if self.db_conn is not None:
             try:
                 self.db_conn.execute(sql_query)
+                self.db_conn.commit()
             except Error as e:
                 logger_sql.error("Error when altering table %s: %s", table.name, e)
+                self.db_conn.rollback()
                 raise RequestException(f"Error when altering table {table.name}") from e
-            finally:
-                self.db_conn.commit()
 
     def add_column(self, table: Table, column: Column, default: Any = None) -> None:
         """
         Add a column at the end of an existing table. Does nothing if the column already exists.
 
-        The default value only fills the existing rows, it is removed afterwards so the schema
-        stays the same as a table created from scratch.
+        A NOT NULL column needs a default, which is kept (see ClientSQL.add_column).
         """
+        if not column.is_nullable and default is None:
+            raise BugException(f"Column {column.name} added to table {table.name} is NOT NULL and needs a default")
         self._alter_table(table, add_column_to_query(table, column, default))
-        if default is not None:
-            self._alter_table(table, drop_default_to_query(table, column))
 
     def modify_column(self, table: Table, column: Column) -> None:
         """
         Change the type and the nullability of an existing column to match the given Column.
+        Only to widen a column (see ClientSQL.modify_column).
 
         Column.is_unique is ignored: existing unique constraints are kept and none is added.
         """
