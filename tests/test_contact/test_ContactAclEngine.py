@@ -131,10 +131,10 @@ def test_replace_shares_revokes_the_users_left_out():
     )
 
 
-def test_remove_all_shares_returns_the_uids_shared_with():
+def test_remove_all_shares_returns_the_users_shared_with_not_anyone():
     share = _no_share()
     share.get_permissions.return_value = [MagicMock(to_user="bob"), MagicMock(to_user="<default>")]
-    assert ContactAclEngine(share=share).remove_all_shares(_book("alice")) == ["bob", "<default>"]
+    assert ContactAclEngine(share=share).remove_all_shares(_book("alice")) == ["bob"]
     share.remove_all_permissions_for_key.assert_called_once_with("book-1")
 
 

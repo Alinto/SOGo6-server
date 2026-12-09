@@ -10,6 +10,7 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
 from app.module.calendar.model.enums.CalendarShareLevel import CalendarShareLevel
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
+from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 
@@ -137,9 +138,12 @@ class CalendarAclEngine:
         return self.upsert_shares(calendar, users)
 
     def remove_all_shares(self, calendar: CalCalendar) -> list[str]:
-        """Remove every share of a calendar and return the uids that had one, "anyone" included."""
+        """Remove every share of a calendar and return the users that had one: "anyone" is no user, it has no
+        subscription to clean up."""
         key: str = calendar.require_key
-        shared_uids: list[str] = [entry.to_user for entry in self._share.get_permissions(key)]
+        shared_uids: list[str] = [
+            entry.to_user for entry in self._share.get_permissions(key) if entry.to_user != cs.ANYONE_TO_USER
+        ]
         self._share.remove_all_permissions_for_key(key)
         return shared_uids
 
@@ -157,8 +161,10 @@ class CalendarAclEngine:
                          event: CalEvent | None = None, calendar_user: CalendarUser | None = None) -> None:
         """Raise ERROR_CALENDAR_ACCESS_DENIED if the action is not allowed.
 
-        For VIEW/RESPOND/MODIFY, the action is allowed if ANY visibility class has a sufficient level.
-        For CREATE/DELETE/EDIT_CALENDAR, the dedicated flags are checked.
+        VIEW is allowed if ANY visibility class has a sufficient level. RESPOND and MODIFY need the level on the class
+        of ``event``, on any class without one: an event the user sees masked is never answered nor written over.
+        CREATE, DELETE and EDIT_CALENDAR check their calendar-wide flag; CREATE and DELETE also need the class of
+        ``event`` seen whole (VIEW_ALL): the user creates no event it would see masked, and deletes none it sees so.
 
         MODIFY_IF_ORG is conditional: it satisfies a MODIFY check only when ``event`` and
         ``calendar_user`` are provided and the acting user is the event's ORGANIZER. Event-level
@@ -174,15 +180,15 @@ class CalendarAclEngine:
             if not self._any_level_at_least(permissions, CalendarShareLevel.VIEW_DATETIME):
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
         elif action == CalendarPermissionAction.RESPOND:
-            if not self._any_level_at_least(permissions, CalendarShareLevel.RESPOND):
+            if not self._level_at_least(permissions, CalendarShareLevel.RESPOND, event):
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
         elif action == CalendarPermissionAction.MODIFY:
-            has_full_modify: bool = self._any_level_at_least(permissions, CalendarShareLevel.MODIFY)
+            has_full_modify: bool = self._level_at_least(permissions, CalendarShareLevel.MODIFY, event)
             # MODIFY_IF_ORG only grants MODIFY with an event context where the acting user is the
             # organizer; without that context (calendar-level checks) it is never enough.
             has_conditional_modify: bool = (
                 event is not None and calendar_user is not None
-                and self._any_level_at_least(permissions, CalendarShareLevel.MODIFY_IF_ORG)
+                and permissions.level_for_visibility(event.visibility) >= CalendarShareLevel.MODIFY_IF_ORG
                 and event.is_organized_by(calendar_user.user.mail)
             )
             if not has_full_modify and not has_conditional_modify:
@@ -194,7 +200,12 @@ class CalendarAclEngine:
                 CalendarPermissionAction.DELETE: permissions.can_delete,
                 CalendarPermissionAction.EDIT_CALENDAR: permissions.can_edit_calendar,
             }
-            if not flags[action]:
+            seen_whole: bool = (
+                action == CalendarPermissionAction.EDIT_CALENDAR
+                or event is None
+                or permissions.level_for_visibility(event.visibility) >= CalendarShareLevel.VIEW_ALL
+            )
+            if not flags[action] or not seen_whole:
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
 
     def sanitize_events(self, events: list[CalEvent], permissions: CalendarPermissions) -> list[CalEvent]:
@@ -272,6 +283,13 @@ class CalendarAclEngine:
             can_delete=permissions.can_delete,
             can_edit_calendar=permissions.can_edit_calendar,
         )
+
+    @staticmethod
+    def _level_at_least(permissions: CalendarPermissions, minimum: CalendarShareLevel, event: CalEvent | None) -> bool:
+        """Return True if the class of the event has a level >= minimum, any class without an event."""
+        if event is None:
+            return CalendarAclEngine._any_level_at_least(permissions, minimum)
+        return permissions.level_for_visibility(event.visibility) >= minimum
 
     @staticmethod
     def _any_level_at_least(permissions: CalendarPermissions, minimum: CalendarShareLevel) -> bool:

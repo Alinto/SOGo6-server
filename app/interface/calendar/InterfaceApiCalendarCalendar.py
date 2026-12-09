@@ -25,6 +25,7 @@ from app.module.calendar.model.CalEventReminder import CalEventReminder
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalSyncResult import CalSyncResult
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.CalendarSyncStatus import CalendarSyncStatus
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
@@ -272,7 +273,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         it, or a reply when an attendee changes their answer."""
         try:
             calendar_user: CalendarUser = self._event_user_for(event_key)
-            existing: CalEvent = self.module.get_event(calendar_user, event_key)
+            existing: CalEvent = self.module.get_event(calendar_user, event_key, action=CalendarPermissionAction.MODIFY)
             answer: AttendeeStatus | None = existing.attendance_status_for(calendar_user.owner.mail)
             event_update: CalEvent = self._event_deserializer.deserialize_with_update(existing, body)
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
@@ -481,7 +482,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         """Apply partial updates to a VTODO."""
         try:
             calendar_user: CalendarUser = self._event_user_for(task_key)
-            existing: CalEvent = self.module.get_task(calendar_user, task_key)
+            existing: CalEvent = self.module.get_task(calendar_user, task_key, action=CalendarPermissionAction.MODIFY)
             task_update: CalEvent = self._task_deserializer.deserialize_with_update(existing, body)
             updated: CalEvent = self.module.update_task(calendar_user, task_key, task_update)
             return create_api_base_response(self._task_serializer.serialize(updated))

@@ -264,8 +264,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
 
         :return: the list of uids that had a share on this calendar (so the interface layer can
             clean up their folders.CALENDAR.SUBS entry too).
+        :raises RequestException: ERROR_CALENDAR_ACCESS_DENIED for a user the calendar is merely shared with
         """
-        source: CalendarSource = self.get_calendar(user, key)
+        source: CalendarSource = self._require_owned_calendar(user, key)
         source.delete_calendar()
         return self._acl.remove_all_shares(source.calendar)
 
@@ -275,9 +276,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     def _require_owned_calendar(self, user: User, key: str) -> CalendarSource:
         """Return the calendar source, raising ACCESS_DENIED if user is not its owner.
 
-        Sharing management (list / grant / patch / put) is an owner-only operation: get_calendar
-        also resolves calendars merely shared with user, so the ownership is checked here
-        (CalendarAclEngine.check_owner) to prevent a sharee from managing the resource's ACL.
+        Sharing management (list / grant / patch / put) and deleting the calendar are owner-only operations:
+        get_calendar also resolves calendars merely shared with user, so the ownership is checked here
+        (CalendarAclEngine.check_owner) to prevent a sharee from managing the resource's ACL or deleting it.
         """
         source: CalendarSource = self.get_calendar(user, key)
         self._acl.check_owner(user, source.calendar)
@@ -340,12 +341,13 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         # bypassing the acting user's actual ACL rights (see update_event/delete_event, which
         # resolve permissions from the full calendar_user and don't have this issue).
         source: CalendarSource = self.get_calendar(calendar_user.user, calendar_key)
-        self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.CREATE)
         calendar: CalCalendar = source.calendar
         event.apply_defaults(
             default_visibility=calendar.default_type,
             default_duration_min=calendar.default_event_duration_min,
         )
+        # Checked once the class of the event is known, the calendar giving the one it lacks
+        self._acl.check_permission(calendar.permissions, CalendarPermissionAction.CREATE, event=event)
         event.calendar_key = source.calendar.key
         if not event.uid:
             event.uid = generate_uuid()
@@ -367,10 +369,26 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error creating event in calendar %s", calendar_key)
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_INSERT_FAILED) from exc
 
-    def get_event(self, calendar_user: CalendarUser, event_key: str) -> CalEvent:
-        """Return a single event by key across the user's calendars, or raise NOT_FOUND."""
-        _, event = self._sources.require_event(calendar_user.owner.uid, event_key)
-        return event
+    def get_event(
+        self, calendar_user: CalendarUser, event_key: str,
+        action: CalendarPermissionAction = CalendarPermissionAction.VIEW,
+    ) -> CalEvent:
+        """Return a single event by key across the user's calendars, read for an action of the user: to view it, as
+        their rights show it (masked as in the listings, see CalendarAclEngine.sanitize_events); for another action,
+        whole once the action is allowed on it, as to merge an update into it before update_event (MODIFY).
+
+        :raises RequestException: ERROR_CALENDAR_EVENT_NOT_FOUND for an event the user does not see when viewing it,
+            ERROR_CALENDAR_ACCESS_DENIED for an action not allowed on it, whether the user sees it masked or not at all
+        """
+        source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
+        permissions: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
+        if action != CalendarPermissionAction.VIEW:
+            self._acl.check_permission(permissions, action, event=event, calendar_user=calendar_user)
+            return event
+        visible: list[CalEvent] = self._acl.sanitize_events([event], permissions)
+        if not visible:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+        return visible[0]
 
     def get_event_permissions(self, calendar_user: CalendarUser, event_key: str) -> CalendarPermissions:
         """Return the acting user's permissions on the calendar holding the given event, or raise NOT_FOUND."""
@@ -385,6 +403,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=event, calendar_user=calendar_user)
+        if event_update.visibility != event.visibility:
+            self._acl.check_permission(
+                perms, CalendarPermissionAction.MODIFY, event=event_update, calendar_user=calendar_user
+            )
         event_update.validate()
 
         # Organizer-controlled content is editable only by the organizer - either the calendar owner
@@ -450,7 +472,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE,
+            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE, event=event
         )
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process_delete(source=source, event=event)
@@ -586,7 +608,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND,
+            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND, event=event
         )
         try:
             applied: CalEvent | None = AttendanceProcessor.apply_response(
@@ -650,7 +672,6 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         refused."""
         # See create_event: resolve as the acting user, not the owner, or the ACL check is bypassed.
         source: CalendarSource = self.get_calendar(calendar_user.user, calendar_key)
-        self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.CREATE)
         # Mark it a task before defaulting so the calendar default duration never forces a due date.
         task.component_type = ComponentType.TASK
         calendar: CalCalendar = source.calendar
@@ -658,6 +679,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             default_visibility=calendar.default_type,
             default_duration_min=calendar.default_event_duration_min,
         )
+        # See create_event: checked once the class of the task is known
+        self._acl.check_permission(calendar.permissions, CalendarPermissionAction.CREATE, event=task)
         task.calendar_key = source.calendar.key
         if not task.uid:
             task.uid = generate_uuid()
@@ -673,22 +696,38 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error creating task in calendar %s", calendar_key)
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_INSERT_FAILED) from exc
 
-    def get_task(self, calendar_user: CalendarUser, task_key: str) -> CalEvent:
-        """Return a single VTODO by key, or raise TASK_NOT_FOUND."""
-        _, task = self._sources.require_event(calendar_user.owner.uid, task_key)
+    def get_task(
+        self, calendar_user: CalendarUser, task_key: str,
+        action: CalendarPermissionAction = CalendarPermissionAction.VIEW,
+    ) -> CalEvent:
+        """Return a single VTODO by key, read for an action of the user as get_event reads an event.
+
+        :raises RequestException: ERROR_CALENDAR_TASK_NOT_FOUND for a key that is no task, or a task the user does not
+            see when viewing it, ERROR_CALENDAR_ACCESS_DENIED for an action not allowed on it
+        """
+        source, task = self._sources.require_event(calendar_user.owner.uid, task_key)
         if task.component_type != ComponentType.TASK:
             raise RequestException(error=err.ERROR_CALENDAR_TASK_NOT_FOUND)
-        return task
+        permissions: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
+        if action != CalendarPermissionAction.VIEW:
+            self._acl.check_permission(permissions, action, event=task, calendar_user=calendar_user)
+            return task
+        visible: list[CalEvent] = self._acl.sanitize_events([task], permissions)
+        if not visible:
+            raise RequestException(error=err.ERROR_CALENDAR_TASK_NOT_FOUND)
+        return visible[0]
 
     def update_task(self, calendar_user: CalendarUser, task_key: str, task_update: CalEvent) -> CalEvent:
         """Persist an already-merged VTODO update."""
         source, task = self._sources.require_event(calendar_user.owner.uid, task_key)
         if task.component_type != ComponentType.TASK:
             raise RequestException(error=err.ERROR_CALENDAR_TASK_NOT_FOUND)
-        self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.MODIFY,
-            event=task, calendar_user=calendar_user,
-        )
+        perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
+        self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=task, calendar_user=calendar_user)
+        if task_update.visibility != task.visibility:
+            self._acl.check_permission(
+                perms, CalendarPermissionAction.MODIFY, event=task_update, calendar_user=calendar_user
+            )
         task_update.validate()
         try:
             source.update_event(task_update)
@@ -705,7 +744,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         if task.component_type != ComponentType.TASK:
             raise RequestException(error=err.ERROR_CALENDAR_TASK_NOT_FOUND)
         self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE,
+            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE, event=task
         )
         try:
             source.delete_event(task.require_uid)

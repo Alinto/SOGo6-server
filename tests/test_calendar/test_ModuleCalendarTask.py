@@ -7,11 +7,15 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 import pytest
 
 from app.module.calendar.CalendarConst import MAX_TASK_FETCH_DAYS
+from app.factory.share.shareCalendar import ShareCalendar
 from app.module.calendar.ModuleCalendar import ModuleCalendar
+from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.imip.ImipProcessor import ImipProcessor
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
 from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -92,6 +96,7 @@ def _build_module(sources: dict):
     module._cache = MagicMock()
     module._acl = MagicMock()
     module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars: items
+    module._acl.sanitize_events.side_effect = lambda events, permissions: events
     sources_mock = MagicMock()
     sources_mock.get_all.return_value = list(sources.values())
     sources_mock.get_by_key.side_effect = lambda uid, key: sources.get(key)
@@ -414,3 +419,85 @@ def test_get_all_tasks_overlapping_instances_over_a_range_too_large():
     with pytest.raises(RequestException) as exc_info:
         module.get_all_tasks_overlapping(_fake_user(), "cal-key", _dt(2026, 3, 1), end, True)
     assert exc_info.value.error == err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE
+
+
+# ========== update_task - class of the task ==========
+
+
+def _deny_private(permissions, action, event=None, calendar_user=None):
+    if event is not None and event.visibility == EventVisibility.PRIVATE:
+        raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+
+
+def test_update_task_refused_into_class_not_modified():
+    task = _make_task(key="task-key")
+    module = _build_module({"cal-key": _make_source(tasks=[task])})
+    module._acl.check_permission.side_effect = _deny_private
+    with pytest.raises(RequestException) as exc_info:
+        module.update_task(_fake_user(), "task-key", _make_task(visibility=EventVisibility.PRIVATE))
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_delete_task_refused_on_task_shown_masked():
+    module = _build_module(
+        {"cal-key": _make_source(tasks=[_make_task(key="task-key", visibility=EventVisibility.PRIVATE)])}
+    )
+    module._acl.check_permission.side_effect = _deny_private
+    with pytest.raises(RequestException) as exc_info:
+        module.delete_task(_fake_user(), "task-key")
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_create_task_refused_in_class_not_seen_whole():
+    source = _make_source()
+    module = _build_module({"cal-key": source})
+    module._acl.check_permission.side_effect = _deny_private
+    with pytest.raises(RequestException) as exc_info:
+        module.create_task(_fake_user(), "cal-key", _make_task(visibility=EventVisibility.PRIVATE))
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+    assert source.inserted == []
+
+
+# ========== reading a task by its key ==========
+
+
+def _shared_acl(rights):
+    share = MagicMock()
+    share.get_user_or_anyone.return_value = MagicMock(rights=rights)
+    share.to_calendar_permissions = ShareCalendar.to_calendar_permissions
+    return CalendarAclEngine(share=share)
+
+
+def _sharee():
+    owner = MagicMock(uid="user@example.com", mail="user@example.com")
+    return CalendarUser(user=MagicMock(uid="bob@example.com", mail="bob@example.com"), owner=owner)
+
+
+# Public modified, confidential hidden, private shown as busy
+_SHARE_RIGHTS = {
+    "public": "modify",
+    "confidential": "none",
+    "private": "view-date-time",
+    "can_create_objects": False,
+    "can_erase_objects": False,
+}
+
+
+def test_get_task_hidden_when_its_class_shows_nothing():
+    module = _build_module(
+        {"cal-key": _make_source(tasks=[_make_task(key="task-key", visibility=EventVisibility.CONFIDENTIAL)])}
+    )
+    module._acl = _shared_acl(_SHARE_RIGHTS)
+    with pytest.raises(RequestException) as exc_info:
+        module.get_task(_sharee(), "task-key")
+    assert exc_info.value.error == err.ERROR_CALENDAR_TASK_NOT_FOUND
+
+
+def test_get_task_to_modify_refused_without_modify_on_its_class():
+    module = _build_module(
+        {"cal-key": _make_source(tasks=[_make_task(key="task-key", visibility=EventVisibility.PRIVATE)])}
+    )
+    module._acl = _shared_acl(_SHARE_RIGHTS)
+    with pytest.raises(RequestException) as exc_info:
+        module.get_task(_sharee(), "task-key", action=CalendarPermissionAction.MODIFY)
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED

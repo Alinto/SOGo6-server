@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.factory.share.shareContact import FULL_MODIFY_RIGHTS, RIGHT_VIEW
+from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -123,8 +124,11 @@ class ContactAclEngine:
         return self.upsert_shares(book, users)
 
     def remove_all_shares(self, book: CardAddressBook) -> list[str]:
-        """Remove every share of an address book and return the uids that had one, "anyone" included."""
+        """Remove every share of an address book and return the users that had one: "anyone" is no user, it has no
+        subscription to clean up."""
         key: str = book.require_key
-        shared_uids: list[str] = [entry.to_user for entry in self._share.get_permissions(key)]
+        shared_uids: list[str] = [
+            entry.to_user for entry in self._share.get_permissions(key) if entry.to_user != cs.ANYONE_TO_USER
+        ]
         self._share.remove_all_permissions_for_key(key)
         return shared_uids

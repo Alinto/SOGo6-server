@@ -14,6 +14,7 @@ from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
@@ -297,3 +298,20 @@ def test_attendance_acl_denied_raises():
     with pytest.raises(RequestException) as exc_info:
         module.set_attendance_status(_fake_user(), "evt-key", AttendeeStatus.ACCEPTED, sequence=0)
     assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_attendance_refused_on_event_shown_masked():
+    def deny_private(permissions, action, event=None, calendar_user=None):
+        if event is not None and event.visibility == EventVisibility.PRIVATE:
+            raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+
+    event = _make_event(
+        key="evt-key", visibility=EventVisibility.PRIVATE, organizer=_organizer(), attendees=[_attendee()]
+    )
+    source = _make_source(events=[event])
+    module = _build_module({"cal-key": source})
+    module._acl.check_permission.side_effect = deny_private
+    with pytest.raises(RequestException) as exc_info:
+        module.set_attendance_status(_fake_user(), "evt-key", AttendeeStatus.ACCEPTED, sequence=0)
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+    assert source.updated == []

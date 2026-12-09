@@ -8,6 +8,7 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 import pytest
 
 from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS
+from app.factory.share.shareCalendar import ShareCalendar
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.imip.ImipProcessor import ImipProcessor
@@ -18,7 +19,9 @@ from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
 from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
@@ -114,6 +117,7 @@ def _build_module(sources: dict):
     module._cache = MagicMock()
     module._acl = MagicMock()
     module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars: items
+    module._acl.sanitize_events.side_effect = lambda events, permissions: events
     sources_mock = MagicMock()
     sources_mock.get_all.return_value = list(sources.values())
     sources_mock.get_by_key.side_effect = lambda uid, key: sources.get(key)
@@ -971,3 +975,108 @@ def test_update_event_series_sent_back_unchanged():
     for event in _sent_back([series, moved], _served([series, moved]).replace("SEQUENCE:2", "SEQUENCE:3")):
         module.update_event(_fake_user(), event.require_key, event, CalOrganizer(email="user@example.com"))
     assert source.updated == []
+
+
+# ========== update_event - class of the event ==========
+
+
+def _deny_private(permissions, action, event=None, calendar_user=None):
+    if event is not None and event.visibility == EventVisibility.PRIVATE:
+        raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+
+
+def test_update_event_refused_into_class_not_modified():
+    event = _make_event(key="evt-key")
+    source = _make_source(events=[event])
+    module = _build_module({"cal-key": source})
+    module._acl.check_permission.side_effect = _deny_private
+    with pytest.raises(RequestException) as exc_info:
+        module.update_event(
+            _fake_user(),
+            "evt-key",
+            _merge(event, visibility=EventVisibility.PRIVATE),
+            CalOrganizer(email="user@example.com"),
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+    assert source.updated == []
+
+
+def test_delete_event_refused_on_event_shown_masked():
+    event = _make_event(key="evt-key", visibility=EventVisibility.PRIVATE)
+    source = _make_source(events=[event])
+    module = _build_module({"cal-key": source})
+    module._acl.check_permission.side_effect = _deny_private
+    with pytest.raises(RequestException) as exc_info:
+        module.delete_event(_fake_user(), "evt-key")
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_create_event_refused_in_default_class_not_seen_whole():
+    # The class checked is the one the event gets from the calendar when it has none
+    source = _make_source()
+    source.calendar.default_type = EventVisibility.PRIVATE
+    module = _build_module({"cal-key": source})
+    module._acl.check_permission.side_effect = _deny_private
+    with pytest.raises(RequestException) as exc_info:
+        module.create_event(_fake_user(), "cal-key", _make_event(), CalOrganizer(email="user@example.com"))
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+    assert source.inserted == []
+
+
+# ========== reading an event by its key ==========
+
+
+def _shared_acl(rights):
+    share = MagicMock()
+    share.get_user_or_anyone.return_value = MagicMock(rights=rights)
+    share.to_calendar_permissions = ShareCalendar.to_calendar_permissions
+    return CalendarAclEngine(share=share)
+
+
+def _sharee():
+    owner = MagicMock(uid="user@example.com", mail="user@example.com")
+    return CalendarUser(user=MagicMock(uid="bob@example.com", mail="bob@example.com"), owner=owner)
+
+
+# Public modified, confidential hidden, private shown as busy
+_SHARE_RIGHTS = {
+    "public": "modify",
+    "confidential": "none",
+    "private": "view-date-time",
+    "can_create_objects": False,
+    "can_erase_objects": False,
+}
+
+
+def test_get_event_masked_when_its_class_shows_date_and_time():
+    event = _make_event(key="evt-key", location="Room", visibility=EventVisibility.PRIVATE)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    module._acl = _shared_acl(_SHARE_RIGHTS)
+    read = module.get_event(_sharee(), "evt-key")
+    assert (read.title, read.location) == ("Busy", None)
+
+
+def test_get_event_hidden_when_its_class_shows_nothing():
+    event = _make_event(key="evt-key", visibility=EventVisibility.CONFIDENTIAL)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    module._acl = _shared_acl(_SHARE_RIGHTS)
+    with pytest.raises(RequestException) as exc_info:
+        module.get_event(_sharee(), "evt-key")
+    assert exc_info.value.error == err.ERROR_CALENDAR_EVENT_NOT_FOUND
+
+
+def test_get_event_to_modify_refused_without_modify_on_its_class():
+    for visibility in (EventVisibility.CONFIDENTIAL, EventVisibility.PRIVATE):
+        event = _make_event(key="evt-key", visibility=visibility)
+        module = _build_module({"cal-key": _make_source(events=[event])})
+        module._acl = _shared_acl(_SHARE_RIGHTS)
+        with pytest.raises(RequestException) as exc_info:
+            module.get_event(_sharee(), "evt-key", action=CalendarPermissionAction.MODIFY)
+        assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_get_event_to_modify_whole_with_modify():
+    event = _make_event(key="evt-key", location="Room", visibility=EventVisibility.PUBLIC)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    module._acl = _shared_acl(_SHARE_RIGHTS)
+    assert module.get_event(_sharee(), "evt-key", action=CalendarPermissionAction.MODIFY).location == "Room"

@@ -77,3 +77,15 @@ def test_update_shared_calendar_refused():
         module.update_calendar(User("alice@example.com"), "cal-k", CalCalendar(user_uid="bob@example.com", name="Mine"))
     assert ex.value.error is err.ERROR_CALENDAR_ACCESS_DENIED
     source.update_calendar.assert_not_called()
+
+
+def test_delete_shared_calendar_refused():
+    module = _build_module()
+    source = _source(
+        CalCalendar(user_uid="bob@example.com", name="Team", key="cal-k", source_type=CalendarSourceType.LOCAL)
+    )
+    module._sources.get_by_key.return_value = source
+    with pytest.raises(RequestException) as ex:
+        module.delete_calendar(User("alice@example.com"), "cal-k")
+    assert ex.value.error is err.ERROR_CALENDAR_ACCESS_DENIED
+    source.delete_calendar.assert_not_called()

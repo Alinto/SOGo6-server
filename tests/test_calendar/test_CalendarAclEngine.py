@@ -482,8 +482,90 @@ def test_level_for_visibility_undefined_defaults_to_public():
     assert perms.level_for_visibility(EventVisibility.UNDEFINED) == CalendarShareLevel.VIEW_DATETIME
 
 
-# ========== shares of a calendar ==========
+# ========== check_permission - class of the event ==========
 
+def test_modify_denied_on_event_shown_masked():
+    # MODIFY on the public class does not let the user write over a private event it sees masked
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.MODIFY, private=CalendarShareLevel.VIEW_DATETIME)
+    with pytest.raises(RequestException) as exc_info:
+        engine.check_permission(
+            perms,
+            CalendarPermissionAction.MODIFY,
+            event=_make_event(visibility=EventVisibility.PRIVATE),
+            calendar_user=_make_calendar_user(),
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_modify_allowed_on_event_of_class_modified():
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.VIEW_DATETIME, private=CalendarShareLevel.MODIFY)
+    engine.check_permission(
+        perms,
+        CalendarPermissionAction.MODIFY,
+        event=_make_event(visibility=EventVisibility.PRIVATE),
+        calendar_user=_make_calendar_user(),
+    )
+
+
+def test_modify_if_org_denied_on_event_of_other_class():
+    engine = CalendarAclEngine(share=_no_share())
+    calendar_user = _make_calendar_user("bob@example.com")
+    event = _make_event(visibility=EventVisibility.CONFIDENTIAL, organizer=CalOrganizer(email="bob@example.com"))
+    with pytest.raises(RequestException):
+        engine.check_permission(
+            _perms(public=CalendarShareLevel.MODIFY_IF_ORG),
+            CalendarPermissionAction.MODIFY,
+            event=event,
+            calendar_user=calendar_user,
+        )
+
+
+def test_delete_denied_on_event_shown_masked():
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.MODIFY, private=CalendarShareLevel.VIEW_DATETIME, can_delete=True)
+    with pytest.raises(RequestException) as exc_info:
+        engine.check_permission(
+            perms, CalendarPermissionAction.DELETE, event=_make_event(visibility=EventVisibility.PRIVATE)
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_delete_allowed_on_event_seen_whole():
+    # Deleting does not need MODIFY: a share that erases and shows everything deletes
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.VIEW_ALL, can_delete=True)
+    engine.check_permission(perms, CalendarPermissionAction.DELETE, event=_make_event())
+
+
+def test_create_denied_in_class_not_seen_whole():
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.MODIFY, private=CalendarShareLevel.VIEW_DATETIME, can_create=True)
+    with pytest.raises(RequestException) as exc_info:
+        engine.check_permission(
+            perms, CalendarPermissionAction.CREATE, event=_make_event(visibility=EventVisibility.PRIVATE)
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+def test_create_allowed_in_class_seen_whole():
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.VIEW_ALL, can_create=True)
+    engine.check_permission(perms, CalendarPermissionAction.CREATE, event=_make_event())
+
+
+def test_respond_denied_on_event_shown_masked():
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.RESPOND, private=CalendarShareLevel.VIEW_DATETIME)
+    with pytest.raises(RequestException) as exc_info:
+        engine.check_permission(
+            perms, CalendarPermissionAction.RESPOND, event=_make_event(visibility=EventVisibility.PRIVATE)
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+
+
+# ========== shares of a calendar ==========
 
 def test_check_owner_refuses_another_user():
     engine = CalendarAclEngine(share=_no_share())
@@ -525,10 +607,10 @@ def test_replace_shares_revokes_the_users_left_out():
     )
 
 
-def test_remove_all_shares_returns_the_uids_shared_with():
+def test_remove_all_shares_returns_the_users_shared_with_not_anyone():
     share = _no_share()
     share.get_permissions.return_value = [MagicMock(to_user="bob@test"), MagicMock(to_user="<default>")]
-    assert CalendarAclEngine(share=share).remove_all_shares(_make_cal()) == ["bob@test", "<default>"]
+    assert CalendarAclEngine(share=share).remove_all_shares(_make_cal()) == ["bob@test"]
     share.remove_all_permissions_for_key.assert_called_once_with("cal-key")
 
 
