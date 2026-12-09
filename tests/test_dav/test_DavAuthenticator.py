@@ -60,18 +60,36 @@ class FakeLoginLimiter:
         self.failures.append((login, password, auth_settings.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT))
 
 
+class FakeLoginCache:
+    def __init__(self):
+        self.users = {}
+        self.recorded = []
+
+    def get_user(self, login, password):
+        return self.users.get((login, password))
+
+    def record_user(self, login, password, user):
+        self.recorded.append((login, password, user.uid))
+
+
 @pytest.fixture
 def env():
     interface = FakeInterfaceAuthUser()
     limiter = FakeLoginLimiter()
+    login_cache = FakeLoginCache()
     with (
         patch("app.dav.DavAuthenticator.InterfaceAuthUser", return_value=interface) as interface_class,
         patch("app.dav.DavAuthenticator.DavLoginLimiter", return_value=limiter) as limiter_class,
+        patch("app.dav.DavAuthenticator.DavLoginCache", return_value=login_cache),
         patch("app.dav.DavAuthenticator.init_get_system_and_default_domain_settings", return_value=(SYSTEM, {})),
         patch("app.dav.DavAuthenticator.init_get_user_domain_settings", return_value=USER_DOMAIN),
     ):
         yield SimpleNamespace(
-            interface=interface, interface_class=interface_class, limiter=limiter, limiter_class=limiter_class
+            interface=interface,
+            interface_class=interface_class,
+            limiter=limiter,
+            limiter_class=limiter_class,
+            login_cache=login_cache,
         )
 
 
@@ -84,6 +102,12 @@ def _request(credentials="alice@example.org:secret", secure=True, root="/dav/"):
     if credentials is not None:
         headers["authorization"] = "Basic " + b64encode(credentials.encode("utf-8")).decode("ascii")
     return DavRequest(method="PROPFIND", path="", root=root, headers=headers, secure=secure)
+
+
+def _cached_account(domain="example.org"):
+    user = User("alice@example.org", "secret", domain=domain)
+    user.authenticated = True
+    return user
 
 
 # ========== Tests for the request checks ==========
@@ -344,3 +368,47 @@ def test_malformed_account_alias_refused(env, login):
 def test_sogo5_root_kept(env):
     context = _authenticator().authenticate(_request(root="/SOGo/dav/"), CACHE)
     assert context.account.root == "/SOGo/dav/"
+
+
+# ========== Tests for the login cache ==========
+
+
+def test_password_cached_not_checked_again(env):
+    env.login_cache.users[("alice@example.org", "secret")] = _cached_account()
+    context = _authenticator().authenticate(_request(), CACHE)
+    assert not env.interface.checked
+    assert not env.login_cache.recorded
+    assert context.account.user.password == "secret"
+    assert env.interface.onboarded == [("example.org", CACHE)]
+
+
+def test_password_checked_cached(env):
+    _authenticator().authenticate(_request(), CACHE)
+    assert env.interface.checked == [("alice@example.org", "secret")]
+    assert env.login_cache.recorded == [("alice@example.org", "secret", "alice@example.org")]
+
+
+def test_wrong_password_not_cached(env):
+    env.interface.result = False
+    with pytest.raises(RequestException):
+        _authenticator().authenticate(_request(), CACHE)
+    assert not env.login_cache.recorded
+
+
+def test_blocked_login_refused_with_password_cached(env):
+    env.login_cache.users[("alice@example.org", "secret")] = _cached_account()
+    env.limiter.blocked = True
+    with pytest.raises(RequestException) as ex:
+        _authenticator().authenticate(_request(), CACHE)
+    assert ex.value.error is err.ERROR_DAV_LOGIN_BLOCKED
+
+
+def test_account_domain_refusal_with_password_cached(env):
+    env.login_cache.users[("alice@example.org", "secret")] = _cached_account(domain="other.example.org")
+    disabled = {**USER_DOMAIN, CalendarContactSettings.subparent: {"SOGO_D_CALDAV_ENABLED": False}}
+    with patch("app.dav.DavAuthenticator.init_get_user_domain_settings", side_effect=[USER_DOMAIN, disabled]):
+        with pytest.raises(RequestException) as ex:
+            _authenticator().authenticate(_request(), CACHE)
+    assert ex.value.error is err.ERROR_LOGIN_FAILED
+    assert not env.interface.checked
+    assert not env.interface.onboarded

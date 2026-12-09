@@ -13,6 +13,7 @@ from app.config.settings.DomainSettings import (
 )
 from app.config.settings.SystemSettings import SystemSettings, SystemSettingsObj
 from app.dav.DavConst import DAV_ACCOUNT_ALIAS_SEPARATOR, DAV_LOGIN_FORBIDDEN_CHARS
+from app.dav.DavLoginCache import DavLoginCache
 from app.dav.DavLoginLimiter import DavLoginLimiter
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
@@ -32,8 +33,9 @@ if TYPE_CHECKING:
 class DavAuthenticator:
     """Authenticate DAV requests with HTTP Basic and build their context.
 
-    Clients send their credentials with every request, there is no session: like the REST API does with
-    the user of a voucher, the credentials are checked against the user source on every request.
+    Clients send their credentials with every request, there is no session. The credentials are checked against the
+    user source, then the account found is kept by DavLoginCache, without the password: the next requests of the
+    client, sent by dozens in a sync, do not query the user source again for DAV_LOGIN_CHECKED_TTL seconds.
     """
 
     def __init__(self, process_settings: ProcessSetting, require_secure: bool = True) -> None:
@@ -55,8 +57,8 @@ class DavAuthenticator:
 
         :param request: The DAV request
         :type request: DavRequest
-        :param cache: The cache client of the request, keeping the wrong passwords, the blocked logins and the
-            onboarding lock
+        :param cache: The cache client of the request, keeping the wrong passwords, the blocked logins, the accounts
+            whose password the user source accepted and the onboarding lock
         :type cache: ClientRedis
         :raises RequestException: 403 without TLS or when the domain of the login refuses passwords or CalDAV, 401
             when the credentials are missing, malformed or refused, or when the domain of the account refuses
@@ -90,12 +92,15 @@ class DavAuthenticator:
         interface: InterfaceAuthUser = InterfaceAuthUser(
             process=self._process_settings, system=system_settings, default_domain=user_domain_settings, user=user
         )
-        # TODO cache the user source check, shared with the REST API
-        creds_ok, user_found = interface.check_user(user=user)
-        if not creds_ok:
-            limiter.record_failure(login=login, password=password, auth_settings=auth_settings)
-            raise RequestException(error=err.ERROR_LOGIN_FAILED)
-        user_found.domain = user_found.domain.lower()
+        login_cache: DavLoginCache = DavLoginCache(cache)
+        user_found: User | None = login_cache.get_user(login=login, password=password)
+        checked: bool = user_found is None
+        if user_found is None:
+            creds_ok, user_found = interface.check_user(user=user)
+            if not creds_ok:
+                limiter.record_failure(login=login, password=password, auth_settings=auth_settings)
+                raise RequestException(error=err.ERROR_LOGIN_FAILED)
+            user_found.domain = user_found.domain.lower()
         if user_found.domain != user.domain:
             # The login only chose the user source: the account may belong to another domain, whose rules apply.
             # The password has been checked: a refusal other than the one of a wrong password would confirm it.
@@ -114,6 +119,8 @@ class DavAuthenticator:
                 default_domain=user_domain_settings,
                 user=user_found,
             )
+        if checked:
+            login_cache.record_user(login=login, password=password, user=user_found)
         interface.onboard_user_and_fill_info(user=user_found, cache=cache)
         return DavContext(
             process_settings=self._process_settings,

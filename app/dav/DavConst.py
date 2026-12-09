@@ -121,3 +121,8 @@ DAV_ACCOUNT_ALIAS_SEPARATOR: str = "!"
 # Cache keys of the wrong passwords of a login and of a blocked login, the login is appended.
 DAV_LOGIN_FAILURE_PREFIX: str = "dav_login_failure:"
 DAV_LOGIN_BLOCKED_PREFIX: str = "dav_login_blocked:"
+# Accounts whose password the user source accepted, by keyed fingerprint of the login and the password, kept for
+# 5 minutes as the authentication cache of SOGo 5 (SOGoCacheCleanupInterval): a password changed or an account
+# disabled is refused at most that long after.
+DAV_LOGIN_CHECKED_PREFIX: str = "dav_login_checked:"
+DAV_LOGIN_CHECKED_TTL: int = 300
