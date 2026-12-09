@@ -41,6 +41,9 @@ TEST COVERAGE:
   10  Recipient autocomplete (/contacts/autocomplete)
   11  Distribution lists (create, list, get, patch, error path)
   12  Conditional DELETE (only with -d): list, contact, then address book
+  13  Sharing and ACL (cross-account, USER shares with LOGIN_2, LOGIN_3 without share):
+        management by the owner, discovery and subscription, reading, creating, editing and
+        deleting by right, the book itself kept to its owner, anyone, revocation, deletion
 EOF
     exit 0
 }
@@ -139,6 +142,15 @@ check_count() {
     local label="$1" path="$2" want="$3"
     local got; got=$(body | jq -r "$path | length")
     [ "$got" = "$want" ] && ok "$label count=$want" || fail "$label - expected $want, got $got"
+}
+# Same as check_code, with several codes accepted: check_code_in <label> <got> <code>...
+check_code_in() {
+    local label="$1" got="$2" code
+    shift 2
+    for code in "$@"; do
+        if [ "$got" = "$code" ]; then ok "$label (HTTP $got)"; return; fi
+    done
+    fail "$label - expected HTTP $*, got $got"
 }
 # Export runs as an Agent job: enqueue (202 + job_id), poll, download the result, then assert the
 # Content-Type and a body marker ("@JSON@" = valid JSON). Requires a running worker.
@@ -723,6 +735,322 @@ CODE=$(req -X PATCH "$BASE/addressbooks/$AB_KEY/lists/does-not-exist" \
 check_code "PATCH /lists/unknown -> 404" "$CODE" "404"
 CODE=$(req -X DELETE "$BASE/addressbooks/$AB_KEY/lists/does-not-exist" -H "$H_AUTH")
 check_code "DELETE /lists/unknown -> 404" "$CODE" "404"
+
+
+# SHARING AND ACL
+#
+# USER owns the address book, LOGIN_2 is the user it is shared with, LOGIN_3 has no share of its own. A share gives
+# four rights, each one on its own as the roles of SOGo 5: can_view reads the contacts and lists,
+# can_create_objects creates them and can_erase_objects deletes them, with or without can_view, can_edit_objects
+# writes them, along with can_view. The book itself, its description and its deletion stay its owner's; the user
+# names it for itself only. The domain of USER must allow the address book shares to users
+# and to anyone: "contact" left out of SOGO_D_FOLDER_DISABLE_SHARING and SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH.
+
+LOGIN_2="sogo-tests2@example.org"
+LOGIN_3="sogo-tests3@example.org"
+
+# Replaces every share of an address book of USER by one for LOGIN_2 and prints the HTTP code:
+# cacl_share <book> <can_view> <can_create> <can_edit> <can_erase> [subscribe]
+cacl_share() {
+    req -X PUT "$BASE/addressbooks/$1/share" -H "$H_JSON" -H "$H_AUTH" \
+        -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"subscribe\": ${6:-false},
+              \"rights\": {\"can_view\": $2, \"can_create_objects\": $3, \"can_edit_objects\": $4,
+                          \"can_erase_objects\": $5}}]"
+}
+
+# Creates a contact of USER in a book and prints its key: cacl_contact <book> <display name>
+cacl_contact() {
+    req -X POST "$BASE/addressbooks/$1/contacts" -H "$H_JSON" -H "$H_AUTH" \
+        -d "{\"display_name\": \"$2\", \"emails\": [{\"value\": \"acl.contact@acl.test\"}]}" > /dev/null
+    extract '.data.key'
+}
+
+# Sends a request as LOGIN_2 and checks its HTTP code: cacl_as_2 <label> <code> <method> <path> [JSON body]
+cacl_as_2() {
+    if [ -n "${5:-}" ]; then
+        CODE=$(req -X "$3" "$BASE/$4" -H "$H_JSON" -H "$H_AUTH_2" -d "$5")
+    else
+        CODE=$(req -X "$3" "$BASE/$4" -H "$H_AUTH_2")
+    fi
+    check_code "$1" "$CODE" "$2"
+}
+
+# Number of address books of a key in the last address book listing: cacl_books <key>
+cacl_books() { body | jq -r --arg k "$1" '[.data.addressbooks[]? | select(.key == $k)] | length'; }
+
+# Number of contacts of a key in the last contact listing: cacl_contacts <key>
+cacl_contacts() { body | jq -r --arg k "$1" '[.data.contacts[]? | select(.key == $k)] | length'; }
+
+
+step "S1. Sharing - setup"
+info "LOGIN_2 and LOGIN_3 sign in; USER creates the shared address book, a contact and a list holding it."
+
+for CACL_LOGIN in 2 3; do
+    [ "$CACL_LOGIN" = "2" ] && CACL_USER="$LOGIN_2" || CACL_USER="$LOGIN_3"
+    CODE=$(req -X POST "$BASE/auth/login" -H "Content-Type: application/json" \
+        -d "{\"username\":\"$CACL_USER\",\"password\":\"$DEFAULT_PASSWORD\"}")
+    check_code "POST /auth/login (LOGIN_$CACL_LOGIN)" "$CODE" "200"
+    [ -n "$(extract '.data.jwt_token')" ] || { fail "Could not extract the LOGIN_$CACL_LOGIN token"; exit 1; }
+    [ "$CACL_LOGIN" = "2" ] && H_AUTH_2="Authorization: Bearer $(extract '.data.jwt_token')" \
+        || H_AUTH_3="Authorization: Bearer $(extract '.data.jwt_token')"
+done
+
+CODE=$(req -X POST "$BASE/addressbooks" -H "$H_JSON" -H "$H_AUTH" -d '{"name": "ACL Book", "description": "ACL notes"}')
+check_code "POST /addressbooks (ACL Book)" "$CODE" "201"
+CACL_BOOK=$(extract '.data.key')
+CACL_CT=$(cacl_contact "$CACL_BOOK" "ACL Contact")
+CODE=$(req -X POST "$BASE/addressbooks/$CACL_BOOK/lists" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{\"name\": \"ACL List\", \"members\": [\"$CACL_CT\"]}")
+check_code "POST /lists (ACL List)" "$CODE" "201"
+CACL_LIST=$(extract '.data.key')
+for CACL_KEY in "$CACL_BOOK" "$CACL_CT" "$CACL_LIST"; do
+    [ -n "$CACL_KEY" ] || { fail "ACL setup: an object was not created"; exit 1; }
+done
+ok "ACL address book, contact and list created"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
+[ "$(extract '.error_code')" = "S000000" ] \
+    && ok "address book sharing enabled for the domain of USER" \
+    || fail "address book sharing refused for the domain of USER ($(extract '.error_code')): the sharing steps cannot pass"
+
+
+step "S2. Sharing - management by the owner"
+info "USER lists, grants (PATCH), replaces (PUT: the users left out lose their share) and grants full rights (POST). Sharing with oneself is refused; LOGIN_2 manages no share of a book it does not own; LOGIN_3, without share, does not see it."
+
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
+check_code "GET share of a new address book" "$CODE" "200"
+check_count "shares of a new address book" ".data" "0"
+
+CODE=$(req -X PATCH "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\",
+          \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": true,
+                      \"can_erase_objects\": false}}]")
+check_code "PATCH share (grant LOGIN_2)" "$CODE" "200"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
+check_count "shares after the grant" ".data" "1"
+check_field ".data[0].uid" "$LOGIN_2"
+CACL_RIGHTS=$(body | jq -r '.data[0].rights | "\(.can_view) \(.can_create_objects) \(.can_edit_objects) \(.can_erase_objects)"')
+[ "$CACL_RIGHTS" = "true false true false" ] && ok "rights granted as sent" || fail "rights granted: '$CACL_RIGHTS'"
+
+CODE=$(req -X PATCH "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$USER\", \"uid\": \"$USER\", \"user_class\": \"user\",
+          \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": false,
+                      \"can_erase_objects\": false}}]")
+check_code "PATCH share with the owner itself" "$CODE" "400"
+check_error_code "share with oneself" "S001102"
+
+CACL_FULL_BODY="[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"rights\": {\"can_view\": true, \"can_create_objects\": true, \"can_edit_objects\": true, \"can_erase_objects\": true}}]"
+cacl_as_2 "GET share as LOGIN_2 (not the owner)" "403" GET "addressbooks/$CACL_BOOK/share"
+cacl_as_2 "PATCH share as LOGIN_2" "403" PATCH "addressbooks/$CACL_BOOK/share" "$CACL_FULL_BODY"
+cacl_as_2 "PUT share as LOGIN_2" "403" PUT "addressbooks/$CACL_BOOK/share" "[]"
+cacl_as_2 "POST share as LOGIN_2" "403" POST "addressbooks/$CACL_BOOK/share" "$CACL_FULL_BODY"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH_3")
+check_code "GET share as LOGIN_3 (no share)" "$CODE" "404"
+
+CODE=$(req -X PUT "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_3\", \"uid\": \"$LOGIN_3\", \"user_class\": \"user\",
+          \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": false,
+                      \"can_erase_objects\": false}}]")
+check_code "PUT share (LOGIN_3 only)" "$CODE" "200"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
+check_count "shares after PUT" ".data" "1"
+check_field ".data[0].uid" "$LOGIN_3"
+
+CODE=$(req -X POST "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\",
+          \"rights\": {\"can_view\": false, \"can_create_objects\": false, \"can_edit_objects\": false,
+                      \"can_erase_objects\": false}}]")
+check_code "POST share (full rights to LOGIN_2)" "$CODE" "200"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
+check_count "shares after POST (LOGIN_3 kept)" ".data" "2"
+CACL_RIGHTS=$(body | jq -r --arg u "$LOGIN_2" '.data[]? | select(.uid == $u) | .rights | "\(.can_view) \(.can_create_objects) \(.can_edit_objects) \(.can_erase_objects)"')
+[ "$CACL_RIGHTS" = "true true true true" ] && ok "POST grants every right" || fail "POST granted '$CACL_RIGHTS'"
+
+
+step "S3. Sharing - discovery and subscription"
+info "A book shared with LOGIN_2 is offered in /shared-addressbooks, and in /addressbooks once LOGIN_2 subscribes to it (or when the share subscribes it). LOGIN_3, without share, neither finds it nor reaches its contacts."
+
+CODE=$(cacl_share "$CACL_BOOK" true false false false)
+check_code "share can_view, not subscribed" "$CODE" "200"
+CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_2")
+check_code "GET /shared-addressbooks (LOGIN_2)" "$CODE" "200"
+[ "$(cacl_books "$CACL_BOOK")" = "1" ] && ok "shared book offered to LOGIN_2" || fail "shared book not offered to LOGIN_2"
+[ "$(body | jq -r --arg k "$CACL_BOOK" '.data.addressbooks[]? | select(.key == $k) | .subscribed')" = "false" ] \
+    && ok "offered as not subscribed" || fail "offered as subscribed before subscribing"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "not listed in /addressbooks before subscribing" || fail "listed without a subscription"
+
+CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_3")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "not offered to LOGIN_3" || fail "offered to LOGIN_3 without share"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH_3")
+check_code "GET the book as LOGIN_3" "$CODE" "404"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_AUTH_3")
+check_code "GET a contact as LOGIN_3" "$CODE" "404"
+CODE=$(req -X PUT "$BASE/shared-addressbooks/$CACL_BOOK" -H "$H_JSON" -H "$H_AUTH_3" -d '{"subscribe": 1}')
+check_code_in "LOGIN_3 subscribes to a book not shared with it" "$CODE" "403" "404"
+
+cacl_as_2 "LOGIN_2 subscribes" "200" PUT "shared-addressbooks/$CACL_BOOK" '{"subscribe": 1}'
+check_field ".data.subscribed" "true"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "1" ] && ok "listed in /addressbooks once subscribed" || fail "not listed once subscribed"
+cacl_as_2 "LOGIN_2 unsubscribes" "200" PUT "shared-addressbooks/$CACL_BOOK" '{"subscribe": 0}'
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /addressbooks once unsubscribed" || fail "still listed once unsubscribed"
+CODE=$(cacl_share "$CACL_BOOK" true false false false true)
+check_code "share subscribing LOGIN_2" "$CODE" "200"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "1" ] && ok "a share with subscribe lists the book at once" || fail "a share with subscribe did not subscribe"
+
+
+step "S4. Sharing - reading"
+info "can_view reads the contacts and lists of the book, alone or among every book; without it the book and its contacts stay out of reach, whatever the other rights."
+
+CODE=$(cacl_share "$CACL_BOOK" true false false false true)
+cacl_as_2 "list the contacts of the shared book" "200" GET "addressbooks/$CACL_BOOK/contacts"
+[ "$(cacl_contacts "$CACL_CT")" = "1" ] && ok "contact listed with can_view" || fail "contact not listed with can_view"
+cacl_as_2 "GET the contact by key" "200" GET "addressbooks/$CACL_BOOK/contacts/$CACL_CT"
+check_field ".data.display_name" "ACL Contact"
+cacl_as_2 "list the lists of the shared book" "200" GET "addressbooks/$CACL_BOOK/lists"
+cacl_as_2 "GET the list by key" "200" GET "addressbooks/$CACL_BOOK/lists/$CACL_LIST"
+check_field ".data.name" "ACL List"
+cacl_as_2 "list every contact" "200" GET "contacts?search=ACL%20Contact&page_size=50"
+[ "$(cacl_contacts "$CACL_CT")" = "1" ] && ok "contact of the subscribed book among every contact" || fail "contact of the subscribed book missing from /contacts"
+
+CODE=$(cacl_share "$CACL_BOOK" false true true true true)
+check_code "share without can_view (create, edit, erase)" "$CODE" "200"
+CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "a book without can_view is not offered" || fail "a book without can_view is offered"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts" -H "$H_AUTH_2")
+check_code_in "list the contacts without can_view" "$CODE" "403" "404"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_AUTH_2")
+check_code_in "GET the contact without can_view" "$CODE" "403" "404"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/lists/$CACL_LIST" -H "$H_AUTH_2")
+check_code_in "GET the list without can_view" "$CODE" "403" "404"
+CODE=$(req "$BASE/contacts?search=ACL%20Contact&page_size=50" -H "$H_AUTH_2")
+[ "$(cacl_contacts "$CACL_CT")" = "0" ] && ok "contact out of /contacts without can_view" || fail "contact in /contacts without can_view"
+
+
+step "S5. Sharing - creating"
+info "can_create_objects creates contacts and lists, with or without can_view."
+
+CACL_NEW_CONTACT='{"display_name": "ACL New", "emails": [{"value": "acl.new@acl.test"}]}'
+CODE=$(cacl_share "$CACL_BOOK" true false true true true)
+cacl_as_2 "POST a contact without can_create_objects" "403" POST "addressbooks/$CACL_BOOK/contacts" "$CACL_NEW_CONTACT"
+cacl_as_2 "POST a list without can_create_objects" "403" POST "addressbooks/$CACL_BOOK/lists" '{"name": "ACL New List"}'
+CODE=$(cacl_share "$CACL_BOOK" true true false false true)
+cacl_as_2 "POST a contact with can_create_objects" "201" POST "addressbooks/$CACL_BOOK/contacts" "$CACL_NEW_CONTACT"
+cacl_as_2 "POST a list with can_create_objects" "201" POST "addressbooks/$CACL_BOOK/lists" '{"name": "ACL New List"}'
+CODE=$(cacl_share "$CACL_BOOK" false true false false true)
+cacl_as_2 "POST a contact with can_create_objects alone (no can_view)" "201" POST "addressbooks/$CACL_BOOK/contacts" "$CACL_NEW_CONTACT"
+
+
+step "S6. Sharing - editing"
+info "can_edit_objects writes the contacts and lists, along with can_view."
+
+CODE=$(cacl_share "$CACL_BOOK" true true false true true)
+cacl_as_2 "PATCH a contact without can_edit_objects" "403" PATCH "addressbooks/$CACL_BOOK/contacts/$CACL_CT" '{"display_name": "ACL Written"}'
+cacl_as_2 "PATCH a list without can_edit_objects" "403" PATCH "addressbooks/$CACL_BOOK/lists/$CACL_LIST" '{"name": "ACL Written List"}'
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_AUTH")
+check_field ".data.display_name" "ACL Contact"
+CODE=$(cacl_share "$CACL_BOOK" false false true false true)
+cacl_as_2 "PATCH a contact with can_edit_objects, without can_view" "403" PATCH "addressbooks/$CACL_BOOK/contacts/$CACL_CT" '{"display_name": "ACL Written"}'
+CODE=$(cacl_share "$CACL_BOOK" true false true false true)
+cacl_as_2 "PATCH a contact with can_edit_objects" "200" PATCH "addressbooks/$CACL_BOOK/contacts/$CACL_CT" '{"display_name": "ACL Written"}'
+cacl_as_2 "PATCH a list with can_edit_objects" "200" PATCH "addressbooks/$CACL_BOOK/lists/$CACL_LIST" '{"name": "ACL Written List"}'
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_AUTH")
+check_field ".data.display_name" "ACL Written"
+
+
+step "S7. Sharing - deleting"
+info "can_erase_objects deletes the contacts and lists, with or without can_view."
+
+CACL_VICTIM=$(cacl_contact "$CACL_BOOK" "ACL Victim")
+CODE=$(cacl_share "$CACL_BOOK" true true true false true)
+cacl_as_2 "DELETE a contact without can_erase_objects" "403" DELETE "addressbooks/$CACL_BOOK/contacts/$CACL_VICTIM"
+cacl_as_2 "DELETE a list without can_erase_objects" "403" DELETE "addressbooks/$CACL_BOOK/lists/$CACL_LIST"
+CODE=$(cacl_share "$CACL_BOOK" false false false true true)
+cacl_as_2 "DELETE a contact with can_erase_objects alone (no can_view)" "200" DELETE "addressbooks/$CACL_BOOK/contacts/$CACL_VICTIM"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_VICTIM" -H "$H_AUTH")
+check_code "the contact is gone for USER" "$CODE" "404"
+CACL_VICTIM=$(cacl_contact "$CACL_BOOK" "ACL Victim erased")
+CODE=$(cacl_share "$CACL_BOOK" true false false true true)
+cacl_as_2 "DELETE a contact with can_erase_objects" "200" DELETE "addressbooks/$CACL_BOOK/contacts/$CACL_VICTIM"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_VICTIM" -H "$H_AUTH")
+check_code "the contact is gone for USER" "$CODE" "404"
+cacl_as_2 "DELETE a list with can_erase_objects" "200" DELETE "addressbooks/$CACL_BOOK/lists/$CACL_LIST"
+
+
+step "S8. Sharing - the address book itself"
+info "LOGIN_2 names the shared book for itself only; its description and its deletion stay its owner's, whatever the rights."
+
+CODE=$(cacl_share "$CACL_BOOK" true true true true true)
+cacl_as_2 "rename the shared book (own name)" "200" PATCH "addressbooks/$CACL_BOOK" '{"name": "Book of USER"}'
+check_field ".data.name" "Book of USER"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH")
+check_field ".data.name" "ACL Book"
+cacl_as_2 "change the description of the shared book" "403" PATCH "addressbooks/$CACL_BOOK" '{"description": "taken"}'
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH")
+check_field ".data.description" "ACL notes"
+cacl_as_2 "DELETE the book of USER as LOGIN_2" "403" DELETE "addressbooks/$CACL_BOOK"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH")
+check_code "the book still exists for USER" "$CODE" "200"
+
+
+step "S9. Sharing - anyone in the domain"
+info "A share to anyone reaches every user of the domain of USER (LOGIN_3 here)."
+
+CODE=$(req -X PUT "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"subscribe\": true,
+          \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": false,
+                      \"can_erase_objects\": false}},
+         {\"user_class\": \"anyone\",
+          \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": false,
+                      \"can_erase_objects\": false}}]")
+check_code "PUT share (LOGIN_2 and anyone can_view)" "$CODE" "200"
+CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_3")
+[ "$(cacl_books "$CACL_BOOK")" = "1" ] && ok "offered to LOGIN_3 through anyone" || fail "not offered to LOGIN_3 through anyone"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_AUTH_3")
+check_code "LOGIN_3 reads the contact through anyone" "$CODE" "200"
+CODE=$(req -X PATCH "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_JSON" -H "$H_AUTH_3" -d '{"display_name": "ACL Taken"}')
+check_code "LOGIN_3 edits through a view-only anyone" "$CODE" "403"
+
+
+step "S10. Sharing - revocation"
+info "Once its share is removed, LOGIN_2 reaches nothing of the book, and its subscription no longer lists it."
+
+CODE=$(req -X PUT "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH" -d '[]')
+check_code "PUT share (none left)" "$CODE" "200"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
+check_count "shares after revocation" ".data" "0"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_AUTH_2")
+check_code "GET a contact after revocation" "$CODE" "404"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH_2")
+check_code "GET the book after revocation" "$CODE" "404"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /addressbooks of LOGIN_2" || fail "still in /addressbooks of LOGIN_2"
+CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /shared-addressbooks of LOGIN_2" || fail "still offered to LOGIN_2"
+
+
+step "S11. Sharing - deleting a shared address book"
+info "USER deletes a book shared with LOGIN_2 (subscribed) and with anyone: the shares and the subscription go with it."
+
+CODE=$(req -X PUT "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"subscribe\": true,
+          \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": false,
+                      \"can_erase_objects\": false}},
+         {\"user_class\": \"anyone\",
+          \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": false,
+                      \"can_erase_objects\": false}}]")
+check_code "PUT share (LOGIN_2 subscribed, anyone)" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH")
+check_code "DELETE the shared book" "$CODE" "200"
+check_error "DELETE the shared book error_code"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /addressbooks of LOGIN_2" || fail "still in /addressbooks of LOGIN_2"
+CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_3")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "no longer offered through anyone" || fail "still offered through anyone"
+CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
+check_code "GET share of the deleted book" "$CODE" "404"
 
 
 step "20. Cleanup (DELETE)"

@@ -104,6 +104,15 @@ TEST COVERAGE:
         d. GET /reminders?lookahead=30 extends window
         e. Future event reminder not active
         f. Delete event -> reminders disappear
+  S   Sharing and ACL (cross-account, LOGIN_1 shares with LOGIN_2, LOGIN_3 without share):
+        a. Share management by the owner (PATCH, PUT, POST), refused to the others
+        b. Discovery (/shared-calendars) and subscription (/calendars)
+        c. Reading by visibility class: view-all, view-date-time (masked), none (hidden),
+           in the listings and by key, events and tasks
+        d. Writing: modify on the class, create and erase flags, a class seen whole
+        e. Answering the invitations of the owner (respond-to)
+        f. The calendar itself: own name, color and deletion kept to the owner
+        g. Anyone in the domain, revocation, deletion of a shared calendar
 EOF
     exit 0
 }
@@ -3243,6 +3252,431 @@ if open_mail_by_subject "$H_AUTH" "$SUBJ" >/dev/null; then
 else
     fail "out-of-order reply never reached the organizer INBOX"
 fi
+
+
+# -- SHARING AND ACL -----------------------------------------------------------
+#
+# LOGIN_1 owns the calendar, LOGIN_2 is the user it is shared with, LOGIN_3 has no share of its own. A share gives a
+# level per visibility class of the events: none hides an event, view-date-time masks it ("Busy", no details),
+# view-all shows it whole, respond-to also answers the invitations of the owner, modify also writes it. Creating
+# and deleting need their own flag. Every case asserts the behaviour the rights require: writing over or deleting
+# an event the user sees masked, creating in a class it does not see whole and answering a masked invitation are
+# refused, and an event read by its key is masked as in the listings. The domain of LOGIN_1 must allow the calendar
+# shares to users and to anyone: "calendar" left out of SOGO_D_FOLDER_DISABLE_SHARING and
+# SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH.
+
+ACL_FROM="2037-09-01T00:00:00Z"
+ACL_TO="2037-09-30T23:59:59Z"
+ACL_BUSY="Busy"
+ACL_LIST=$(mktemp)
+# Every temporary file of the run, the export one included: an EXIT trap replaces the previous one
+trap 'rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST"' EXIT
+
+# Replaces every share of a calendar of LOGIN_1 by one for LOGIN_2 and prints the HTTP code:
+# acl_share <calendar> <public> <confidential> <private> <can_create> <can_erase> [subscribe]
+acl_share() {
+    req -X PUT "$BASE/calendars/$1/share" -H "$H_JSON" -H "$H_AUTH" \
+        -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"subscribe\": ${7:-false},
+              \"rights\": {\"public\": \"$2\", \"confidential\": \"$3\", \"private\": \"$4\",
+                          \"can_create_objects\": $5, \"can_erase_objects\": $6}}]"
+}
+
+# Creates an event of LOGIN_1 and prints its key: acl_event <calendar> <title> <visibility> <day> [more JSON fields]
+acl_event() {
+    req -X POST "$BASE/calendars/$1/events" -H "$H_JSON" -H "$H_AUTH" \
+        -d "{\"title\": \"$2\", \"description\": \"$2 notes\", \"location\": \"$2 room\", \"visibility\": \"$3\",
+             \"date_start\": \"2037-09-$4T09:00:00Z\", \"date_end\": \"2037-09-$4T10:00:00Z\"${5:+, $5}}" > /dev/null
+    extract '.data.key'
+}
+
+# Saves the events (or tasks) LOGIN_2 lists, for acl_listed: acl_list <label> <path and query>
+acl_list() {
+    CODE=$(req "$BASE/$2" -H "$H_AUTH_2")
+    check_code "$1" "$CODE" "200"
+    cp "$TMPFILE" "$ACL_LIST"
+}
+
+# Checks how the last saved listing shows an object: acl_listed <label> <key> <title> <full|masked|hidden>
+acl_listed() {
+    local want got
+    case "$4" in full) want="$3" ;; masked) want="$ACL_BUSY" ;; *) want="ABSENT" ;; esac
+    got=$(jq -r --arg k "$2" \
+        '[((.data.events // []) + (.data.tasks // []))[] | select(.key == $k)] | if length == 0 then "ABSENT" else .[0].title end' \
+        "$ACL_LIST")
+    [ "$got" = "$want" ] && ok "$1: listed as '$want'" || fail "$1: listed as '$got', expected '$want'"
+}
+
+# Checks what LOGIN_2 reads of an object by its key: acl_by_key <label> <events|tasks> <key> <title> <full|masked|hidden>
+acl_by_key() {
+    CODE=$(req "$BASE/$2/$3" -H "$H_AUTH_2")
+    case "$5" in
+        full)
+            check_code "$1: GET by key" "$CODE" "200"
+            check_field ".data.title" "$4"
+            check_field ".data.description" "$4 notes"
+            ;;
+        masked)
+            check_code "$1: GET by key" "$CODE" "200"
+            check_field ".data.title" "$ACL_BUSY"
+            [ -z "$(extract '.data.description')$(extract '.data.location')" ] \
+                && ok "$1: details masked by key" || fail "$1: details exposed by key"
+            ;;
+        *)
+            check_code "$1: GET by key" "$CODE" "404"
+            ;;
+    esac
+}
+
+# Sends a request as LOGIN_2 and checks its HTTP code: acl_as_2 <label> <code> <method> <path> [JSON body]
+acl_as_2() {
+    if [ -n "${5:-}" ]; then
+        CODE=$(req -X "$3" "$BASE/$4" -H "$H_JSON" -H "$H_AUTH_2" -d "$5")
+    else
+        CODE=$(req -X "$3" "$BASE/$4" -H "$H_AUTH_2")
+    fi
+    check_code "$1" "$CODE" "$2"
+}
+
+# Number of calendars of a key in the last calendar listing: acl_calendars <key>
+acl_calendars() { body | jq -r --arg k "$1" '[.data.calendars[]? | select(.key == $k)] | length'; }
+
+
+step "S1. Sharing - setup"
+info "LOGIN_1 creates the shared calendar: one event per visibility class, two invitations LOGIN_3 sent to LOGIN_1 (public, private) and one task per class kept apart (public, private)."
+
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_AUTH" -d '{"name": "ACL Shared", "color": "#10B981"}')
+check_code "POST /calendars (ACL Shared)" "$CODE" "201"
+ACL_CAL=$(extract '.data.key')
+ACL_PUB=$(acl_event "$ACL_CAL" "ACL public" "public" "02")
+ACL_CONF=$(acl_event "$ACL_CAL" "ACL confidential" "confidential" "03")
+ACL_PRIV=$(acl_event "$ACL_CAL" "ACL private" "private" "04")
+ACL_INVITE="\"organizer\": {\"email\": \"$LOGIN_3\"}, \"attendees\": [{\"email\": \"$LOGIN_1\", \"status\": \"needs-action\"}]"
+ACL_INV_PUB=$(acl_event "$ACL_CAL" "ACL invitation public" "public" "05" "$ACL_INVITE")
+ACL_INV_PRIV=$(acl_event "$ACL_CAL" "ACL invitation private" "private" "06" "$ACL_INVITE")
+for ACL_TASK_CLASS in public private; do
+    CODE=$(req -X POST "$BASE/calendars/$ACL_CAL/tasks" -H "$H_JSON" -H "$H_AUTH" \
+        -d "{\"title\": \"ACL task $ACL_TASK_CLASS\", \"description\": \"ACL task $ACL_TASK_CLASS notes\",
+             \"visibility\": \"$ACL_TASK_CLASS\", \"date_due\": \"2037-09-20T17:00:00Z\"}")
+    check_code "POST /tasks (ACL task $ACL_TASK_CLASS)" "$CODE" "201"
+    [ "$ACL_TASK_CLASS" = "public" ] && ACL_TASK_PUB=$(extract '.data.key') || ACL_TASK_PRIV=$(extract '.data.key')
+done
+for ACL_KEY in "$ACL_CAL" "$ACL_PUB" "$ACL_CONF" "$ACL_PRIV" "$ACL_INV_PUB" "$ACL_INV_PRIV" "$ACL_TASK_PUB" "$ACL_TASK_PRIV"; do
+    [ -n "$ACL_KEY" ] || { fail "ACL setup: an object was not created"; exit 1; }
+done
+ok "ACL calendar, events, invitations and tasks created"
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
+[ "$(extract '.error_code')" = "S000626" ] \
+    && fail "calendar sharing is disabled for the domain of LOGIN_1 (SOGO_D_FOLDER_DISABLE_SHARING): the sharing steps cannot pass" \
+    || ok "calendar sharing enabled for the domain of LOGIN_1"
+
+
+step "S2. Sharing - management by the owner"
+info "LOGIN_1 lists, grants (PATCH), replaces (PUT: the users left out lose their share) and grants full rights (POST). Sharing with oneself is refused; LOGIN_2 manages no share of a calendar it does not own; LOGIN_3, without share, does not see it."
+
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
+check_code "GET share of a new calendar" "$CODE" "200"
+check_count "shares of a new calendar" ".data" "0"
+
+CODE=$(req -X PATCH "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\",
+          \"rights\": {\"public\": \"view-all\", \"confidential\": \"view-date-time\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+check_code "PATCH share (grant LOGIN_2)" "$CODE" "200"
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
+check_count "shares after the grant" ".data" "1"
+check_field ".data[0].uid" "$LOGIN_2"
+check_field ".data[0].rights.public" "view-all"
+check_field ".data[0].rights.confidential" "view-date-time"
+check_field ".data[0].rights.private" "none"
+
+CODE=$(req -X PATCH "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_1\", \"uid\": \"$LOGIN_1\", \"user_class\": \"user\",
+          \"rights\": {\"public\": \"view-all\", \"confidential\": \"none\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+check_code "PATCH share with the owner itself" "$CODE" "400"
+check_error_code "share with oneself" "S001102"
+
+acl_as_2 "GET share as LOGIN_2 (not the owner)" "403" GET "calendars/$ACL_CAL/share"
+acl_as_2 "PATCH share as LOGIN_2" "403" PATCH "calendars/$ACL_CAL/share" \
+    "[{\"c_email\": \"$LOGIN_3\", \"uid\": \"$LOGIN_3\", \"user_class\": \"user\", \"rights\": {\"public\": \"modify\", \"confidential\": \"modify\", \"private\": \"modify\", \"can_create_objects\": true, \"can_erase_objects\": true}}]"
+acl_as_2 "PUT share as LOGIN_2" "403" PUT "calendars/$ACL_CAL/share" "[]"
+acl_as_2 "POST share as LOGIN_2" "403" POST "calendars/$ACL_CAL/share" \
+    "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"rights\": {\"public\": \"modify\", \"confidential\": \"modify\", \"private\": \"modify\", \"can_create_objects\": true, \"can_erase_objects\": true}}]"
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH_3")
+check_code "GET share as LOGIN_3 (no share)" "$CODE" "404"
+
+CODE=$(req -X PUT "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_3\", \"uid\": \"$LOGIN_3\", \"user_class\": \"user\",
+          \"rights\": {\"public\": \"view-all\", \"confidential\": \"none\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+check_code "PUT share (LOGIN_3 only)" "$CODE" "200"
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
+check_count "shares after PUT" ".data" "1"
+check_field ".data[0].uid" "$LOGIN_3"
+
+CODE=$(req -X POST "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\",
+          \"rights\": {\"public\": \"none\", \"confidential\": \"none\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+check_code "POST share (full rights to LOGIN_2)" "$CODE" "200"
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
+check_count "shares after POST (LOGIN_3 kept)" ".data" "2"
+ACL_FULL=$(body | jq -r --arg u "$LOGIN_2" '.data[]? | select(.uid == $u) | .rights | "\(.public) \(.confidential) \(.private) \(.can_create_objects) \(.can_erase_objects)"')
+[ "$ACL_FULL" = "modify modify modify true true" ] && ok "POST grants modify everywhere, create and erase" \
+    || fail "POST granted '$ACL_FULL'"
+
+
+step "S3. Sharing - discovery and subscription"
+info "A calendar shared with LOGIN_2 is offered in /shared-calendars, and in /calendars once LOGIN_2 subscribes to it (or when the share subscribes it). LOGIN_3, without share, neither finds it nor reaches its objects."
+
+CODE=$(acl_share "$ACL_CAL" view-all none none false false)
+check_code "share view-all on public, not subscribed" "$CODE" "200"
+
+CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_2")
+check_code "GET /shared-calendars (LOGIN_2)" "$CODE" "200"
+[ "$(acl_calendars "$ACL_CAL")" = "1" ] && ok "shared calendar offered to LOGIN_2" || fail "shared calendar not offered to LOGIN_2"
+[ "$(body | jq -r --arg k "$ACL_CAL" '.data.calendars[]? | select(.key == $k) | .subscribed')" = "false" ] \
+    && ok "offered as not subscribed" || fail "offered as subscribed before subscribing"
+CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "not listed in /calendars before subscribing" || fail "listed in /calendars without a subscription"
+
+CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_3")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "not offered to LOGIN_3" || fail "offered to LOGIN_3 without share"
+CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH_3")
+check_code "GET the calendar as LOGIN_3" "$CODE" "404"
+CODE=$(req "$BASE/events/$ACL_PUB" -H "$H_AUTH_3")
+check_code "GET an event as LOGIN_3" "$CODE" "404"
+CODE=$(req -X PUT "$BASE/shared-calendars/$ACL_CAL" -H "$H_JSON" -H "$H_AUTH_3" -d '{"subscribe": 1}')
+check_code_in "LOGIN_3 subscribes to a calendar not shared with it" "$CODE" "403" "404"
+
+acl_as_2 "LOGIN_2 subscribes" "200" PUT "shared-calendars/$ACL_CAL" '{"subscribe": 1}'
+check_field ".data.subscribed" "true"
+CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "1" ] && ok "listed in /calendars once subscribed" || fail "not listed once subscribed"
+check_field "(.data.calendars[]? | select(.key == \"$ACL_CAL\") | .rights.public)" "view-all"
+acl_as_2 "LOGIN_2 unsubscribes" "200" PUT "shared-calendars/$ACL_CAL" '{"subscribe": 0}'
+CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /calendars once unsubscribed" || fail "still listed once unsubscribed"
+
+CODE=$(acl_share "$ACL_CAL" view-all none none false false true)
+check_code "share subscribing LOGIN_2" "$CODE" "200"
+CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "1" ] && ok "a share with subscribe lists the calendar at once" || fail "a share with subscribe did not subscribe"
+
+
+# Checks what LOGIN_2 reads of the three events, in the calendar, by key and among all its calendars:
+# acl_read <label> <public state> <confidential state> <private state>
+acl_read() {
+    acl_list "$1: list the shared calendar" "calendars/$ACL_CAL/events?start_date_time=$ACL_FROM&end_date_time=$ACL_TO"
+    acl_listed "$1, public" "$ACL_PUB" "ACL public" "$2"
+    acl_listed "$1, confidential" "$ACL_CONF" "ACL confidential" "$3"
+    acl_listed "$1, private" "$ACL_PRIV" "ACL private" "$4"
+    acl_list "$1: list every calendar" "events?start_date_time=$ACL_FROM&end_date_time=$ACL_TO"
+    acl_listed "$1, public, every calendar" "$ACL_PUB" "ACL public" "$2"
+    acl_listed "$1, confidential, every calendar" "$ACL_CONF" "ACL confidential" "$3"
+    acl_listed "$1, private, every calendar" "$ACL_PRIV" "ACL private" "$4"
+    acl_by_key "$1, public" events "$ACL_PUB" "ACL public" "$2"
+    acl_by_key "$1, confidential" events "$ACL_CONF" "ACL confidential" "$3"
+    acl_by_key "$1, private" events "$ACL_PRIV" "ACL private" "$4"
+}
+
+step "S4. Sharing - reading, by visibility class"
+info "Three shares, each level on each class once: view-all shows an event whole, view-date-time masks it, none hides it, in the listings and by key."
+
+CODE=$(acl_share "$ACL_CAL" view-all view-date-time none false false true)
+check_code "share A (public view-all, confidential view-date-time, private none)" "$CODE" "200"
+acl_read "share A" full masked hidden
+CODE=$(acl_share "$ACL_CAL" view-date-time none view-all false false true)
+check_code "share B (public view-date-time, confidential none, private view-all)" "$CODE" "200"
+acl_read "share B" masked hidden full
+CODE=$(acl_share "$ACL_CAL" none view-all view-date-time false false true)
+check_code "share C (public none, confidential view-all, private view-date-time)" "$CODE" "200"
+acl_read "share C" hidden full masked
+CODE=$(acl_share "$ACL_CAL" respond-to modify none false false true)
+check_code "share D (public respond-to, confidential modify)" "$CODE" "200"
+acl_read "share D" full full hidden
+
+
+step "S5. Sharing - reading tasks, by visibility class"
+info "A task follows the same rules as an event: public view-all shows it, private view-date-time masks it."
+
+CODE=$(acl_share "$ACL_CAL" view-all none view-date-time false false true)
+check_code "share (public view-all, private view-date-time)" "$CODE" "200"
+acl_list "list the tasks of the shared calendar" "calendars/$ACL_CAL/tasks?start_date_time=$ACL_FROM&end_date_time=$ACL_TO"
+acl_listed "task, public" "$ACL_TASK_PUB" "ACL task public" full
+acl_listed "task, private" "$ACL_TASK_PRIV" "ACL task private" masked
+acl_by_key "task, public" tasks "$ACL_TASK_PUB" "ACL task public" full
+acl_by_key "task, private" tasks "$ACL_TASK_PRIV" "ACL task private" masked
+CODE=$(acl_share "$ACL_CAL" view-all none none false false true)
+check_code "share (private none)" "$CODE" "200"
+acl_by_key "task, private none" tasks "$ACL_TASK_PRIV" "ACL task private" hidden
+
+
+step "S6. Sharing - modifying, by level"
+info "Only modify on the class of the event writes it: each level below is refused, and modify on another class does not open a class the user sees masked, view-all or hidden."
+
+ACL_DAY=10
+for ACL_LEVEL in none view-date-time view-all respond-to modify; do
+    CODE=$(acl_share "$ACL_CAL" "$ACL_LEVEL" none none false false true)
+    ACL_VICTIM=$(acl_event "$ACL_CAL" "ACL write $ACL_LEVEL" "public" "$ACL_DAY")
+    [ "$ACL_LEVEL" = "modify" ] && ACL_WANT=200 || ACL_WANT=403
+    acl_as_2 "PATCH a public event with public $ACL_LEVEL" "$ACL_WANT" PATCH "events/$ACL_VICTIM" '{"title": "ACL written"}'
+done
+CODE=$(req "$BASE/events/$ACL_VICTIM" -H "$H_AUTH")
+check_field ".data.title" "ACL written"
+for ACL_LEVEL in none view-date-time view-all respond-to; do
+    CODE=$(acl_share "$ACL_CAL" modify none "$ACL_LEVEL" false false true)
+    ACL_VICTIM=$(acl_event "$ACL_CAL" "ACL keep $ACL_LEVEL" "private" "$ACL_DAY")
+    acl_as_2 "PATCH a private event with public modify, private $ACL_LEVEL" "403" PATCH "events/$ACL_VICTIM" '{"title": "ACL written"}'
+    CODE=$(req "$BASE/events/$ACL_VICTIM" -H "$H_AUTH")
+    check_field ".data.title" "ACL keep $ACL_LEVEL"
+done
+CODE=$(acl_share "$ACL_CAL" modify none view-all false false true)
+ACL_VICTIM=$(acl_event "$ACL_CAL" "ACL move" "public" "$ACL_DAY")
+acl_as_2 "PATCH a public event into private (view-all only)" "403" PATCH "events/$ACL_VICTIM" '{"visibility": "private"}'
+CODE=$(acl_share "$ACL_CAL" none none modify false false true)
+ACL_VICTIM=$(acl_event "$ACL_CAL" "ACL private modify" "private" "$ACL_DAY")
+acl_as_2 "PATCH a private event with private modify" "200" PATCH "events/$ACL_VICTIM" '{"title": "ACL written"}'
+
+
+step "S7. Sharing - modifying tasks"
+info "A task is written only with modify on its class."
+
+CODE=$(acl_share "$ACL_CAL" modify none view-all false false true)
+acl_as_2 "PATCH a private task with public modify, private view-all" "403" PATCH "tasks/$ACL_TASK_PRIV" '{"title": "ACL written"}'
+CODE=$(acl_share "$ACL_CAL" none none modify false false true)
+acl_as_2 "PATCH a private task with private modify" "200" PATCH "tasks/$ACL_TASK_PRIV" '{"percent_complete": 50}'
+
+
+step "S8. Sharing - creating"
+info "Creating needs can_create_objects and the class of the new event seen whole (view-all or more)."
+
+ACL_NEW="\"date_start\": \"2037-09-12T09:00:00Z\", \"date_end\": \"2037-09-12T10:00:00Z\""
+CODE=$(acl_share "$ACL_CAL" modify modify modify false true true)
+acl_as_2 "POST an event without can_create_objects" "403" POST "calendars/$ACL_CAL/events" "{\"title\": \"ACL new\", \"visibility\": \"public\", $ACL_NEW}"
+CODE=$(acl_share "$ACL_CAL" view-all none none true false true)
+acl_as_2 "POST a public event, public view-all" "201" POST "calendars/$ACL_CAL/events" "{\"title\": \"ACL new public\", \"visibility\": \"public\", $ACL_NEW}"
+CODE=$(acl_share "$ACL_CAL" modify none none true false true)
+acl_as_2 "POST a private event, private none" "403" POST "calendars/$ACL_CAL/events" "{\"title\": \"ACL new private\", \"visibility\": \"private\", $ACL_NEW}"
+CODE=$(acl_share "$ACL_CAL" modify none view-date-time true false true)
+acl_as_2 "POST a private event, private view-date-time" "403" POST "calendars/$ACL_CAL/events" "{\"title\": \"ACL new private\", \"visibility\": \"private\", $ACL_NEW}"
+CODE=$(acl_share "$ACL_CAL" view-all none none true false true)
+acl_as_2 "POST a private task, private none" "403" POST "calendars/$ACL_CAL/tasks" '{"title": "ACL new task", "visibility": "private", "date_due": "2037-09-21T17:00:00Z"}'
+acl_as_2 "POST a public task, public view-all" "201" POST "calendars/$ACL_CAL/tasks" '{"title": "ACL new task", "visibility": "public", "date_due": "2037-09-21T17:00:00Z"}'
+
+
+step "S9. Sharing - deleting"
+info "Deleting needs can_erase_objects and the class of the event seen whole: an event shown masked or hidden is never deleted."
+
+ACL_DAY=14
+for ACL_CASE in "modify false 403" "view-all true 200" "modify true 200" "view-date-time true 403" "none true 403"; do
+    set -- $ACL_CASE
+    CODE=$(acl_share "$ACL_CAL" "$1" none none false "$2" true)
+    ACL_VICTIM=$(acl_event "$ACL_CAL" "ACL delete $1 $2" "public" "$ACL_DAY")
+    acl_as_2 "DELETE a public event with public $1, can_erase_objects $2" "$3" DELETE "events/$ACL_VICTIM"
+    CODE=$(req "$BASE/events/$ACL_VICTIM" -H "$H_AUTH")
+    [ "$3" = "200" ] && ACL_WANT=404 || ACL_WANT=200
+    check_code "the event as its owner after the DELETE" "$CODE" "$ACL_WANT"
+done
+CODE=$(acl_share "$ACL_CAL" view-all none none false true true)
+acl_as_2 "DELETE a private task, private none" "403" DELETE "tasks/$ACL_TASK_PRIV"
+
+
+step "S10. Sharing - answering the invitations of the owner"
+info "respond-to on the class of an invitation answers it for LOGIN_1, its attendee; view-all does not, nor respond-to on another class than the one of the invitation."
+
+CODE=$(acl_share "$ACL_CAL" view-all none none false false true)
+acl_as_2 "answer a public invitation, public view-all" "403" POST "events/$ACL_INV_PUB/attendance" '{"status": "accepted", "sequence": 0}'
+CODE=$(acl_share "$ACL_CAL" respond-to none none false false true)
+acl_as_2 "answer a public invitation, public respond-to" "200" POST "events/$ACL_INV_PUB/attendance" '{"status": "accepted", "sequence": 0}'
+CODE=$(req "$BASE/events/$ACL_INV_PUB" -H "$H_AUTH")
+check_field "(.data.attendees[]? | select(.email == \"$LOGIN_1\") | .status)" "accepted"
+CODE=$(acl_share "$ACL_CAL" modify none none false false true)
+acl_as_2 "answer a public invitation, public modify" "200" POST "events/$ACL_INV_PUB/attendance" '{"status": "tentative", "sequence": 0}'
+CODE=$(acl_share "$ACL_CAL" respond-to none view-date-time false false true)
+acl_as_2 "answer a private invitation, private view-date-time" "403" POST "events/$ACL_INV_PRIV/attendance" '{"status": "accepted", "sequence": 0}'
+CODE=$(req "$BASE/events/$ACL_INV_PRIV" -H "$H_AUTH")
+check_field "(.data.attendees[]? | select(.email == \"$LOGIN_1\") | .status)" "needs-action"
+
+
+step "S11. Sharing - the calendar itself"
+info "LOGIN_2 names the shared calendar for itself only; its color and description stay its owner's, and it cannot delete the calendar of LOGIN_1."
+
+CODE=$(acl_share "$ACL_CAL" modify modify modify true true true)
+acl_as_2 "rename the shared calendar (own name)" "200" PATCH "calendars/$ACL_CAL" '{"name": "Agenda of LOGIN_1"}'
+check_field ".data.name" "Agenda of LOGIN_1"
+CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH")
+check_field ".data.name" "ACL Shared"
+acl_as_2 "change the color of the shared calendar" "403" PATCH "calendars/$ACL_CAL" '{"color": "#000000"}'
+acl_as_2 "change the description of the shared calendar" "403" PATCH "calendars/$ACL_CAL" '{"description": "taken"}'
+CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH")
+check_field ".data.color" "#10B981"
+
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_AUTH" -d '{"name": "ACL Throwaway"}')
+ACL_THROW=$(extract '.data.key')
+CODE=$(acl_share "$ACL_THROW" modify modify modify true true true)
+acl_as_2 "DELETE the calendar of LOGIN_1 as LOGIN_2" "403" DELETE "calendars/$ACL_THROW"
+CODE=$(req "$BASE/calendars/$ACL_THROW" -H "$H_AUTH")
+check_code "the calendar still exists for LOGIN_1" "$CODE" "200"
+req -X DELETE "$BASE/calendars/$ACL_THROW" -H "$H_AUTH" > /dev/null
+
+
+step "S12. Sharing - anyone in the domain"
+info "A share to anyone reaches every user of the domain of LOGIN_1 (LOGIN_3 here); the share of a user wins over it."
+
+CODE=$(req -X PUT "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"subscribe\": true,
+          \"rights\": {\"public\": \"view-all\", \"confidential\": \"none\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}},
+         {\"user_class\": \"anyone\",
+          \"rights\": {\"public\": \"view-date-time\", \"confidential\": \"none\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+check_code "PUT share (LOGIN_2 view-all, anyone view-date-time)" "$CODE" "200"
+CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_3")
+[ "$(acl_calendars "$ACL_CAL")" = "1" ] && ok "offered to LOGIN_3 through anyone" || fail "not offered to LOGIN_3 through anyone"
+CODE=$(req "$BASE/events/$ACL_PUB" -H "$H_AUTH_3")
+check_code "LOGIN_3 reads the public event by key" "$CODE" "200"
+check_field ".data.title" "$ACL_BUSY"
+acl_by_key "the share of LOGIN_2 wins over anyone" events "$ACL_PUB" "ACL public" full
+
+
+step "S13. Sharing - revocation"
+info "Once its share is removed, LOGIN_2 reaches nothing of the calendar, and its subscription no longer lists it."
+
+CODE=$(req -X PUT "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" -d '[]')
+check_code "PUT share (none left)" "$CODE" "200"
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
+check_count "shares after revocation" ".data" "0"
+CODE=$(req "$BASE/events/$ACL_PUB" -H "$H_AUTH_2")
+check_code "GET an event after revocation" "$CODE" "404"
+CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH_2")
+check_code "GET the calendar after revocation" "$CODE" "404"
+CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /calendars of LOGIN_2" || fail "still in /calendars of LOGIN_2"
+CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /shared-calendars of LOGIN_2" || fail "still offered to LOGIN_2"
+
+
+step "S14. Sharing - deleting a shared calendar"
+info "LOGIN_1 deletes a calendar shared with LOGIN_2 (subscribed) and with anyone: the shares and the subscription go with it."
+
+CODE=$(req -X PUT "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" \
+    -d "[{\"c_email\": \"$LOGIN_2\", \"uid\": \"$LOGIN_2\", \"user_class\": \"user\", \"subscribe\": true,
+          \"rights\": {\"public\": \"view-all\", \"confidential\": \"none\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}},
+         {\"user_class\": \"anyone\",
+          \"rights\": {\"public\": \"view-all\", \"confidential\": \"none\", \"private\": \"none\",
+                      \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+check_code "PUT share (LOGIN_2 subscribed, anyone)" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/calendars/$ACL_CAL" -H "$H_AUTH")
+check_code "DELETE the shared calendar" "$CODE" "200"
+check_error "DELETE the shared calendar error_code"
+CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /calendars of LOGIN_2" || fail "still in /calendars of LOGIN_2"
+CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_3")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "no longer offered through anyone" || fail "still offered through anyone"
+CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
+check_code "GET share of the deleted calendar" "$CODE" "404"
 
 
 step "67. Delete - LOGIN_2 and LOGIN_3 freebusy events and calendars"
