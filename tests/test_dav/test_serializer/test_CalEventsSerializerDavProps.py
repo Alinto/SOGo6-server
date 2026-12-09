@@ -3,9 +3,11 @@
 from datetime import datetime, timezone
 
 from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.DavText import DavText
 from app.module.calendar.model.CalEvent import CalEvent
 
-GETETAG = "{DAV:}getetag"
+GETETAG = DavName(namespace="DAV:", name="getetag")
 UPDATED_AT = datetime(2026, 11, 27, 9, tzinfo=timezone.utc)
 
 
@@ -30,8 +32,9 @@ def _etag(rows):
 
 def test_content_type_and_quoted_etag():
     properties = CalEventsSerializerDavProps().serialize([_row("k-master")]).values
-    assert properties["{DAV:}getcontenttype"] == "text/calendar; charset=utf-8"
-    assert properties[GETETAG].startswith('"') and properties[GETETAG].endswith('"')
+    assert properties[DavName(namespace="DAV:", name="getcontenttype")] == DavText(value="text/calendar; charset=utf-8")
+    etag = properties[GETETAG].value
+    assert etag.startswith('"') and etag.endswith('"')
 
 
 def test_etag_changes_with_the_content_within_the_same_second():

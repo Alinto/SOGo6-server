@@ -3,6 +3,7 @@
 import pytest
 
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.serializer.PropfindRequestDeserializerXml import PropfindRequestDeserializerXml
 from app.utils import errors as err
@@ -27,7 +28,10 @@ def test_prop():
     )
     assert _deserializer.deserialize(body) == PropfindRequest(
         kind=PropfindKind.PROP,
-        props=("{DAV:}displayname", "{urn:ietf:params:xml:ns:caldav}calendar-home-set"),
+        props=(
+            DavName(namespace="DAV:", name="displayname"),
+            DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-home-set"),
+        ),
     )
 
 
@@ -43,19 +47,21 @@ def test_allprop_with_include():
         b"</propfind>"
     )
     assert _deserializer.deserialize(body) == PropfindRequest(
-        kind=PropfindKind.ALLPROP, props=("{urn:ietf:params:xml:ns:caldav}calendar-home-set",)
+        kind=PropfindKind.ALLPROP, props=(DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-home-set"),)
     )
 
 
 def test_unknown_elements_ignored():
     body = b'<propfind xmlns="DAV:" xmlns:X="urn:example"><X:unknown/><prop><displayname/></prop></propfind>'
-    assert _deserializer.deserialize(body) == PropfindRequest(kind=PropfindKind.PROP, props=("{DAV:}displayname",))
+    assert _deserializer.deserialize(body) == PropfindRequest(
+        kind=PropfindKind.PROP, props=(DavName(namespace="DAV:", name="displayname"),)
+    )
 
 
 def test_body_larger_than_a_chunk():
     body = b'<propfind xmlns="DAV:"><prop>' + b"<displayname/>" * 1000 + b"</prop></propfind>"
     assert _deserializer.deserialize(body) == PropfindRequest(
-        kind=PropfindKind.PROP, props=("{DAV:}displayname",) * 1000
+        kind=PropfindKind.PROP, props=(DavName(namespace="DAV:", name="displayname"),) * 1000
     )
 
 

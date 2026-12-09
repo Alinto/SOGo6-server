@@ -4,6 +4,7 @@ import pytest
 
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.ExpandPropertyRequest import ExpandPropertyRequest
 from app.manager.dav.protocol.model.FreeBusyQueryRequest import FreeBusyQueryRequest
 from app.manager.dav.protocol.serializer.DavReportRequestDeserializerXml import DavReportRequestDeserializerXml
@@ -24,7 +25,7 @@ def test_calendar_multiget():
     body = b"<C:calendar-multiget " + XMLNS + b"><D:href>/a.ics</D:href></C:calendar-multiget>"
     report = _deserialize(body)
     assert isinstance(report, CalendarMultigetRequest)
-    assert report.hrefs == ("/a.ics",)
+    assert report.hrefs == (DavHref(path="/a.ics"),)
 
 
 def test_calendar_query():

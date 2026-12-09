@@ -19,20 +19,24 @@ from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 from app.manager.dav.protocol.model.ExpandProperty import ExpandProperty
 from app.manager.dav.protocol.model.ExpandPropertyRequest import ExpandPropertyRequest
 from app.manager.dav.protocol.model.FreeBusyQueryRequest import FreeBusyQueryRequest
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
+from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 CALENDAR = "/dav/alice@example.org/Calendar/personal/"
-GETETAG = "{DAV:}getetag"
-CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+GETETAG = DavName(namespace="DAV:", name="getetag")
+CALENDAR_DATA = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-data")
 
 
 class FakeObject(DavCalendarObjectResource):
@@ -47,7 +51,7 @@ class FakeObject(DavCalendarObjectResource):
         return "BEGIN:VCALENDAR"
 
     def prop_response(self, propfind, extra=None):
-        return DavPropResponse(href=self.path, found={GETETAG: '"v1"', **(extra or {})})
+        return DavPropResponse(href=DavHref(path=self.path), found={GETETAG: DavText(value='"v1"'), **(extra or {})})
 
 
 class FakeCalendar:
@@ -67,10 +71,10 @@ class FakeCalendar:
     def has_content(self):
         return False
 
-    def resources_named(self, paths):
+    def resources_named(self, hrefs):
         # As DavCalendarResource: the objects only, never the calendar itself
-        self.named.append(paths)
-        return {member.path: member for member in self.members if member.path in paths}
+        self.named.append(hrefs)
+        return {member.path: member for member in self.members if DavHref(path=member.path) in hrefs}
 
     def resources_matching(self, query):
         self.queries.append(query)
@@ -119,7 +123,9 @@ def _process(resource, report, headers=None):
 
 
 def _multiget(*hrefs, props=(GETETAG, CALENDAR_DATA)):
-    return CalendarMultigetRequest(propfind=PropfindRequest(kind=PropfindKind.PROP, props=props), hrefs=hrefs)
+    return CalendarMultigetRequest(
+        propfind=PropfindRequest(kind=PropfindKind.PROP, props=props), hrefs=tuple(DavHref(path=href) for href in hrefs)
+    )
 
 
 # ========== Tests for calendar-multiget ==========
@@ -131,22 +137,30 @@ def test_multiget_in_order():
     assert response.status == HTTPStatus.MULTI_STATUS
     assert response.headers == {"Content-Type": "application/xml; charset=utf-8"}
     assert multistatus.responses == (
-        DavPropResponse(href=f"{CALENDAR}k-2.ics", found={GETETAG: '"v1"', CALENDAR_DATA: "BEGIN:VCALENDAR"}),
-        DavPropResponse(href=f"{CALENDAR}k-1.ics", found={GETETAG: '"v1"', CALENDAR_DATA: "BEGIN:VCALENDAR"}),
+        DavPropResponse(
+            href=DavHref(path=f"{CALENDAR}k-2.ics"),
+            found={GETETAG: DavText(value='"v1"'), CALENDAR_DATA: DavText(value="BEGIN:VCALENDAR")},
+        ),
+        DavPropResponse(
+            href=DavHref(path=f"{CALENDAR}k-1.ics"),
+            found={GETETAG: DavText(value='"v1"'), CALENDAR_DATA: DavText(value="BEGIN:VCALENDAR")},
+        ),
     )
-    assert calendar.named == [(f"{CALENDAR}k-2.ics", f"{CALENDAR}k-1.ics")]
+    assert calendar.named == [(DavHref(path=f"{CALENDAR}k-2.ics"), DavHref(path=f"{CALENDAR}k-1.ics"))]
 
 
 def test_href_of_no_object_not_found():
     hrefs = (f"{CALENDAR}unknown.ics", "/dav/bob@example.org/x.ics", CALENDAR)
     _, [multistatus] = _process(FakeCalendar(), _multiget(*hrefs))
-    assert multistatus.responses == tuple(DavPropResponse(href=href, status=HTTPStatus.NOT_FOUND) for href in hrefs)
+    assert multistatus.responses == tuple(
+        DavPropResponse(href=DavHref(path=href), status=HTTPStatus.NOT_FOUND) for href in hrefs
+    )
 
 
 def test_content_read_only_for_calendar_data():
     calendar = FakeCalendar()
     _, [multistatus] = _process(calendar, _multiget(f"{CALENDAR}k-1.ics", props=(GETETAG,)))
-    assert multistatus.responses[0].found == {GETETAG: '"v1"'}
+    assert multistatus.responses[0].found == {GETETAG: DavText(value='"v1"')}
     assert calendar.members[0].contents == 0
 
 
@@ -164,7 +178,7 @@ def test_expand_passed_to_the_objects():
     )
     multiget = CalendarMultigetRequest(
         propfind=PropfindRequest(kind=PropfindKind.PROP, props=(CALENDAR_DATA,)),
-        hrefs=(f"{CALENDAR}k-1.ics",),
+        hrefs=(DavHref(path=f"{CALENDAR}k-1.ics"),),
         expand=expand,
     )
     _process(calendar, multiget)
@@ -181,14 +195,17 @@ def test_query_answers_the_matching_objects():
     )
     query = CalendarQueryRequest(
         propfind=PropfindRequest(kind=PropfindKind.PROP, props=(GETETAG, CALENDAR_DATA)),
-        calendar_filter=CalendarFilter(component="VEVENT"),
+        calendar_filter=CalendarFilter(component=DavComponent.VEVENT),
         expand=expand,
         timezone="BEGIN:VCALENDAR",
     )
     response, [multistatus] = _process(calendar, query, headers={"depth": "1"})
     assert response.status == HTTPStatus.MULTI_STATUS
     assert multistatus.responses == (
-        DavPropResponse(href=f"{CALENDAR}k-2.ics", found={GETETAG: '"v1"', CALENDAR_DATA: "BEGIN:VCALENDAR"}),
+        DavPropResponse(
+            href=DavHref(path=f"{CALENDAR}k-2.ics"),
+            found={GETETAG: DavText(value='"v1"'), CALENDAR_DATA: DavText(value="BEGIN:VCALENDAR")},
+        ),
     )
     assert calendar.queries == [query]
     assert calendar.members[1].expands == [expand]
@@ -203,7 +220,7 @@ def test_query_on_an_object_without_depth():
         propfind=PropfindRequest(kind=PropfindKind.PROP, props=(GETETAG,)), calendar_filter=CalendarFilter()
     )
     _, [multistatus] = _process(calendar_object, query)
-    assert [response.href for response in multistatus.responses] == [f"{CALENDAR}k-1.ics"]
+    assert [response.href.path for response in multistatus.responses] == [f"{CALENDAR}k-1.ics"]
 
 
 def test_query_without_depth_targets_the_calendar_alone():
@@ -269,9 +286,9 @@ def test_free_busy_query_depth_refused():
 # ========== Tests for expand-property ==========
 
 ACCOUNT = DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/")
-HOME_SET = "{urn:ietf:params:xml:ns:caldav}calendar-home-set"
-DISPLAYNAME = "{DAV:}displayname"
-PRINCIPAL_URL = "{DAV:}principal-URL"
+HOME_SET = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-home-set")
+DISPLAYNAME = DavName(namespace="DAV:", name="displayname")
+PRINCIPAL_URL = DavName(namespace="DAV:", name="principal-URL")
 
 
 class FakeCollection(DavResource):
@@ -294,9 +311,15 @@ def _expand(report, headers=None, paths=None):
     resources = {
         "alice@example.org/": FakeCollection(
             "/dav/alice@example.org/",
-            {DISPLAYNAME: "Alice", HOME_SET: DavHrefs(hrefs), PRINCIPAL_URL: DavHrefs(("/dav/alice@example.org/",))},
+            {
+                DISPLAYNAME: DavText(value="Alice"),
+                HOME_SET: DavHrefs(tuple(DavHref(path=href) for href in hrefs)),
+                PRINCIPAL_URL: DavHrefs((DavHref(path="/dav/alice@example.org/"),)),
+            },
         ),
-        "alice@example.org/Calendar/": FakeCollection("/dav/alice@example.org/Calendar/", {DISPLAYNAME: "Calendar"}),
+        "alice@example.org/Calendar/": FakeCollection(
+            "/dav/alice@example.org/Calendar/", {DISPLAYNAME: DavText(value="Calendar")}
+        ),
     }
 
     def resolve(path, context):
@@ -319,19 +342,24 @@ def test_expand_property():
         properties=(
             ExpandProperty(name=HOME_SET, properties=(ExpandProperty(name=DISPLAYNAME),)),
             ExpandProperty(name=DISPLAYNAME),
-            ExpandProperty(name="{DAV:}owner"),
+            ExpandProperty(name=DavName(namespace="DAV:", name="owner")),
         )
     )
     response, [multistatus] = _expand(report)
     assert response.status == HTTPStatus.MULTI_STATUS
-    home = DavPropResponse(href="/dav/alice@example.org/Calendar/", found={DISPLAYNAME: "Calendar"})
-    unknown = DavPropResponse(href="/dav/alice@example.org/unknown/", status=HTTPStatus.NOT_FOUND)
-    elsewhere = DavPropResponse(href="/elsewhere/", status=HTTPStatus.NOT_FOUND)
+    home = DavPropResponse(
+        href=DavHref(path="/dav/alice@example.org/Calendar/"), found={DISPLAYNAME: DavText(value="Calendar")}
+    )
+    unknown = DavPropResponse(href=DavHref(path="/dav/alice@example.org/unknown/"), status=HTTPStatus.NOT_FOUND)
+    elsewhere = DavPropResponse(href=DavHref(path="/elsewhere/"), status=HTTPStatus.NOT_FOUND)
     assert multistatus.responses == (
         DavPropResponse(
-            href="/dav/alice@example.org/",
-            found={HOME_SET: DavExpandedHrefs(responses=(home, unknown, elsewhere)), DISPLAYNAME: "Alice"},
-            missing=("{DAV:}owner",),
+            href=DavHref(path="/dav/alice@example.org/"),
+            found={
+                HOME_SET: DavExpandedHrefs(responses=(home, unknown, elsewhere)),
+                DISPLAYNAME: DavText(value="Alice"),
+            },
+            missing=(DavName(namespace="DAV:", name="owner"),),
         ),
     )
 

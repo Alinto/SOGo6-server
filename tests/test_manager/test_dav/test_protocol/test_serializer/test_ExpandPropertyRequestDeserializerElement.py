@@ -4,6 +4,7 @@ from xml.etree.ElementTree import fromstring
 
 import pytest
 
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.ExpandProperty import ExpandProperty
 from app.manager.dav.protocol.serializer.ExpandPropertyRequestDeserializerElement import (
     ExpandPropertyRequestDeserializerElement,
@@ -30,27 +31,27 @@ def test_properties_nested():
     )
     assert report.properties == (
         ExpandProperty(
-            name="{DAV:}current-user-principal",
+            name=DavName(namespace="DAV:", name="current-user-principal"),
             properties=(
-                ExpandProperty(name="{DAV:}displayname"),
-                ExpandProperty(name=f"{{{CALDAV}}}calendar-home-set"),
+                ExpandProperty(name=DavName(namespace="DAV:", name="displayname")),
+                ExpandProperty(name=DavName(namespace=CALDAV, name="calendar-home-set")),
             ),
         ),
-        ExpandProperty(name="{DAV:}displayname"),
+        ExpandProperty(name=DavName(namespace="DAV:", name="displayname")),
     )
 
 
 def test_three_levels():
     level = '<D:property name="a">{}</D:property>'
     report = _deserialize(level.format(level.format(level.format(""))))
-    assert report.properties[0].properties[0].properties[0] == ExpandProperty(name="{DAV:}a")
+    assert report.properties[0].properties[0].properties[0] == ExpandProperty(name=DavName(namespace="DAV:", name="a"))
 
 
 def test_property_asked_again_read_once():
     report = _deserialize(
         '<D:property name="displayname"/><D:property name="displayname"><D:property name="owner"/></D:property>'
     )
-    assert report.properties == (ExpandProperty(name="{DAV:}displayname"),)
+    assert report.properties == (ExpandProperty(name=DavName(namespace="DAV:", name="displayname")),)
 
 
 @pytest.mark.parametrize(

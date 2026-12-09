@@ -6,17 +6,19 @@ import pytest
 
 from app.dav.serializer.CalCalendarDeserializerDavProps import CalCalendarDeserializerDavProps
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
+from app.manager.dav.protocol.model.DavText import DavText
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
 from app.utils import errors as err
 
-DISPLAYNAME = "{DAV:}displayname"
-COLOR = "{http://apple.com/ns/ical/}calendar-color"
-DESCRIPTION = "{urn:ietf:params:xml:ns:caldav}calendar-description"
-TIMEZONE = "{urn:ietf:params:xml:ns:caldav}calendar-timezone"
-TRANSP = "{urn:ietf:params:xml:ns:caldav}schedule-calendar-transp"
+DISPLAYNAME = DavName(namespace="DAV:", name="displayname")
+COLOR = DavName(namespace="http://apple.com/ns/ical/", name="calendar-color")
+DESCRIPTION = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-description")
+TIMEZONE = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-timezone")
+TRANSP = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-calendar-transp")
 CALENDAR = CalCalendar(
     user_uid="alice@example.org",
     name="Work",
@@ -46,10 +48,10 @@ def _update(values=None, removed=()):
 def test_properties_set():
     updated = _update(
         {
-            DISPLAYNAME: "Projects",
-            COLOR: "#FF2968FF",
-            DESCRIPTION: "Projects of the team",
-            TIMEZONE: NEW_YORK,
+            DISPLAYNAME: DavText(value="Projects"),
+            COLOR: DavText(value="#FF2968FF"),
+            DESCRIPTION: DavText(value="Projects of the team"),
+            TIMEZONE: DavText(value=NEW_YORK),
             TRANSP: DavScheduleTransp(opaque=False),
         }
     )
@@ -67,11 +69,11 @@ def test_properties_set():
 
 def test_timezone_with_the_line_endings_of_xml():
     # XML reads the line endings of the VCALENDAR as LF (XML 1.0 section 2.11)
-    assert _update({TIMEZONE: NEW_YORK.replace("\r\n", "\n")}).timezone == "America/New_York"
+    assert _update({TIMEZONE: DavText(value=NEW_YORK.replace("\r\n", "\n"))}).timezone == "America/New_York"
 
 
 def test_color_without_alpha():
-    assert _update({COLOR: "#ff2968"}).color == "#ff2968"
+    assert _update({COLOR: DavText(value="#ff2968")}).color == "#ff2968"
 
 
 def test_properties_removed():
@@ -81,7 +83,7 @@ def test_properties_removed():
 
 
 def test_empty_description_removed():
-    assert _update({DESCRIPTION: ""}).description is None
+    assert _update({DESCRIPTION: DavText(value="")}).description is None
 
 
 def test_opaque():
@@ -95,20 +97,28 @@ def test_opaque():
     [
         # The name of a calendar is required
         ({}, (DISPLAYNAME,), err.ERROR_DAV_PROPERTY_NOT_WRITABLE),
-        ({DISPLAYNAME: ""}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({DISPLAYNAME: "x" * 256}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({DISPLAYNAME: DavText(value="")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({DISPLAYNAME: DavText(value="x" * 256)}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
         ({DISPLAYNAME: DavScheduleTransp(opaque=True)}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({COLOR: "red"}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({COLOR: "#FF296"}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({COLOR: "#FF2968F"}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({COLOR: "#GG2968"}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({COLOR: " #FF2968"}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({TIMEZONE: "BEGIN:VCALENDAR"}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({TIMEZONE: US_EASTERN}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
-        ({TRANSP: "opaque"}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({COLOR: DavText(value="red")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({COLOR: DavText(value="#FF296")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({COLOR: DavText(value="#FF2968F")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({COLOR: DavText(value="#GG2968")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({COLOR: DavText(value=" #FF2968")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({TIMEZONE: DavText(value="BEGIN:VCALENDAR")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({TIMEZONE: DavText(value=US_EASTERN)}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
+        ({TRANSP: DavText(value="opaque")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
         # A property the calendar does not store, or a protected one
-        ({"{http://apple.com/ns/ical/}calendar-order": "2"}, (), err.ERROR_DAV_PROPERTY_NOT_WRITABLE),
-        ({}, ("{http://calendarserver.org/ns/}getctag",), err.ERROR_DAV_PROPERTY_NOT_WRITABLE),
+        (
+            {DavName(namespace="http://apple.com/ns/ical/", name="calendar-order"): DavText(value="2")},
+            (),
+            err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
+        ),
+        (
+            {},
+            (DavName(namespace="http://calendarserver.org/ns/", name="getctag"),),
+            err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
+        ),
     ],
 )
 def test_property_refused(values, removed, error):
@@ -119,7 +129,9 @@ def test_property_refused(values, removed, error):
 
 def test_every_property_refused_named():
     with pytest.raises(DavPropertyException) as ex:
-        _update({COLOR: "red", DISPLAYNAME: "Projects", TIMEZONE: US_EASTERN})
+        _update(
+            {COLOR: DavText(value="red"), DISPLAYNAME: DavText(value="Projects"), TIMEZONE: DavText(value=US_EASTERN)}
+        )
     assert ex.value.refused == {
         COLOR: err.ERROR_DAV_PROPERTY_VALUE_INVALID,
         TIMEZONE: err.ERROR_DAV_PROPERTY_VALUE_INVALID,
@@ -134,5 +146,5 @@ def test_calendar_given_whole():
 
 
 def test_deserialize_new_calendar():
-    calendar = _deserializer.deserialize(DavProps(values={DISPLAYNAME: "Projects"}))
+    calendar = _deserializer.deserialize(DavProps(values={DISPLAYNAME: DavText(value="Projects")}))
     assert calendar == CalCalendar(user_uid="", name="Projects")

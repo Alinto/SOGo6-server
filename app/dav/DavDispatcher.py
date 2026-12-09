@@ -31,6 +31,7 @@ from app.utils.logger.logger import logger_dav
 if TYPE_CHECKING:
     from app.dav.handler.DavHandler import DavHandler
     from app.dav.model.DavRequest import DavRequest
+    from app.manager.dav.protocol.model.DavName import DavName
 
 
 class DavDispatcher:
@@ -46,7 +47,7 @@ class DavDispatcher:
     """
 
     # Condition named in the body of an error response, by error raised
-    _CONDITIONS: dict[err.E, str] = {
+    _CONDITIONS: dict[err.E, DavName] = {
         err.ERROR_DAV_PROPFIND_INFINITE_DEPTH: DAV_PROPFIND_FINITE_DEPTH,
         err.ERROR_DAV_REPORT_NOT_SUPPORTED: DAV_SUPPORTED_REPORT,
         err.ERROR_DAV_FILTER_NOT_SUPPORTED: CALDAV_SUPPORTED_FILTER,
@@ -108,7 +109,7 @@ class DavDispatcher:
             )
             if status == HTTPStatus.UNAUTHORIZED:
                 return DavResponse(status=status, headers={"WWW-Authenticate": DAV_AUTH_CHALLENGE})
-            condition: str | None = DavDispatcher._CONDITIONS.get(ex.error)
+            condition: DavName | None = DavDispatcher._CONDITIONS.get(ex.error)
             if condition is None:
                 return DavResponse(status=status)
             error: DavError = DavError(condition=condition)

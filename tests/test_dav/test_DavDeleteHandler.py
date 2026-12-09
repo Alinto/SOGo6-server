@@ -7,10 +7,12 @@ import pytest
 
 from app.dav.handler.DavDeleteHandler import DavDeleteHandler
 from app.dav.model.DavRequest import DavRequest
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.DavText import DavText
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
-GETETAG = "{DAV:}getetag"
+GETETAG = DavName(namespace="DAV:", name="getetag")
 
 
 class FakeResource:
@@ -23,7 +25,7 @@ class FakeResource:
         return self._methods
 
     def properties(self, names=None):
-        return {GETETAG: self._etag}
+        return {GETETAG: DavText(value=self._etag)}
 
     def delete(self, reply=True):
         self.deleted = True

@@ -6,7 +6,6 @@ from http import HTTPStatus
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavResourceResolver import DavResourceResolver
-from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
 
 if TYPE_CHECKING:
     from app.dav.DavAuthenticator import DavAuthenticator
@@ -32,8 +31,7 @@ class DavDeleteHandler(DavHandler):
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
         if self.method not in resource.methods():
             return self._not_allowed(resource)
-        etag: str = str(resource.properties(names=frozenset({DAV_GETETAG}))[DAV_GETETAG])
-        self._check_conditions(request=request, etag=etag)
+        self._check_conditions(request=request, etag=self._etag(resource))
         # Schedule-Reply: F asks an attendee removing its copy not to reply to the organizer (RFC 6638 section 8.1)
         resource.delete(reply=request.headers.get("schedule-reply", "T").strip().upper() != "F")
         return DavResponse(status=HTTPStatus.NO_CONTENT)

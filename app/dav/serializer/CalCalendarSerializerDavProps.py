@@ -12,9 +12,11 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_DISPLAYNAME,
 )
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
+from app.manager.dav.protocol.model.DavText import DavText
 from app.module.calendar.CalendarConst import MAX_EVENT_ICS_BYTES
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
@@ -23,8 +25,8 @@ from app.utils.serializer.Serializer import Serializer
 
 
 class CalCalendarSerializerDavProps(Serializer[CalCalendar, DavProps]):
-    """Convert a calendar into the properties of its collection, by name in Clark notation. DavCalendarResource adds
-    the path, the privileges defined and the reports served."""
+    """Convert a calendar into the properties of its collection, by name. DavCalendarResource adds the path, the
+    privileges defined and the reports served."""
 
     def __init__(self) -> None:
         self._timezone_serializer: CalCalendarTimezoneSerializerIcal = CalCalendarTimezoneSerializerIcal()
@@ -34,18 +36,18 @@ class CalCalendarSerializerDavProps(Serializer[CalCalendar, DavProps]):
         """Return the name, the change tag and the components of the calendar, then its color and its
         description when it has them, its time zone written by the calendar module, whether its objects make its owner
         busy, the size of its objects at most and the privileges of the user, read only without permissions."""
-        properties: dict[str, DavPropValue] = {
-            DAV_DISPLAYNAME: data.name,
-            CALENDARSERVER_GETCTAG: DavTag.collection_tag(data.ctag),
+        properties: dict[DavName, DavPropValue] = {
+            DAV_DISPLAYNAME: DavText(value=data.name),
+            CALENDARSERVER_GETCTAG: DavText(value=DavTag.collection_tag(data.ctag)),
             CALDAV_SUPPORTED_CALENDAR_COMPONENT_SET: DavComponentSet(components=DAV_CALENDAR_COMPONENTS),
         }
         if data.color:
-            properties[APPLE_ICAL_CALENDAR_COLOR] = data.color
+            properties[APPLE_ICAL_CALENDAR_COLOR] = DavText(value=data.color)
         if data.description:
-            properties[CALDAV_CALENDAR_DESCRIPTION] = data.description
-        properties[CALDAV_CALENDAR_TIMEZONE] = self._timezone_serializer.serialize(data)
+            properties[CALDAV_CALENDAR_DESCRIPTION] = DavText(value=data.description)
+        properties[CALDAV_CALENDAR_TIMEZONE] = DavText(value=self._timezone_serializer.serialize(data))
         properties[CALDAV_SCHEDULE_CALENDAR_TRANSP] = DavScheduleTransp(opaque=data.include_in_freebusy)
-        properties[CALDAV_MAX_RESOURCE_SIZE] = str(MAX_EVENT_ICS_BYTES)
+        properties[CALDAV_MAX_RESOURCE_SIZE] = DavText(value=str(MAX_EVENT_ICS_BYTES))
         properties.update(
             self._permissions_serializer.serialize(data.permissions or CalendarPermissions.denied()).values
         )

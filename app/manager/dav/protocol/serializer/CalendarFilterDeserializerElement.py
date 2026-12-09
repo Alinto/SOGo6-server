@@ -15,6 +15,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
 )
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
+from app.manager.dav.protocol.serializer.DavNameDeserializerElement import DavNameDeserializerElement
 from app.manager.dav.protocol.serializer.DavTimeRangeDeserializerElement import DavTimeRangeDeserializerElement
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -23,6 +24,7 @@ from app.utils.serializer.Deserializer import Deserializer
 
 if TYPE_CHECKING:
     from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
+    from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 
 
 class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
@@ -35,6 +37,7 @@ class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
 
     def __init__(self) -> None:
         self._time_range_deserializer: DavTimeRangeDeserializerElement = DavTimeRangeDeserializerElement()
+        self._name_deserializer: DavNameDeserializerElement = DavNameDeserializerElement()
 
     def deserialize(self, data: Element) -> CalendarFilter:
         """
@@ -55,8 +58,8 @@ class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
         component_filter: Element | None = self._condition(calendar_filter, CALDAV_COMP_FILTER)
         if component_filter is None:
             return CalendarFilter()
-        component: str | None = component_filter.get("name")
-        if component not in CALDAV_COMPONENTS:
+        component: DavComponent | None = CalendarFilterDeserializerElement._component(component_filter.get("name"))
+        if component is None:
             raise self._refused(calendar_filter, component_filter)
         time_range: Element | None = self._condition(component_filter, CALDAV_TIME_RANGE)
         if time_range is None:
@@ -67,8 +70,7 @@ class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
             raise RequestException(error=err.ERROR_DAV_FILTER_INVALID) from ex
         return CalendarFilter(component=component, start=bounds.start, end=bounds.end)
 
-    @staticmethod
-    def _condition(scope: Element, tag: str) -> Element | None:
+    def _condition(self, scope: Element, tag: str) -> Element | None:
         """Return the only condition of an element of the filter, None without condition.
 
         :raises RequestException: for a condition that is not a ``tag``, or a second one
@@ -77,21 +79,27 @@ class CalendarFilterDeserializerElement(Deserializer[Element, CalendarFilter]):
         if not conditions:
             return None
         if conditions[0].tag != tag:
-            raise CalendarFilterDeserializerElement._refused(scope, conditions[0])
+            raise self._refused(scope, conditions[0])
         if len(conditions) > 1:
-            raise CalendarFilterDeserializerElement._refused(scope, conditions[1])
+            raise self._refused(scope, conditions[1])
         return conditions[0]
 
-    @staticmethod
-    def _refused(scope: Element, condition: Element) -> RequestException:
+    def _refused(self, scope: Element, condition: Element) -> RequestException:
         """Return the exception refusing a condition of an element of the filter. It names the condition, or this
         element for a condition that is not a filter by itself, as is-not-defined."""
         refused: Element = condition if condition.tag in (CALDAV_COMP_FILTER, CALDAV_PROP_FILTER) else scope
         name: str = refused.get("name", "")
         nested: bool = (
-            condition.tag == CALDAV_COMP_FILTER and name in CALDAV_COMPONENTS and scope.get("name") != ICAL_VCALENDAR
+            condition.tag == CALDAV_COMP_FILTER
+            and CalendarFilterDeserializerElement._component(name) is not None
+            and scope.get("name") != ICAL_VCALENDAR
         )
         if not name or nested or scope.tag == CALDAV_FILTER or condition.tag == CALDAV_TIME_RANGE:
             return RequestException(error=err.ERROR_DAV_FILTER_INVALID)
         logger_dav.warning("Filter not supported: %r in %s %r", condition.tag[:100], refused.tag, name[:100])
-        return DavFilterException(DavRefusedFilter(element=refused.tag, name=name))
+        return DavFilterException(DavRefusedFilter(element=self._name_deserializer.deserialize(refused), name=name))
+
+    @staticmethod
+    def _component(name: str | None) -> DavComponent | None:
+        """Return the component a comp-filter names, None for a component the calendars do not hold."""
+        return next((component for component in CALDAV_COMPONENTS if component.value == name), None)

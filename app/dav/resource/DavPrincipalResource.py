@@ -13,11 +13,13 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_PRINCIPAL,
     DAV_PRINCIPAL_URL,
 )
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
 
@@ -44,21 +46,21 @@ class DavPrincipalResource(DavResource):
             DavAddressBookHomeResource(account=self._account),
         ]
 
-    def _own_properties(self) -> dict[str, DavPropValue]:
+    def _own_properties(self) -> dict[DavName, DavPropValue]:
         """Return the paths of the principal and of its homes, then the properties of the user. The paths are
         the ones of the account, with the alias of its login and the root of the request: a client following them
         stays on that account."""
         calendar_home: str = DavPath.calendar_home(self._account)
         addressbook_home: str = DavPath.addressbook_home(self._account)
-        properties: dict[str, DavPropValue] = {
+        properties: dict[DavName, DavPropValue] = {
             # One per root and alias, as every path of the tree, where RFC 3744 section 4.2 asks for a single one: it
             # identifies the principal in the ACL requests, which are not served
-            DAV_PRINCIPAL_URL: DavHrefs(hrefs=(self.path,)),
-            CALDAV_CALENDAR_HOME_SET: DavHrefs(hrefs=(calendar_home,)),
-            CARDDAV_ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(addressbook_home,)),
+            DAV_PRINCIPAL_URL: DavHrefs(hrefs=(DavHref(path=self.path),)),
+            CALDAV_CALENDAR_HOME_SET: DavHrefs(hrefs=(DavHref(path=calendar_home),)),
+            CARDDAV_ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(DavHref(path=addressbook_home),)),
         }
         properties.update(UserSerializerDavProps().serialize(self._account.user).values)
         return properties
 
-    def _resource_types(self) -> tuple[str, ...]:
+    def _resource_types(self) -> tuple[DavName, ...]:
         return (DAV_COLLECTION, DAV_PRINCIPAL)

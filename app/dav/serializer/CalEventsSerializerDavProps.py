@@ -6,6 +6,7 @@ from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE
 from app.dav.DavTag import DavTag
 from app.manager.dav.protocol.DavProtocolConst import DAV_GETCONTENTTYPE, DAV_GETETAG
 from app.manager.dav.protocol.model.DavProps import DavProps
+from app.manager.dav.protocol.model.DavText import DavText
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
 from app.utils.serializer.Serializer import Serializer
@@ -13,7 +14,7 @@ from app.utils.serializer.Serializer import Serializer
 
 class CalEventsSerializerDavProps(Serializer[list[CalEvent], DavProps]):
     """Convert the rows of a calendar object (a master and its detached occurrences, or a task) into the properties
-    of its resource that do not need its iCalendar, by name in Clark notation."""
+    of its resource that do not need its iCalendar, by name."""
 
     def __init__(self) -> None:
         self._event_serializer: CalEventSerializerDict = CalEventSerializerDict()
@@ -23,8 +24,8 @@ class CalEventsSerializerDavProps(Serializer[list[CalEvent], DavProps]):
         stored (see DavTag)."""
         return DavProps(
             values={
-                DAV_GETCONTENTTYPE: DAV_CALENDAR_CONTENT_TYPE,
-                DAV_GETETAG: DavTag.resource_tag([self._stored_form(event) for event in data]),
+                DAV_GETCONTENTTYPE: DavText(value=DAV_CALENDAR_CONTENT_TYPE),
+                DAV_GETETAG: DavText(value=DavTag.resource_tag([self._stored_form(event) for event in data])),
             }
         )
 

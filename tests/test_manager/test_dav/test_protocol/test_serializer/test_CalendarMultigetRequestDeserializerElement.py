@@ -6,6 +6,8 @@ from xml.etree.ElementTree import fromstring
 import pytest
 
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
+from app.manager.dav.protocol.model.DavHref import DavHref
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
@@ -15,7 +17,7 @@ from app.manager.dav.protocol.serializer.CalendarMultigetRequestDeserializerElem
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
-CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+CALENDAR_DATA = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-data")
 
 
 def _deserialize(body):
@@ -34,10 +36,12 @@ def test_props_and_hrefs():
         b"</C:calendar-multiget>"
     )
     assert _deserialize(body) == CalendarMultigetRequest(
-        propfind=PropfindRequest(kind=PropfindKind.PROP, props=("{DAV:}getetag", CALENDAR_DATA)),
+        propfind=PropfindRequest(
+            kind=PropfindKind.PROP, props=(DavName(namespace="DAV:", name="getetag"), CALENDAR_DATA)
+        ),
         hrefs=(
-            "/dav/alice@example.org/Calendar/personal/k-1.ics",
-            "/SOGo/dav/alice@example.org/Calendar/personal/k 2.ics",
+            DavHref(path="/dav/alice@example.org/Calendar/personal/k-1.ics"),
+            DavHref(path="/SOGo/dav/alice@example.org/Calendar/personal/k 2.ics"),
         ),
     )
 

@@ -8,6 +8,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_EXPAND_PROPERTY,
 )
 from app.manager.dav.protocol.DavXmlParser import DavXmlParser
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavReportRequest import DavReportRequest
 from app.manager.dav.protocol.serializer.CalendarMultigetRequestDeserializerElement import (
     CalendarMultigetRequestDeserializerElement,
@@ -15,6 +16,7 @@ from app.manager.dav.protocol.serializer.CalendarMultigetRequestDeserializerElem
 from app.manager.dav.protocol.serializer.CalendarQueryRequestDeserializerElement import (
     CalendarQueryRequestDeserializerElement,
 )
+from app.manager.dav.protocol.serializer.DavNameDeserializerElement import DavNameDeserializerElement
 from app.manager.dav.protocol.serializer.ExpandPropertyRequestDeserializerElement import (
     ExpandPropertyRequestDeserializerElement,
 )
@@ -42,6 +44,7 @@ class DavReportRequestDeserializerXml(Deserializer[bytes, DavReportRequest]):
             FreeBusyQueryRequestDeserializerElement()
         )
         self._expand_deserializer: ExpandPropertyRequestDeserializerElement = ExpandPropertyRequestDeserializerElement()
+        self._name_deserializer: DavNameDeserializerElement = DavNameDeserializerElement()
 
     def deserialize(self, data: bytes) -> DavReportRequest:
         """Return the report asked.
@@ -50,12 +53,13 @@ class DavReportRequestDeserializerXml(Deserializer[bytes, DavReportRequest]):
             another report, or the errors of the report asked
         """
         root: Element = DavXmlParser.parse(data)
-        if root.tag == CALDAV_CALENDAR_MULTIGET:
+        report: DavName = self._name_deserializer.deserialize(root)
+        if report == CALDAV_CALENDAR_MULTIGET:
             return self._multiget_deserializer.deserialize(root)
-        if root.tag == CALDAV_CALENDAR_QUERY:
+        if report == CALDAV_CALENDAR_QUERY:
             return self._query_deserializer.deserialize(root)
-        if root.tag == CALDAV_FREE_BUSY_QUERY:
+        if report == CALDAV_FREE_BUSY_QUERY:
             return self._free_busy_deserializer.deserialize(root)
-        if root.tag == DAV_EXPAND_PROPERTY:
+        if report == DAV_EXPAND_PROPERTY:
             return self._expand_deserializer.deserialize(root)
         raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)

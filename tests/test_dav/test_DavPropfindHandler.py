@@ -12,19 +12,22 @@ from app.dav.model.DavContext import DavContext
 from app.dav.model.DavRequest import DavRequest
 from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 PRINCIPAL = "/dav/alice@example.org/"
-DISPLAYNAME = "{DAV:}displayname"
-GETETAG = "{DAV:}getetag"
-CALENDAR_HOME_SET = "{urn:ietf:params:xml:ns:caldav}calendar-home-set"
+DISPLAYNAME = DavName(namespace="DAV:", name="displayname")
+GETETAG = DavName(namespace="DAV:", name="getetag")
+CALENDAR_HOME_SET = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-home-set")
 
 
 class FakePropfindDeserializer:
@@ -54,10 +57,10 @@ class FakeCalendarInterface:
         return {}
 
     def get_calendar(self, name):
-        return DavProps(values={DISPLAYNAME: "Personal"}) if name == "personal" else None
+        return DavProps(values={DISPLAYNAME: DavText(value="Personal")}) if name == "personal" else None
 
     def get_all_events(self, calendar_name, object_names=None):
-        return {"k-event.ics": DavProps(values={GETETAG: '"v1"'})}
+        return {"k-event.ics": DavProps(values={GETETAG: DavText(value='"v1"')})}
 
 
 @pytest.fixture(autouse=True)
@@ -107,12 +110,12 @@ def test_depth_0_resource_only():
     assert response.status == HTTPStatus.MULTI_STATUS
     assert response.headers == {"Content-Type": "application/xml; charset=utf-8"}
     assert response.body == b"<multistatus/>"
-    assert [prop_response.href for prop_response in multistatus.responses] == [PRINCIPAL]
+    assert [prop_response.href.path for prop_response in multistatus.responses] == [PRINCIPAL]
 
 
 def test_depth_1_with_members():
     _, multistatus = _process(PropfindRequest(kind=PropfindKind.PROP, props=(DISPLAYNAME,)), depth="1")
-    assert [prop_response.href for prop_response in multistatus.responses] == [
+    assert [prop_response.href.path for prop_response in multistatus.responses] == [
         PRINCIPAL,
         PRINCIPAL + "Calendar/",
         PRINCIPAL + "Contacts/",
@@ -126,24 +129,24 @@ def test_depth_1_on_calendar_lists_objects():
     )
     handler.process(request, CONTEXT)
     responses = handler._serializer.multistatuses[0].responses
-    assert [prop_response.href for prop_response in responses] == [
+    assert [prop_response.href.path for prop_response in responses] == [
         PRINCIPAL + "Calendar/personal/",
         PRINCIPAL + "Calendar/personal/k-event.ics",
     ]
-    assert responses[1].found == {GETETAG: '"v1"'}
+    assert responses[1].found == {GETETAG: DavText(value='"v1"')}
 
 
 def test_sogo5_root_in_hrefs():
     handler = _handler(PropfindRequest(kind=PropfindKind.PROP, props=(CALENDAR_HOME_SET,)))
     handler.process(_request(depth="1", root="/SOGo/dav/"), _context(root="/SOGo/dav/"))
     sogo5_principal = "/SOGo/dav/alice@example.org/"
-    assert [prop_response.href for prop_response in handler._serializer.multistatuses[0].responses] == [
+    assert [prop_response.href.path for prop_response in handler._serializer.multistatuses[0].responses] == [
         sogo5_principal,
         sogo5_principal + "Calendar/",
         sogo5_principal + "Contacts/",
     ]
     assert handler._serializer.multistatuses[0].responses[0].found == {
-        CALENDAR_HOME_SET: DavHrefs(hrefs=(sogo5_principal + "Calendar/",))
+        CALENDAR_HOME_SET: DavHrefs(hrefs=(DavHref(path=sogo5_principal + "Calendar/"),))
     }
 
 
@@ -171,25 +174,31 @@ def test_depth_refused(depth, error):
 def test_prop_found_and_missing():
     _, multistatus = _process(PropfindRequest(kind=PropfindKind.PROP, props=(DISPLAYNAME, GETETAG, DISPLAYNAME)))
     assert multistatus.responses == (
-        DavPropResponse(href=PRINCIPAL, found={DISPLAYNAME: "Alice Martin"}, missing=(GETETAG,)),
+        DavPropResponse(
+            href=DavHref(path=PRINCIPAL), found={DISPLAYNAME: DavText(value="Alice Martin")}, missing=(GETETAG,)
+        ),
     )
 
 
 def test_propname():
     _, multistatus = _process(PropfindRequest(kind=PropfindKind.PROPNAME))
     names = DavPrincipalResource(account=CONTEXT.account, calendar_interface=FakeCalendarInterface()).properties()
-    assert multistatus.responses == (DavPropResponse(href=PRINCIPAL, found={name: "" for name in names}),)
+    assert multistatus.responses == (
+        DavPropResponse(href=DavHref(path=PRINCIPAL), found={name: DavText(value="") for name in names}),
+    )
 
 
 def test_allprop_webdav_and_included_properties():
     _, multistatus = _process(PropfindRequest(kind=PropfindKind.ALLPROP, props=(CALENDAR_HOME_SET, GETETAG)))
     assert multistatus.responses == (
         DavPropResponse(
-            href=PRINCIPAL,
+            href=DavHref(path=PRINCIPAL),
             found={
-                "{DAV:}resourcetype": DavResourceType(types=("{DAV:}collection", "{DAV:}principal")),
-                DISPLAYNAME: "Alice Martin",
-                CALENDAR_HOME_SET: DavHrefs(hrefs=(PRINCIPAL + "Calendar/",)),
+                DavName(namespace="DAV:", name="resourcetype"): DavResourceType(
+                    types=(DavName(namespace="DAV:", name="collection"), DavName(namespace="DAV:", name="principal"))
+                ),
+                DISPLAYNAME: DavText(value="Alice Martin"),
+                CALENDAR_HOME_SET: DavHrefs(hrefs=(DavHref(path=PRINCIPAL + "Calendar/"),)),
             },
             missing=(GETETAG,),
         ),

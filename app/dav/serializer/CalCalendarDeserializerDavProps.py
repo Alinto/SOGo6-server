@@ -15,6 +15,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
 )
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
+from app.manager.dav.protocol.model.DavText import DavText
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.serializer.CalCalendarTimezoneDeserializerIcal import CalCalendarTimezoneDeserializerIcal
 from app.utils import errors as err
@@ -23,6 +24,7 @@ from app.utils.exceptions import RequestException
 from app.utils.serializer.Deserializer import Deserializer
 
 if TYPE_CHECKING:
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
 
@@ -42,7 +44,7 @@ class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
     # Time zone of the calendar model, taken again when the property is removed
     _DEFAULT_TIMEZONE: str = "UTC"
     # Properties whose value is a text
-    _TEXT_PROPERTIES: frozenset[str] = frozenset(
+    _TEXT_PROPERTIES: frozenset[DavName] = frozenset(
         {DAV_DISPLAYNAME, APPLE_ICAL_CALENDAR_COLOR, CALDAV_CALENDAR_DESCRIPTION, CALDAV_CALENDAR_TIMEZONE}
     )
 
@@ -70,7 +72,7 @@ class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
         if isinstance(update, CalCalendar):
             return update
         changes: dict[str, Any] = {}
-        refused: dict[str, err.E] = {}
+        refused: dict[DavName, err.E] = {}
         for name, value in update.values.items():
             try:
                 field, field_value = self._set(name, value)
@@ -89,7 +91,7 @@ class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
         updated.apply_update(changes)
         return updated
 
-    def _set(self, name: str, value: DavPropValue) -> tuple[str, Any]:
+    def _set(self, name: DavName, value: DavPropValue) -> tuple[str, Any]:
         """Return the field of the calendar a property set changes, and its new value.
 
         :raises RequestException: ERROR_DAV_PROPERTY_NOT_WRITABLE or ERROR_DAV_PROPERTY_VALUE_INVALID
@@ -100,18 +102,18 @@ class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
             return "include_in_freebusy", value.opaque
         if name not in CalCalendarDeserializerDavProps._TEXT_PROPERTIES:
             raise RequestException(error=err.ERROR_DAV_PROPERTY_NOT_WRITABLE)
-        if not isinstance(value, str):
+        if not isinstance(value, DavText):
             raise RequestException(error=err.ERROR_DAV_PROPERTY_VALUE_INVALID)
         if name == DAV_DISPLAYNAME:
-            return "name", CalCalendarDeserializerDavProps._name(value)
+            return "name", CalCalendarDeserializerDavProps._name(value.value)
         if name == APPLE_ICAL_CALENDAR_COLOR:
-            return "color", CalCalendarDeserializerDavProps._color(value)
+            return "color", CalCalendarDeserializerDavProps._color(value.value)
         if name == CALDAV_CALENDAR_DESCRIPTION:
-            return "description", value or None
-        return "timezone", self._timezone(value)
+            return "description", value.value or None
+        return "timezone", self._timezone(value.value)
 
     @staticmethod
-    def _removed(name: str) -> tuple[str, Any]:
+    def _removed(name: DavName) -> tuple[str, Any]:
         """Return the field of the calendar a property removed changes, and its value once removed: no color nor
         description, a calendar in UTC and opaque (RFC 6638 section 9.1).
 

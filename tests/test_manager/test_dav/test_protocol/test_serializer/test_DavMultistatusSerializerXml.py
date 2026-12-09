@@ -5,8 +5,11 @@ from xml.etree.ElementTree import fromstring
 
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.DavPrivilege import DavPrivilege
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
@@ -14,10 +17,12 @@ from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
+from app.manager.dav.protocol.model.DavText import DavText
+from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.manager.dav.protocol.serializer.DavMultistatusSerializerXml import DavMultistatusSerializerXml
 
 DECLARATION = b"<?xml version='1.0' encoding='utf-8'?>\n"
-CALENDAR_HOME_SET = "{urn:ietf:params:xml:ns:caldav}calendar-home-set"
+CALENDAR_HOME_SET = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-home-set")
 
 _serializer = DavMultistatusSerializerXml()
 
@@ -32,13 +37,15 @@ def _serialize(*responses):
 def test_found_and_missing_properties():
     body = _serialize(
         DavPropResponse(
-            href="/dav/alice@example.org/",
+            href=DavHref(path="/dav/alice@example.org/"),
             found={
-                "{DAV:}displayname": "Alice",
-                "{DAV:}resourcetype": DavResourceType(types=("{DAV:}collection",)),
-                CALENDAR_HOME_SET: DavHrefs(hrefs=("/dav/alice@example.org/Calendar/",)),
+                DavName(namespace="DAV:", name="displayname"): DavText(value="Alice"),
+                DavName(namespace="DAV:", name="resourcetype"): DavResourceType(
+                    types=(DavName(namespace="DAV:", name="collection"),)
+                ),
+                CALENDAR_HOME_SET: DavHrefs(hrefs=(DavHref(path="/dav/alice@example.org/Calendar/"),)),
             },
-            missing=("{DAV:}getetag",),
+            missing=(DavName(namespace="DAV:", name="getetag"),),
         )
     )
     assert body == (
@@ -55,8 +62,11 @@ def test_found_and_missing_properties():
 
 def test_one_response_per_resource():
     body = _serialize(
-        DavPropResponse(href="/dav/"),
-        DavPropResponse(href="/dav/alice@example.org/", found={"{DAV:}displayname": "Alice"}),
+        DavPropResponse(href=DavHref(path="/dav/")),
+        DavPropResponse(
+            href=DavHref(path="/dav/alice@example.org/"),
+            found={DavName(namespace="DAV:", name="displayname"): DavText(value="Alice")},
+        ),
     )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:D="DAV:">'
@@ -70,7 +80,11 @@ def test_one_response_per_resource():
 
 
 def test_missing_properties_only():
-    body = _serialize(DavPropResponse(href="/dav/alice@example.org/", missing=("{DAV:}getetag",)))
+    body = _serialize(
+        DavPropResponse(
+            href=DavHref(path="/dav/alice@example.org/"), missing=(DavName(namespace="DAV:", name="getetag"),)
+        )
+    )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:D="DAV:"><D:response>'
         b"<D:href>/dav/alice@example.org/</D:href>"
@@ -80,7 +94,12 @@ def test_missing_properties_only():
 
 
 def test_forbidden_characters_removed():
-    body = _serialize(DavPropResponse(href="/dav/", found={"{DAV:}displayname": "Week\x01\x0b\ud800ly\tplan"}))
+    body = _serialize(
+        DavPropResponse(
+            href=DavHref(path="/dav/"),
+            found={DavName(namespace="DAV:", name="displayname"): DavText(value="Week\x01\x0b\ud800ly\tplan")},
+        )
+    )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href>'
         b"<D:propstat><D:prop><D:displayname>Weekly\tplan</D:displayname></D:prop>"
@@ -90,7 +109,9 @@ def test_forbidden_characters_removed():
 
 def test_href_percent_encoded():
     path = "/dav/alice+tag@example.org/Calendar/r\u00e9union 50%/"
-    body = _serialize(DavPropResponse(href=path, found={CALENDAR_HOME_SET: DavHrefs(hrefs=(path,))}))
+    body = _serialize(
+        DavPropResponse(href=DavHref(path=path), found={CALENDAR_HOME_SET: DavHrefs(hrefs=(DavHref(path=path),))})
+    )
     assert [href.text for href in fromstring(body).iter("{DAV:}href")] == [
         "/dav/alice+tag@example.org/Calendar/r%C3%A9union%2050%25/"
     ] * 2
@@ -99,12 +120,14 @@ def test_href_percent_encoded():
 def test_component_and_privilege_sets():
     body = _serialize(
         DavPropResponse(
-            href="/dav/",
+            href=DavHref(path="/dav/"),
             found={
-                "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set": DavComponentSet(
-                    components=("VEVENT", "VTODO")
+                DavName(
+                    namespace="urn:ietf:params:xml:ns:caldav", name="supported-calendar-component-set"
+                ): DavComponentSet(components=(DavComponent.VEVENT, DavComponent.VTODO)),
+                DavName(namespace="DAV:", name="current-user-privilege-set"): DavPrivilegeSet(
+                    privileges=(DavPrivilege(name=DavName(namespace="DAV:", name="read")),)
                 ),
-                "{DAV:}current-user-privilege-set": DavPrivilegeSet(privileges=("{DAV:}read",)),
             },
         )
     )
@@ -119,8 +142,17 @@ def test_component_and_privilege_sets():
 
 
 def test_report_set():
-    reports = DavReportSet(reports=("{urn:ietf:params:xml:ns:caldav}calendar-multiget", "{DAV:}sync-collection"))
-    body = _serialize(DavPropResponse(href="/dav/", found={"{DAV:}supported-report-set": reports}))
+    reports = DavReportSet(
+        reports=(
+            DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-multiget"),
+            DavName(namespace="DAV:", name="sync-collection"),
+        )
+    )
+    body = _serialize(
+        DavPropResponse(
+            href=DavHref(path="/dav/"), found={DavName(namespace="DAV:", name="supported-report-set"): reports}
+        )
+    )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:response>'
         b"<D:href>/dav/</D:href><D:propstat><D:prop><D:supported-report-set>"
@@ -133,14 +165,24 @@ def test_report_set():
 
 def test_supported_privilege_tree():
     read_free_busy = DavSupportedPrivilege(
-        privilege="{urn:ietf:params:xml:ns:caldav}read-free-busy", description="Free busy"
+        privilege=DavPrivilege(name=DavName(namespace="urn:ietf:params:xml:ns:caldav", name="read-free-busy")),
+        description="Free busy",
     )
     tree = DavSupportedPrivilegeSet(
         privileges=(
-            DavSupportedPrivilege(privilege="{DAV:}all", description="All", abstract=True, contained=(read_free_busy,)),
+            DavSupportedPrivilege(
+                privilege=DavPrivilege(name=DavName(namespace="DAV:", name="all")),
+                description="All",
+                abstract=True,
+                contained=(read_free_busy,),
+            ),
         )
     )
-    body = _serialize(DavPropResponse(href="/dav/", found={"{DAV:}supported-privilege-set": tree}))
+    body = _serialize(
+        DavPropResponse(
+            href=DavHref(path="/dav/"), found={DavName(namespace="DAV:", name="supported-privilege-set"): tree}
+        )
+    )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:response>'
         b"<D:href>/dav/</D:href><D:propstat><D:prop><D:supported-privilege-set>"
@@ -155,7 +197,9 @@ def test_supported_privilege_tree():
 
 def test_response_with_its_own_status():
     body = _serialize(
-        DavPropResponse(href="/dav/alice@example.org/Calendar/personal/k.ics", status=HTTPStatus.NOT_FOUND)
+        DavPropResponse(
+            href=DavHref(path="/dav/alice@example.org/Calendar/personal/k.ics"), status=HTTPStatus.NOT_FOUND
+        )
     )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:D="DAV:"><D:response>'
@@ -165,10 +209,15 @@ def test_response_with_its_own_status():
 
 
 def test_expanded_hrefs():
-    home = DavPropResponse(href="/dav/alice@example.org/Calendar/", found={"{DAV:}displayname": "Calendar"})
-    unknown = DavPropResponse(href="/elsewhere/", status=HTTPStatus.NOT_FOUND)
+    home = DavPropResponse(
+        href=DavHref(path="/dav/alice@example.org/Calendar/"),
+        found={DavName(namespace="DAV:", name="displayname"): DavText(value="Calendar")},
+    )
+    unknown = DavPropResponse(href=DavHref(path="/elsewhere/"), status=HTTPStatus.NOT_FOUND)
     body = _serialize(
-        DavPropResponse(href="/dav/", found={CALENDAR_HOME_SET: DavExpandedHrefs(responses=(home, unknown))})
+        DavPropResponse(
+            href=DavHref(path="/dav/"), found={CALENDAR_HOME_SET: DavExpandedHrefs(responses=(home, unknown))}
+        )
     )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:response>'
@@ -182,13 +231,13 @@ def test_expanded_hrefs():
 
 
 def test_failed_properties_one_propstat_per_status():
-    color = "{http://apple.com/ns/ical/}calendar-color"
+    color = DavName(namespace="http://apple.com/ns/ical/", name="calendar-color")
     body = _serialize(
         DavPropResponse(
-            href="/dav/alice@example.org/Calendar/personal/",
+            href=DavHref(path="/dav/alice@example.org/Calendar/personal/"),
             failed={
-                "{DAV:}displayname": HTTPStatus.FAILED_DEPENDENCY,
-                "{DAV:}getetag": HTTPStatus.FORBIDDEN,
+                DavName(namespace="DAV:", name="displayname"): HTTPStatus.FAILED_DEPENDENCY,
+                DavName(namespace="DAV:", name="getetag"): HTTPStatus.FORBIDDEN,
                 color: HTTPStatus.FAILED_DEPENDENCY,
             },
         )
@@ -204,10 +253,10 @@ def test_failed_properties_one_propstat_per_status():
 
 
 def test_schedule_transp():
-    transp = "{urn:ietf:params:xml:ns:caldav}schedule-calendar-transp"
+    transp = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-calendar-transp")
     body = _serialize(
-        DavPropResponse(href="/dav/a/Calendar/personal/", found={transp: DavScheduleTransp(opaque=True)}),
-        DavPropResponse(href="/dav/a/Calendar/k-work/", found={transp: DavScheduleTransp(opaque=False)}),
+        DavPropResponse(href=DavHref(path="/dav/a/Calendar/personal/"), found={transp: DavScheduleTransp(opaque=True)}),
+        DavPropResponse(href=DavHref(path="/dav/a/Calendar/k-work/"), found={transp: DavScheduleTransp(opaque=False)}),
     )
     assert body == (
         DECLARATION + b'<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from dataclasses import dataclass, field
 
 if TYPE_CHECKING:
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavProps import DavProps
     from app.utils.errors import E
 
@@ -14,4 +15,4 @@ class ProppatchRequest:
     in their order, and the properties whose value it holds is not one of theirs, by name with their error."""
 
     props: DavProps
-    refused: dict[str, E] = field(default_factory=dict)
+    refused: dict[DavName, E] = field(default_factory=dict)

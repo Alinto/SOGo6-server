@@ -5,15 +5,18 @@ from abc import ABC, abstractmethod
 from http import HTTPStatus
 
 from app.dav.model.DavResponse import DavResponse
+from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
+from app.manager.dav.protocol.model.DavText import DavText
 from app.service import sogo_cache
 from app.utils import errors as err
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import BugException, RequestException
 
 if TYPE_CHECKING:
     from app.dav.DavAuthenticator import DavAuthenticator
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
+    from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
 
 class DavHandler(ABC):
@@ -55,6 +58,14 @@ class DavHandler(ABC):
         return DavResponse(
             status=HTTPStatus.METHOD_NOT_ALLOWED, headers={"Allow": ", ".join(sorted(resource.methods()))}
         )
+
+    @staticmethod
+    def _etag(resource: DavResource) -> str:
+        """Return the entity tag of a resource whose methods() hold the method of the handler."""
+        etag: DavPropValue = resource.properties(names=frozenset({DAV_GETETAG}))[DAV_GETETAG]
+        if not isinstance(etag, DavText):
+            raise BugException("getetag read without a text")
+        return etag.value
 
     @staticmethod
     def _check_conditions(request: DavRequest, etag: str | None) -> None:

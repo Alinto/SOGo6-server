@@ -3,6 +3,7 @@ from __future__ import annotations
 from xml.etree.ElementTree import Element
 
 from app.manager.dav.protocol.DavProtocolConst import DAV_NAMESPACE, DAV_PROPERTY
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.ExpandProperty import ExpandProperty
 from app.manager.dav.protocol.model.ExpandPropertyRequest import ExpandPropertyRequest
 from app.utils import errors as err
@@ -39,15 +40,15 @@ class ExpandPropertyRequestDeserializerElement(Deserializer[Element, ExpandPrope
         children: list[Element] = parent.findall(DAV_PROPERTY)
         if children and level > ExpandPropertyRequestDeserializerElement._MAX_LEVELS:
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-        properties: dict[str, ExpandProperty] = {}
+        properties: dict[DavName, ExpandProperty] = {}
         for child in children:
             name: str | None = child.get("name")
             if not name:
                 raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-            clark_name: str = f"{{{child.get('namespace', DAV_NAMESPACE)}}}{name}"
-            if clark_name not in properties:
-                properties[clark_name] = ExpandProperty(
-                    name=clark_name,
+            property_name: DavName = DavName(namespace=child.get("namespace", DAV_NAMESPACE), name=name)
+            if property_name not in properties:
+                properties[property_name] = ExpandProperty(
+                    name=property_name,
                     properties=ExpandPropertyRequestDeserializerElement._properties(child, level=level + 1),
                 )
         return tuple(properties.values())

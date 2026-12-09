@@ -20,6 +20,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_WRITE_PROPERTIES,
 )
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavProps import DavProps
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
@@ -89,12 +91,12 @@ class DavCalendarResource(DavResource):
             for object_name, properties in self._calendar_interface.get_all_events(self._name).items()
         ]
 
-    def resources_named(self, paths: tuple[str, ...]) -> dict[str, DavResource]:
-        """Return, by path, the objects of the calendar named by the paths, read for their names only."""
+    def resources_named(self, hrefs: tuple[DavHref, ...]) -> dict[str, DavResource]:
+        """Return, by path, the objects of the calendar named by the hrefs, read for their names only."""
         object_names: list[str] = []
-        for path in paths:
+        for href in hrefs:
             object_name: str | None = DavPath.calendar_object_name(
-                account=self._account, calendar_name=self._name, path=path
+                account=self._account, calendar_name=self._name, path=href.path
             )
             if object_name is not None:
                 object_names.append(object_name)
@@ -142,7 +144,7 @@ class DavCalendarResource(DavResource):
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise
-            raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_BIND) from ex
+            raise DavPrivilegeException(error=ex.error, href=DavHref(path=self.path), privilege=DAV_BIND) from ex
 
     def update_properties(self, props: DavProps) -> None:
         """Write the properties of the calendar a PROPPATCH sets and removes, all of them or none (see
@@ -158,7 +160,7 @@ class DavCalendarResource(DavResource):
         privileges: DavPropValue | None = self._properties.values.get(DAV_CURRENT_USER_PRIVILEGE_SET)
         if not isinstance(privileges, DavPrivilegeSet) or DAV_WRITE_PROPERTIES not in privileges.privileges:
             raise DavPrivilegeException(
-                error=err.ERROR_CALENDAR_ACCESS_DENIED, href=self.path, privilege=DAV_WRITE_PROPERTIES
+                error=err.ERROR_CALENDAR_ACCESS_DENIED, href=DavHref(path=self.path), privilege=DAV_WRITE_PROPERTIES
             )
         present: DavProps = self._without_absent_removals(props)
         if not (present.values or present.removed):
@@ -168,7 +170,9 @@ class DavCalendarResource(DavResource):
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise
-            raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_WRITE_PROPERTIES) from ex
+            raise DavPrivilegeException(
+                error=ex.error, href=DavHref(path=self.path), privilege=DAV_WRITE_PROPERTIES
+            ) from ex
 
     def free_busy_ics(self, start: datetime | None, end: datetime | None, objects: bool) -> str:
         """Return the VCALENDAR of the busy time of the calendar over a time range, a bound None being open, without
@@ -192,14 +196,14 @@ class DavCalendarResource(DavResource):
         InterfaceDavCalendar.schedules)."""
         return self._calendar_interface.schedules()
 
-    def reports(self) -> tuple[str, ...]:
+    def reports(self) -> tuple[DavName, ...]:
         return DAV_CALENDAR_REPORTS
 
-    def _own_properties(self) -> dict[str, DavPropValue]:
+    def _own_properties(self) -> dict[DavName, DavPropValue]:
         """Return the properties of the calendar, then the privileges defined on it."""
-        properties: dict[str, DavPropValue] = dict(self._properties.values)
+        properties: dict[DavName, DavPropValue] = dict(self._properties.values)
         properties[DAV_SUPPORTED_PRIVILEGE_SET] = DavCalendarResource._SUPPORTED_PRIVILEGES
         return properties
 
-    def _resource_types(self) -> tuple[str, ...]:
+    def _resource_types(self) -> tuple[DavName, ...]:
         return (DAV_COLLECTION, CALDAV_CALENDAR)

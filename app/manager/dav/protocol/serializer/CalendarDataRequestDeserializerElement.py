@@ -28,7 +28,9 @@ class CalendarDataRequestDeserializerElement(Deserializer[Element, CalendarDataR
             time, or an end not after the start
         """
         prop: Element | None = data.find(DAV_PROP)
-        expand: Element | None = prop.find(f"{CALDAV_CALENDAR_DATA}/{CALDAV_EXPAND}") if prop is not None else None
+        expand: Element | None = (
+            prop.find(f"{CALDAV_CALENDAR_DATA.clark}/{CALDAV_EXPAND}") if prop is not None else None
+        )
         return CalendarDataRequest(expand=self._time_range(expand) if expand is not None else None)
 
     def _time_range(self, expand: Element) -> DavTimeRange:

@@ -10,10 +10,13 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_SET,
 )
 from app.manager.dav.protocol.DavXmlParser import DavXmlParser
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavScheduleTransp import DavScheduleTransp
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.ProppatchRequest import ProppatchRequest
+from app.manager.dav.protocol.serializer.DavNameDeserializerElement import DavNameDeserializerElement
 from app.manager.dav.protocol.serializer.DavScheduleTranspDeserializerElement import (
     DavScheduleTranspDeserializerElement,
 )
@@ -33,7 +36,8 @@ class ProppatchRequestDeserializerXml(Deserializer[bytes, ProppatchRequest]):
 
     def __init__(self) -> None:
         # Deserializers of the values that are not a text, by property
-        self._value_deserializers: dict[str, Deserializer[Element, DavScheduleTransp]] = {
+        self._name_deserializer: DavNameDeserializerElement = DavNameDeserializerElement()
+        self._value_deserializers: dict[DavName, Deserializer[Element, DavScheduleTransp]] = {
             CALDAV_SCHEDULE_CALENDAR_TRANSP: DavScheduleTranspDeserializerElement(),
         }
 
@@ -51,9 +55,9 @@ class ProppatchRequestDeserializerXml(Deserializer[bytes, ProppatchRequest]):
         root: Element = DavXmlParser.parse(data)
         if root.tag != DAV_PROPERTYUPDATE:
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-        values: dict[str, DavPropValue] = {}
-        removed: set[str] = set()
-        refused: dict[str, err.E] = {}
+        values: dict[DavName, DavPropValue] = {}
+        removed: set[DavName] = set()
+        refused: dict[DavName, err.E] = {}
         for instruction in root:
             if instruction.tag not in (DAV_SET, DAV_REMOVE):
                 continue
@@ -61,31 +65,32 @@ class ProppatchRequestDeserializerXml(Deserializer[bytes, ProppatchRequest]):
             if prop is None:
                 raise RequestException(error=err.ERROR_DAV_XML_INVALID)
             for element in prop:
+                name: DavName = self._name_deserializer.deserialize(element)
                 # The last instruction of a property wins, but over a value refused: the request fails anyway
-                values.pop(element.tag, None)
-                removed.discard(element.tag)
-                if element.tag in refused:
+                values.pop(name, None)
+                removed.discard(name)
+                if name in refused:
                     continue
                 if instruction.tag == DAV_REMOVE:
-                    removed.add(element.tag)
+                    removed.add(name)
                     continue
                 try:
-                    values[element.tag] = self._value(element)
+                    values[name] = self._value(name=name, element=element)
                 except RequestException as ex:
-                    refused[element.tag] = ex.error
+                    refused[name] = ex.error
         if not (values or removed or refused):
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
         return ProppatchRequest(props=DavProps(values=values, removed=frozenset(removed)), refused=refused)
 
-    def _value(self, element: Element) -> DavPropValue:
+    def _value(self, name: DavName, element: Element) -> DavPropValue:
         """Return the value a property element holds, in its type.
 
         :raises RequestException: ERROR_DAV_PROPERTY_VALUE_INVALID for a value that is not one of its property, or for
             a text holding elements
         """
-        deserializer: Deserializer[Element, DavScheduleTransp] | None = self._value_deserializers.get(element.tag)
+        deserializer: Deserializer[Element, DavScheduleTransp] | None = self._value_deserializers.get(name)
         if deserializer is not None:
             return deserializer.deserialize(element)
         if len(element):
             raise RequestException(error=err.ERROR_DAV_PROPERTY_VALUE_INVALID)
-        return element.text or ""
+        return DavText(value=element.text or "")

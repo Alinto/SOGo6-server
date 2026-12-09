@@ -8,8 +8,10 @@ from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.serializer.DavMultistatusSerializerXml import DavMultistatusSerializerXml
 from app.manager.dav.protocol.serializer.ProppatchRequestDeserializerXml import ProppatchRequestDeserializerXml
 from app.utils.logger.logger import logger_dav
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.ProppatchRequest import ProppatchRequest
     from app.utils.errors import E
 
@@ -57,21 +60,23 @@ class DavProppatchHandler(DavHandler):
         """
         proppatch: ProppatchRequest = self._deserializer.deserialize(request.body)
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
-        names: tuple[str, ...] = (
+        names: tuple[DavName, ...] = (
             *proppatch.props.values,
-            *sorted(proppatch.props.removed),
+            *sorted(proppatch.props.removed, key=lambda name: name.clark),
             *proppatch.refused,
         )
-        refused: dict[str, E] = proppatch.refused
+        refused: dict[DavName, E] = proppatch.refused
         if not refused:
             try:
                 resource.update_properties(proppatch.props)
             except DavPropertyException as ex:
                 refused = ex.refused
-        response: DavPropResponse = DavPropResponse(href=resource.path, found={name: "" for name in names})
+        response: DavPropResponse = DavPropResponse(
+            href=DavHref(path=resource.path), found={name: DavText(value="") for name in names}
+        )
         if refused:
             first: list[tuple[str, str]] = [
-                (name[: DavProppatchHandler._LOGGED_NAME_CHARS], error.c)
+                (name.clark[: DavProppatchHandler._LOGGED_NAME_CHARS], error.c)
                 for name, error in list(refused.items())[: DavProppatchHandler._LOGGED_NAMES]
             ]
             logger_dav.warning(
@@ -82,7 +87,7 @@ class DavProppatchHandler(DavHandler):
                 first,
             )
             response = DavPropResponse(
-                href=resource.path,
+                href=DavHref(path=resource.path),
                 failed={
                     name: HTTPStatus(refused[name].h) if name in refused else HTTPStatus.FAILED_DEPENDENCY
                     for name in names

@@ -14,20 +14,26 @@ from app.dav.model.DavRequest import DavRequest
 from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
+from app.manager.dav.protocol.model.DavHref import DavHref
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
 from app.manager.dav.protocol.model.DavProps import DavProps
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.ProppatchRequest import ProppatchRequest
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 PRINCIPAL = "/dav/alice@example.org/"
 CALENDAR = PRINCIPAL + "Calendar/personal/"
-DISPLAYNAME = "{DAV:}displayname"
-COLOR = "{http://apple.com/ns/ical/}calendar-color"
-ORDER = "{http://apple.com/ns/ical/}calendar-order"
-DESCRIPTION = "{urn:ietf:params:xml:ns:caldav}calendar-description"
-TRANSP = "{urn:ietf:params:xml:ns:caldav}schedule-calendar-transp"
-PROPS = DavProps(values={DISPLAYNAME: "Work", COLOR: "#FF2968FF", ORDER: "2"}, removed=frozenset({DESCRIPTION}))
+DISPLAYNAME = DavName(namespace="DAV:", name="displayname")
+COLOR = DavName(namespace="http://apple.com/ns/ical/", name="calendar-color")
+ORDER = DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")
+DESCRIPTION = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-description")
+TRANSP = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-calendar-transp")
+PROPS = DavProps(
+    values={DISPLAYNAME: DavText(value="Work"), COLOR: DavText(value="#FF2968FF"), ORDER: DavText(value="2")},
+    removed=frozenset({DESCRIPTION}),
+)
 
 
 class FakeProppatchDeserializer:
@@ -109,7 +115,15 @@ def test_properties_written(monkeypatch):
     assert resource.props == [PROPS]
     # The properties set and removed, empty
     assert multistatus.responses == (
-        DavPropResponse(href=CALENDAR, found={DISPLAYNAME: "", COLOR: "", ORDER: "", DESCRIPTION: ""}),
+        DavPropResponse(
+            href=DavHref(path=CALENDAR),
+            found={
+                DISPLAYNAME: DavText(value=""),
+                COLOR: DavText(value=""),
+                ORDER: DavText(value=""),
+                DESCRIPTION: DavText(value=""),
+            },
+        ),
     )
 
 
@@ -119,7 +133,7 @@ def test_property_refused_fails_the_others(monkeypatch):
     assert response.status == HTTPStatus.MULTI_STATUS
     assert multistatus.responses == (
         DavPropResponse(
-            href=CALENDAR,
+            href=DavHref(path=CALENDAR),
             failed={
                 DISPLAYNAME: HTTPStatus.FAILED_DEPENDENCY,
                 COLOR: HTTPStatus.FAILED_DEPENDENCY,
@@ -134,13 +148,15 @@ def test_value_refused_by_the_body(monkeypatch):
     resource = FakeResource()
     _resolving(monkeypatch, resource)
     proppatch = ProppatchRequest(
-        props=DavProps(values={COLOR: "#FF2968"}), refused={TRANSP: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
+        props=DavProps(values={COLOR: DavText(value="#FF2968")}), refused={TRANSP: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
     )
     _, multistatus = _process(proppatch)
     # Nothing is written
     assert not resource.props
     assert multistatus.responses == (
-        DavPropResponse(href=CALENDAR, failed={COLOR: HTTPStatus.FAILED_DEPENDENCY, TRANSP: HTTPStatus.CONFLICT}),
+        DavPropResponse(
+            href=DavHref(path=CALENDAR), failed={COLOR: HTTPStatus.FAILED_DEPENDENCY, TRANSP: HTTPStatus.CONFLICT}
+        ),
     )
 
 
@@ -149,7 +165,7 @@ def test_resource_without_writable_property():
     # The description the principal does not have is not refused: its removal is not an error
     assert multistatus.responses == (
         DavPropResponse(
-            href=PRINCIPAL,
+            href=DavHref(path=PRINCIPAL),
             failed={
                 DISPLAYNAME: HTTPStatus.FORBIDDEN,
                 COLOR: HTTPStatus.FORBIDDEN,
@@ -174,7 +190,7 @@ def test_request_refused(proppatch, path, error):
 
 
 def test_refusal_logged_bounded(monkeypatch, caplog):
-    names = [f"{{urn:x\n{index}}}{'p' * 5000}" for index in range(1000)]
+    names = [DavName(namespace=f"urn:x\n{index}", name="p" * 5000) for index in range(1000)]
     refused = {name: err.ERROR_DAV_PROPERTY_NOT_WRITABLE for name in names}
     _resolving(monkeypatch, FakeResource(refused=refused))
     with caplog.at_level(logging.WARNING):

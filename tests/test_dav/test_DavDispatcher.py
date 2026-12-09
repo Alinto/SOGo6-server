@@ -11,6 +11,9 @@ from app.dav.model.DavRequest import DavRequest
 from app.dav.model.DavResponse import DavResponse
 from app.manager.dav.protocol.DavFilterException import DavFilterException
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
+from app.manager.dav.protocol.model.DavHref import DavHref
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.DavPrivilege import DavPrivilege
 from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
 from app.utils import constants as cs
 from app.utils import errors as err
@@ -103,7 +106,9 @@ def test_timezone_invalid_named_in_body():
 
 
 def test_filter_not_supported_named_in_body():
-    refused = DavRefusedFilter(element="{urn:ietf:params:xml:ns:caldav}prop-filter", name="UID")
+    refused = DavRefusedFilter(
+        element=DavName(namespace="urn:ietf:params:xml:ns:caldav", name="prop-filter"), name="UID"
+    )
     response = _dispatch(FakePropfindHandler(exception=DavFilterException(refused)), DavRequest("PROPFIND", ""))
     assert response.status == HTTPStatus.FORBIDDEN
     assert b'<C:supported-filter><C:prop-filter name="UID" /></C:supported-filter>' in response.body
@@ -165,7 +170,9 @@ def test_calendar_object_refused_named_in_body(error, status, condition):
 
 def test_privilege_lacking_named_in_body():
     exception = DavPrivilegeException(
-        error=err.ERROR_CALENDAR_ACCESS_DENIED, href="/dav/alice@example.org/Calendar/k-ics/", privilege="{DAV:}bind"
+        error=err.ERROR_CALENDAR_ACCESS_DENIED,
+        href=DavHref(path="/dav/alice@example.org/Calendar/k-ics/"),
+        privilege=DavPrivilege(name=DavName(namespace="DAV:", name="bind")),
     )
     response = _dispatch(FakePropfindHandler(exception=exception), DavRequest("PROPFIND", ""))
     assert response.status == HTTPStatus.FORBIDDEN

@@ -6,10 +6,12 @@ from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavProtocolConst import DAV_COLLECTION, DAV_DISPLAYNAME
+from app.manager.dav.protocol.model.DavText import DavText
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
 
@@ -34,8 +36,8 @@ class DavCalendarHomeResource(DavResource):
             for name, properties in self._calendar_interface.get_all_calendars().items()
         ]
 
-    def _own_properties(self) -> dict[str, DavPropValue]:
-        return {DAV_DISPLAYNAME: DAV_CALENDAR_HOME}
+    def _own_properties(self) -> dict[DavName, DavPropValue]:
+        return {DAV_DISPLAYNAME: DavText(value=DAV_CALENDAR_HOME)}
 
-    def _resource_types(self) -> tuple[str, ...]:
+    def _resource_types(self) -> tuple[DavName, ...]:
         return (DAV_COLLECTION,)

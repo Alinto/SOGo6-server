@@ -6,7 +6,6 @@ from http import HTTPStatus
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavResourceResolver import DavResourceResolver
-from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -37,8 +36,7 @@ class DavPutHandler(DavHandler):
             return self._create(request=request, context=context)
         if self.method not in resource.methods():
             return self._not_allowed(resource)
-        etag: str = str(resource.properties(names=frozenset({DAV_GETETAG}))[DAV_GETETAG])
-        self._check_conditions(request=request, etag=etag)
+        self._check_conditions(request=request, etag=self._etag(resource))
         resource.write(body=request.body, media_type=request.media_type, charset=request.charset)
         return DavResponse(status=HTTPStatus.NO_CONTENT)
 

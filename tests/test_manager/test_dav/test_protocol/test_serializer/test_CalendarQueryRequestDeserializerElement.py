@@ -7,8 +7,11 @@ import pytest
 
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
+from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.manager.dav.protocol.serializer.CalendarQueryRequestDeserializerElement import (
     CalendarQueryRequestDeserializerElement,
@@ -16,7 +19,7 @@ from app.manager.dav.protocol.serializer.CalendarQueryRequestDeserializerElement
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
-CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+CALENDAR_DATA = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-data")
 EVENTS = '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter>'
 
 
@@ -36,8 +39,10 @@ def _expand(bounds):
 def test_props_and_filter():
     content = f"<D:prop><D:getetag/><C:calendar-data/></D:prop>{EVENTS}"
     assert _deserialize(content) == CalendarQueryRequest(
-        propfind=PropfindRequest(kind=PropfindKind.PROP, props=("{DAV:}getetag", CALENDAR_DATA)),
-        calendar_filter=CalendarFilter(component="VEVENT"),
+        propfind=PropfindRequest(
+            kind=PropfindKind.PROP, props=(DavName(namespace="DAV:", name="getetag"), CALENDAR_DATA)
+        ),
+        calendar_filter=CalendarFilter(component=DavComponent.VEVENT),
     )
 
 

@@ -13,6 +13,8 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_EXPAND_PROPERTY,
     ICAL_DEFAULT_CHARSET,
 )
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 
 # Mount point of every DAV resource. Clients reach it directly or through the well-known URIs below.
 DAV_ROOT_PATH: str = "/dav/"
@@ -34,7 +36,7 @@ DAV_ADDRESSBOOK_HOME: str = "Contacts"
 DAV_DEFAULT_COLLECTION: str = "personal"
 
 # Components a calendar holds (RFC 4791 section 5.2.3).
-DAV_CALENDAR_COMPONENTS: tuple[str, ...] = CALDAV_COMPONENTS
+DAV_CALENDAR_COMPONENTS: tuple[DavComponent, ...] = CALDAV_COMPONENTS
 
 # Extension of the name of a calendar object in the paths, and type of its content.
 DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
@@ -74,9 +76,9 @@ DAV_OBJECT_METHODS: frozenset[str] = frozenset(
 # Reports served on every resource, on a calendar object, for itself, and on a calendar, listed in their
 # supported-report-set (RFC 3253 section 3.1.5, RFC 4791 section 7). free-busy-query runs on a collection only (RFC
 # 4791 section 7.10).
-DAV_RESOURCE_REPORTS: tuple[str, ...] = (DAV_EXPAND_PROPERTY,)
-DAV_OBJECT_REPORTS: tuple[str, ...] = (CALDAV_CALENDAR_MULTIGET, CALDAV_CALENDAR_QUERY) + DAV_RESOURCE_REPORTS
-DAV_CALENDAR_REPORTS: tuple[str, ...] = (CALDAV_FREE_BUSY_QUERY,) + DAV_OBJECT_REPORTS
+DAV_RESOURCE_REPORTS: tuple[DavName, ...] = (DAV_EXPAND_PROPERTY,)
+DAV_OBJECT_REPORTS: tuple[DavName, ...] = (CALDAV_CALENDAR_MULTIGET, CALDAV_CALENDAR_QUERY) + DAV_RESOURCE_REPORTS
+DAV_CALENDAR_REPORTS: tuple[DavName, ...] = (CALDAV_FREE_BUSY_QUERY,) + DAV_OBJECT_REPORTS
 
 # Content-Type of the XML bodies: multistatus and error responses.
 DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"

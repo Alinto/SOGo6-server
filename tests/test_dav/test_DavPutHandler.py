@@ -7,10 +7,12 @@ import pytest
 
 from app.dav.handler.DavPutHandler import DavPutHandler
 from app.dav.model.DavRequest import DavRequest
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.DavText import DavText
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
-GETETAG = "{DAV:}getetag"
+GETETAG = DavName(namespace="DAV:", name="getetag")
 CALENDAR = "alice@example.org/Calendar/personal"
 
 
@@ -23,7 +25,7 @@ class FakeResource:
         return self._methods
 
     def properties(self, names=None):
-        return {GETETAG: '"v1"'}
+        return {GETETAG: DavText(value='"v1"')}
 
     def write(self, body, media_type, charset):
         self.written.append((body, media_type, charset))

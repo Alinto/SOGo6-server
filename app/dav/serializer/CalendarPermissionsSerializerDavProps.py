@@ -8,6 +8,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_WRITE_CONTENT,
     DAV_WRITE_PROPERTIES,
 )
+from app.manager.dav.protocol.model.DavPrivilege import DavPrivilege
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
@@ -20,16 +21,18 @@ class CalendarPermissionsSerializerDavProps(Serializer[CalendarPermissions, DavP
     the user on its collection (current-user-privilege-set, RFC 3744 section 5.4)."""
 
     # Privileges DAV:write holds (RFC 3744 section 3.12), as DavCalendarResource defines them
-    _WRITE_CONTAINED: frozenset[str] = frozenset({DAV_WRITE_PROPERTIES, DAV_WRITE_CONTENT, DAV_BIND, DAV_UNBIND})
+    _WRITE_CONTAINED: frozenset[DavPrivilege] = frozenset(
+        {DAV_WRITE_PROPERTIES, DAV_WRITE_CONTENT, DAV_BIND, DAV_UNBIND}
+    )
 
     def serialize(self, data: CalendarPermissions) -> DavProps:
         """Return the privileges: reading, then writing the objects as the calendar module allows it. The properties
         of the calendar are written by a user who edits it and writes its content: Thunderbird shows a calendar
         writable when one of the writing privileges is granted, a subscription would not be read only. DAV:write,
         which holds the other writing privileges, is granted with all of them."""
-        privileges: list[str] = [DAV_READ, CALDAV_READ_FREE_BUSY]
+        privileges: list[DavPrivilege] = [DAV_READ, CALDAV_READ_FREE_BUSY]
         levels: tuple[CalendarShareLevel, ...] = (data.public_level, data.confidential_level, data.private_level)
-        writes: list[str] = []
+        writes: list[DavPrivilege] = []
         if CalendarShareLevel.MODIFY in levels:
             if data.can_edit_calendar:
                 writes.append(DAV_WRITE_PROPERTIES)

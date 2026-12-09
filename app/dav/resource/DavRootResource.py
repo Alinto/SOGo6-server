@@ -8,6 +8,7 @@ from app.manager.dav.protocol.DavProtocolConst import DAV_COLLECTION
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.manager.dav.protocol.model.DavName import DavName
 
 
 class DavRootResource(DavResource):
@@ -22,5 +23,5 @@ class DavRootResource(DavResource):
         """Return the principal of the account."""
         return [DavPrincipalResource(account=self._account, calendar_interface=self._calendar_interface)]
 
-    def _resource_types(self) -> tuple[str, ...]:
+    def _resource_types(self) -> tuple[DavName, ...]:
         return (DAV_COLLECTION,)

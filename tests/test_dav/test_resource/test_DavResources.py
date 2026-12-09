@@ -19,46 +19,59 @@ from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
+from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.DavPrivilege import DavPrivilege
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
+from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 
 PRINCIPAL = "/dav/alice@example.org/"
 ALIAS_PRINCIPAL = "/dav/alice@example.org!work/"
-COLLECTION = "{DAV:}collection"
-CURRENT_USER_PRINCIPAL = "{DAV:}current-user-principal"
-PRINCIPAL_URL = "{DAV:}principal-URL"
-ADDRESSBOOK_HOME_SET = "{urn:ietf:params:xml:ns:carddav}addressbook-home-set"
-DEFAULT_CALENDAR = DavProps(values={"{DAV:}displayname": "Personal"})
+COLLECTION = DavName(namespace="DAV:", name="collection")
+CURRENT_USER_PRINCIPAL = DavName(namespace="DAV:", name="current-user-principal")
+PRINCIPAL_URL = DavName(namespace="DAV:", name="principal-URL")
+ADDRESSBOOK_HOME_SET = DavName(namespace="urn:ietf:params:xml:ns:carddav", name="addressbook-home-set")
+DEFAULT_CALENDAR = DavProps(values={DavName(namespace="DAV:", name="displayname"): DavText(value="Personal")})
 WORK_CALENDAR = DavProps(
-    values={"{DAV:}displayname": "Work", "{urn:ietf:params:xml:ns:caldav}calendar-timezone": "VTIMEZONE"}
+    values={
+        DavName(namespace="DAV:", name="displayname"): DavText(value="Work"),
+        DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-timezone"): DavText(value="VTIMEZONE"),
+    }
 )
-CALENDAR_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
-SUPPORTED_REPORT_SET = "{DAV:}supported-report-set"
-EXPAND_PROPERTY = "{DAV:}expand-property"
+CALENDAR_DATA = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-data")
+SUPPORTED_REPORT_SET = DavName(namespace="DAV:", name="supported-report-set")
+EXPAND_PROPERTY = DavName(namespace="DAV:", name="expand-property")
 OBJECT_REPORTS = DavReportSet(
     reports=(
-        "{urn:ietf:params:xml:ns:caldav}calendar-multiget",
-        "{urn:ietf:params:xml:ns:caldav}calendar-query",
+        DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-multiget"),
+        DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-query"),
         EXPAND_PROPERTY,
     )
 )
 QUERY = CalendarQueryRequest(
     propfind=PropfindRequest(kind=PropfindKind.ALLPROP),
-    calendar_filter=CalendarFilter(component="VEVENT"),
+    calendar_filter=CalendarFilter(component=DavComponent.VEVENT),
     timezone="BEGIN:VCALENDAR",
 )
-EVENT = DavProps(values={"{DAV:}getcontenttype": "text/calendar; charset=utf-8", "{DAV:}getetag": '"v1"'})
+EVENT = DavProps(
+    values={
+        DavName(namespace="DAV:", name="getcontenttype"): DavText(value="text/calendar; charset=utf-8"),
+        DavName(namespace="DAV:", name="getetag"): DavText(value='"v1"'),
+    }
+)
 
 
 class FakeCalendarInterface:
@@ -135,8 +148,8 @@ def test_root():
     root = DavRootResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     assert root.path == "/dav/"
     assert root.properties() == {
-        "{DAV:}resourcetype": DavResourceType(types=(COLLECTION,)),
-        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
+        DavName(namespace="DAV:", name="resourcetype"): DavResourceType(types=(COLLECTION,)),
+        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavHref(path=PRINCIPAL),)),
         SUPPORTED_REPORT_SET: DavReportSet(reports=(EXPAND_PROPERTY,)),
     }
     assert [child.path for child in root.children()] == [PRINCIPAL]
@@ -149,12 +162,16 @@ def test_principal():
     principal = DavPrincipalResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     assert principal.path == PRINCIPAL
     assert principal.properties() == {
-        "{DAV:}resourcetype": DavResourceType(types=(COLLECTION, "{DAV:}principal")),
-        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
+        DavName(namespace="DAV:", name="resourcetype"): DavResourceType(
+            types=(COLLECTION, DavName(namespace="DAV:", name="principal"))
+        ),
+        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavHref(path=PRINCIPAL),)),
         SUPPORTED_REPORT_SET: DavReportSet(reports=(EXPAND_PROPERTY,)),
-        PRINCIPAL_URL: DavHrefs(hrefs=(PRINCIPAL,)),
-        "{urn:ietf:params:xml:ns:caldav}calendar-home-set": DavHrefs(hrefs=(PRINCIPAL + "Calendar/",)),
-        ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(PRINCIPAL + "Contacts/",)),
+        PRINCIPAL_URL: DavHrefs(hrefs=(DavHref(path=PRINCIPAL),)),
+        DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-home-set"): DavHrefs(
+            hrefs=(DavHref(path=PRINCIPAL + "Calendar/"),)
+        ),
+        ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(DavHref(path=PRINCIPAL + "Contacts/"),)),
         **UserSerializerDavProps().serialize(USER).values,
     }
     assert [child.path for child in principal.children()] == [PRINCIPAL + "Calendar/", PRINCIPAL + "Contacts/"]
@@ -170,10 +187,10 @@ def test_homes():
     ):
         assert home.path == f"{PRINCIPAL}{name}/"
         assert home.properties() == {
-            "{DAV:}resourcetype": DavResourceType(types=(COLLECTION,)),
-            CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
+            DavName(namespace="DAV:", name="resourcetype"): DavResourceType(types=(COLLECTION,)),
+            CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavHref(path=PRINCIPAL),)),
             SUPPORTED_REPORT_SET: DavReportSet(reports=(EXPAND_PROPERTY,)),
-            "{DAV:}displayname": name,
+            DavName(namespace="DAV:", name="displayname"): DavText(value=name),
         }
         assert not home.children()
 
@@ -195,34 +212,47 @@ def test_calendar():
         account=ACCOUNT, name="k-work", properties=WORK_CALENDAR, calendar_interface=FakeCalendarInterface()
     )
     assert calendar.path == PRINCIPAL + "Calendar/k-work/"
-    read_free_busy = "{urn:ietf:params:xml:ns:caldav}read-free-busy"
+    read_free_busy = DavPrivilege(name=DavName(namespace="urn:ietf:params:xml:ns:caldav", name="read-free-busy"))
     assert calendar.properties() == {
-        "{DAV:}resourcetype": DavResourceType(types=(COLLECTION, "{urn:ietf:params:xml:ns:caldav}calendar")),
-        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
+        DavName(namespace="DAV:", name="resourcetype"): DavResourceType(
+            types=(COLLECTION, DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar"))
+        ),
+        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavHref(path=PRINCIPAL),)),
         **WORK_CALENDAR.values,
-        "{DAV:}supported-privilege-set": DavSupportedPrivilegeSet(
+        DavName(namespace="DAV:", name="supported-privilege-set"): DavSupportedPrivilegeSet(
             privileges=(
                 DavSupportedPrivilege(
-                    privilege="{DAV:}read",
+                    privilege=DavPrivilege(name=DavName(namespace="DAV:", name="read")),
                     description="Read the calendar and its objects",
                     contained=(DavSupportedPrivilege(privilege=read_free_busy, description="Read the free busy time"),),
                 ),
                 DavSupportedPrivilege(
-                    privilege="{DAV:}write",
+                    privilege=DavPrivilege(name=DavName(namespace="DAV:", name="write")),
                     description="Write the calendar and its objects",
                     contained=(
                         DavSupportedPrivilege(
-                            privilege="{DAV:}write-properties", description="Write the properties of the calendar"
+                            privilege=DavPrivilege(name=DavName(namespace="DAV:", name="write-properties")),
+                            description="Write the properties of the calendar",
                         ),
-                        DavSupportedPrivilege(privilege="{DAV:}write-content", description="Replace an object"),
-                        DavSupportedPrivilege(privilege="{DAV:}bind", description="Add an object"),
-                        DavSupportedPrivilege(privilege="{DAV:}unbind", description="Remove an object"),
+                        DavSupportedPrivilege(
+                            privilege=DavPrivilege(name=DavName(namespace="DAV:", name="write-content")),
+                            description="Replace an object",
+                        ),
+                        DavSupportedPrivilege(
+                            privilege=DavPrivilege(name=DavName(namespace="DAV:", name="bind")),
+                            description="Add an object",
+                        ),
+                        DavSupportedPrivilege(
+                            privilege=DavPrivilege(name=DavName(namespace="DAV:", name="unbind")),
+                            description="Remove an object",
+                        ),
                     ),
                 ),
             )
         ),
         SUPPORTED_REPORT_SET: DavReportSet(
-            reports=("{urn:ietf:params:xml:ns:caldav}free-busy-query",) + OBJECT_REPORTS.reports
+            reports=(DavName(namespace="urn:ietf:params:xml:ns:caldav", name="free-busy-query"),)
+            + OBJECT_REPORTS.reports
         ),
     }
     assert not calendar.children()
@@ -255,15 +285,14 @@ def test_calendar_resources_named_read_for_their_names():
     calendar = DavCalendarResource(
         account=ACCOUNT, name="personal", properties=DavProps(), calendar_interface=interface
     )
-    named = calendar.resources_named(
-        (
-            PRINCIPAL + "Calendar/personal/",
-            PRINCIPAL + "Calendar/personal/k-event.ics",
-            PRINCIPAL + "Calendar/personal/unknown.ics",
-            PRINCIPAL + "Calendar/k-work/k-task.ics",
-            PRINCIPAL + "Calendar/personal/k-task",
-        )
+    paths = (
+        PRINCIPAL + "Calendar/personal/",
+        PRINCIPAL + "Calendar/personal/k-event.ics",
+        PRINCIPAL + "Calendar/personal/unknown.ics",
+        PRINCIPAL + "Calendar/k-work/k-task.ics",
+        PRINCIPAL + "Calendar/personal/k-task",
     )
+    named = calendar.resources_named(tuple(DavHref(path=path) for path in paths))
     assert list(named) == [PRINCIPAL + "Calendar/personal/k-event.ics"]
     assert interface.named == [["k-event.ics", "unknown.ics"]]
     assert not interface.listed
@@ -286,11 +315,11 @@ def test_calendar_object():
     calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
     assert calendar_object.path == PRINCIPAL + "Calendar/personal/k-event.ics"
     assert calendar_object.properties() == {
-        "{DAV:}resourcetype": DavResourceType(types=()),
-        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(PRINCIPAL,)),
+        DavName(namespace="DAV:", name="resourcetype"): DavResourceType(types=()),
+        CURRENT_USER_PRINCIPAL: DavHrefs(hrefs=(DavHref(path=PRINCIPAL),)),
         **EVENT.values,
         SUPPORTED_REPORT_SET: OBJECT_REPORTS,
-        "{DAV:}getcontentlength": str(len(b"VCALENDAR personal k-event.ics")),
+        DavName(namespace="DAV:", name="getcontentlength"): DavText(value=str(len(b"VCALENDAR personal k-event.ics"))),
     }
     assert calendar_object.methods() == frozenset(
         {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
@@ -304,18 +333,23 @@ def test_calendar_object():
 def test_calendar_object_content_read_only_for_its_length():
     interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     calendar_object = _calendar_object(interface)
-    assert "{DAV:}getcontentlength" not in calendar_object.properties(frozenset({"{DAV:}getetag"}))
+    assert DavName(namespace="DAV:", name="getcontentlength") not in calendar_object.properties(
+        frozenset({DavName(namespace="DAV:", name="getetag")})
+    )
     assert not interface.read
-    assert calendar_object.properties(frozenset({"{DAV:}getcontentlength"}))["{DAV:}getcontentlength"] == "30"
+    assert calendar_object.properties(frozenset({DavName(namespace="DAV:", name="getcontentlength")}))[
+        DavName(namespace="DAV:", name="getcontentlength")
+    ] == DavText(value="30")
     assert interface.read == ["k-event.ics"]
-    assert "{DAV:}getcontentlength" in calendar_object.property_names()
+    assert DavName(namespace="DAV:", name="getcontentlength") in calendar_object.property_names()
     assert interface.read == ["k-event.ics"]
 
 
 def test_calendar_object_named_by_its_own_path():
     calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
-    assert calendar_object.resources_named((calendar_object.path,)) == {calendar_object.path: calendar_object}
-    assert not calendar_object.resources_named((PRINCIPAL + "Calendar/personal/other.ics",))
+    named = calendar_object.resources_named((DavHref(path=calendar_object.path),))
+    assert named == {calendar_object.path: calendar_object}
+    assert not calendar_object.resources_named((DavHref(path=PRINCIPAL + "Calendar/personal/other.ics"),))
 
 
 def test_calendar_resources_matching():
@@ -326,14 +360,16 @@ def test_calendar_resources_matching():
     assert [member.path for member in calendar.resources_matching(QUERY)] == [
         PRINCIPAL + "Calendar/personal/k-event.ics"
     ]
-    assert interface.queries == [("personal", CalendarFilter(component="VEVENT"), "BEGIN:VCALENDAR", None)]
+    assert interface.queries == [("personal", CalendarFilter(component=DavComponent.VEVENT), "BEGIN:VCALENDAR", None)]
 
 
 def test_calendar_object_matching_itself():
     interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     calendar_object = _calendar_object(interface)
     assert calendar_object.resources_matching(QUERY) == [calendar_object]
-    assert interface.queries == [("personal", CalendarFilter(component="VEVENT"), "BEGIN:VCALENDAR", ["k-event.ics"])]
+    assert interface.queries == [
+        ("personal", CalendarFilter(component=DavComponent.VEVENT), "BEGIN:VCALENDAR", ["k-event.ics"])
+    ]
     interface.objects = {}
     assert not calendar_object.resources_matching(QUERY)
 
@@ -358,28 +394,43 @@ def test_home_matches_nothing():
 
 def test_properties_never_written():
     home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
-    order = "{http://apple.com/ns/ical/}calendar-order"
+    order = DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")
     with pytest.raises(DavPropertyException) as ex:
-        home.update_properties(DavProps(values={order: "1"}, removed=frozenset({"{DAV:}displayname", "{DAV:}getetag"})))
+        home.update_properties(
+            DavProps(
+                values={order: "1"},
+                removed=frozenset(
+                    {DavName(namespace="DAV:", name="displayname"), DavName(namespace="DAV:", name="getetag")}
+                ),
+            )
+        )
     assert ex.value.refused == {
         order: err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
-        "{DAV:}displayname": err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
+        DavName(namespace="DAV:", name="displayname"): err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
     }
 
 
 def test_property_absent_removed():
     home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
     # Removing a property the resource does not have is not an error (RFC 4918 section 14.23)
-    home.update_properties(DavProps(removed=frozenset({"{http://apple.com/ns/ical/}calendar-order"})))
+    home.update_properties(
+        DavProps(removed=frozenset({DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")}))
+    )
 
 
 def _writable_calendar(interface):
-    privileges = DavPrivilegeSet(privileges=("{DAV:}read", "{DAV:}write-properties", "{DAV:}write-content"))
+    privileges = DavPrivilegeSet(
+        privileges=(
+            DavPrivilege(name=DavName(namespace="DAV:", name="read")),
+            DavPrivilege(name=DavName(namespace="DAV:", name="write-properties")),
+            DavPrivilege(name=DavName(namespace="DAV:", name="write-content")),
+        )
+    )
     properties = DavProps(
         values={
-            "{DAV:}displayname": "Personal",
-            "{http://apple.com/ns/ical/}calendar-color": "#3A87AD",
-            "{DAV:}current-user-privilege-set": privileges,
+            DavName(namespace="DAV:", name="displayname"): DavText(value="Personal"),
+            DavName(namespace="http://apple.com/ns/ical/", name="calendar-color"): DavText(value="#3A87AD"),
+            DavName(namespace="DAV:", name="current-user-privilege-set"): privileges,
         }
     )
     return DavCalendarResource(account=ACCOUNT, name="personal", properties=properties, calendar_interface=interface)
@@ -387,21 +438,31 @@ def _writable_calendar(interface):
 
 def test_calendar_properties_written():
     interface = FakeCalendarInterface()
-    color = "{http://apple.com/ns/ical/}calendar-color"
-    order = "{http://apple.com/ns/ical/}calendar-order"
+    color = DavName(namespace="http://apple.com/ns/ical/", name="calendar-color")
+    order = DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")
     _writable_calendar(interface).update_properties(
-        DavProps(values={"{DAV:}displayname": "Work"}, removed=frozenset({color, order}))
+        DavProps(
+            values={DavName(namespace="DAV:", name="displayname"): DavText(value="Work")},
+            removed=frozenset({color, order}),
+        )
     )
     # The removal of a property the calendar does not have is left out
     assert interface.written == [
-        ("properties", "personal", DavProps(values={"{DAV:}displayname": "Work"}, removed=frozenset({color})))
+        (
+            "properties",
+            "personal",
+            DavProps(
+                values={DavName(namespace="DAV:", name="displayname"): DavText(value="Work")},
+                removed=frozenset({color}),
+            ),
+        )
     ]
 
 
 def test_calendar_absent_properties_removed():
     interface = FakeCalendarInterface()
     _writable_calendar(interface).update_properties(
-        DavProps(removed=frozenset({"{http://apple.com/ns/ical/}calendar-order"}))
+        DavProps(removed=frozenset({DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")}))
     )
     assert not interface.written
 
@@ -409,17 +470,27 @@ def test_calendar_absent_properties_removed():
 def test_calendar_properties_lacking_privilege():
     interface = FakeCalendarInterface()
     with pytest.raises(DavPrivilegeException) as ex:
-        _calendar(interface).update_properties(DavProps(values={"{DAV:}displayname": "Work"}))
+        _calendar(interface).update_properties(
+            DavProps(values={DavName(namespace="DAV:", name="displayname"): DavText(value="Work")})
+        )
     assert ex.value.error is err.ERROR_CALENDAR_ACCESS_DENIED
-    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}write-properties")
+    assert (ex.value.href.path, ex.value.privilege) == (
+        PRINCIPAL + "Calendar/personal/",
+        DavPrivilege(name=DavName(namespace="DAV:", name="write-properties")),
+    )
     assert not interface.written
 
 
 def test_calendar_properties_refused_by_the_module():
     interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
     with pytest.raises(DavPrivilegeException) as ex:
-        _writable_calendar(interface).update_properties(DavProps(values={"{DAV:}displayname": "Work"}))
-    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}write-properties")
+        _writable_calendar(interface).update_properties(
+            DavProps(values={DavName(namespace="DAV:", name="displayname"): DavText(value="Work")})
+        )
+    assert (ex.value.href.path, ex.value.privilege) == (
+        PRINCIPAL + "Calendar/personal/",
+        DavPrivilege(name=DavName(namespace="DAV:", name="write-properties")),
+    )
 
 
 def test_query_other_than_calendar_query_refused():
@@ -437,12 +508,15 @@ def test_query_other_than_calendar_query_refused():
 
 def test_calendar_data_answered_only_as_an_extra():
     calendar_object = _calendar_object(FakeCalendarInterface(objects={"k-event.ics": EVENT}))
-    propfind = PropfindRequest(kind=PropfindKind.PROP, props=("{DAV:}getetag", CALENDAR_DATA))
-    reported = calendar_object.prop_response(propfind, {CALENDAR_DATA: "BEGIN:VCALENDAR"})
-    assert reported.found == {"{DAV:}getetag": '"v1"', CALENDAR_DATA: "BEGIN:VCALENDAR"}
+    propfind = PropfindRequest(kind=PropfindKind.PROP, props=(DavName(namespace="DAV:", name="getetag"), CALENDAR_DATA))
+    reported = calendar_object.prop_response(propfind, {CALENDAR_DATA: DavText(value="BEGIN:VCALENDAR")})
+    assert reported.found == {
+        DavName(namespace="DAV:", name="getetag"): DavText(value='"v1"'),
+        CALENDAR_DATA: DavText(value="BEGIN:VCALENDAR"),
+    }
     assert not reported.missing
     found = calendar_object.prop_response(propfind)
-    assert found.found == {"{DAV:}getetag": '"v1"'}
+    assert found.found == {DavName(namespace="DAV:", name="getetag"): DavText(value='"v1"')}
     assert found.missing == (CALENDAR_DATA,)
 
 
@@ -467,11 +541,13 @@ def test_calendar_data_expand_without_both_bounds():
 def test_alias_paths():
     interface = FakeCalendarInterface({"personal": DEFAULT_CALENDAR})
     root = DavRootResource(account=DavAccount(user=USER, alias="work", root="/dav/"), calendar_interface=interface)
-    assert root.properties()[CURRENT_USER_PRINCIPAL] == DavHrefs(hrefs=(ALIAS_PRINCIPAL,))
+    assert root.properties()[CURRENT_USER_PRINCIPAL] == DavHrefs(hrefs=(DavHref(path=ALIAS_PRINCIPAL),))
     principal = root.children()[0]
     assert principal.path == ALIAS_PRINCIPAL
-    assert principal.properties()[PRINCIPAL_URL] == DavHrefs(hrefs=(ALIAS_PRINCIPAL,))
-    assert principal.properties()[ADDRESSBOOK_HOME_SET] == DavHrefs(hrefs=(ALIAS_PRINCIPAL + "Contacts/",))
+    assert principal.properties()[PRINCIPAL_URL] == DavHrefs(hrefs=(DavHref(path=ALIAS_PRINCIPAL),))
+    assert principal.properties()[ADDRESSBOOK_HOME_SET] == DavHrefs(
+        hrefs=(DavHref(path=ALIAS_PRINCIPAL + "Contacts/"),)
+    )
     assert [child.path for child in principal.children()] == [
         ALIAS_PRINCIPAL + "Calendar/",
         ALIAS_PRINCIPAL + "Contacts/",
@@ -487,10 +563,12 @@ def test_sogo5_root_paths():
     root = DavRootResource(account=DavAccount(user=USER, alias=None, root="/SOGo/dav/"), calendar_interface=interface)
     sogo5_principal = "/SOGo/dav/alice@example.org/"
     assert root.path == "/SOGo/dav/"
-    assert root.properties()[CURRENT_USER_PRINCIPAL] == DavHrefs(hrefs=(sogo5_principal,))
+    assert root.properties()[CURRENT_USER_PRINCIPAL] == DavHrefs(hrefs=(DavHref(path=sogo5_principal),))
     principal = root.children()[0]
-    assert principal.properties()[PRINCIPAL_URL] == DavHrefs(hrefs=(sogo5_principal,))
-    assert principal.properties()[ADDRESSBOOK_HOME_SET] == DavHrefs(hrefs=(sogo5_principal + "Contacts/",))
+    assert principal.properties()[PRINCIPAL_URL] == DavHrefs(hrefs=(DavHref(path=sogo5_principal),))
+    assert principal.properties()[ADDRESSBOOK_HOME_SET] == DavHrefs(
+        hrefs=(DavHref(path=sogo5_principal + "Contacts/"),)
+    )
     assert [child.path for child in principal.children()[0].children()] == [sogo5_principal + "Calendar/personal/"]
 
 
@@ -537,10 +615,10 @@ def test_write_lacking_privilege():
     interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
     with pytest.raises(DavPrivilegeException) as ex:
         _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset=None)
-    assert (ex.value.error, ex.value.href, ex.value.privilege) == (
+    assert (ex.value.error, ex.value.href.path, ex.value.privilege) == (
         err.ERROR_CALENDAR_ACCESS_DENIED,
         PRINCIPAL + "Calendar/personal/k-event.ics",
-        "{DAV:}write-content",
+        DavPrivilege(name=DavName(namespace="DAV:", name="write-content")),
     )
 
 
@@ -549,14 +627,20 @@ def test_delete_lacking_privilege():
     interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
     with pytest.raises(DavPrivilegeException) as ex:
         _calendar_object(interface).delete()
-    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}unbind")
+    assert (ex.value.href.path, ex.value.privilege) == (
+        PRINCIPAL + "Calendar/personal/",
+        DavPrivilege(name=DavName(namespace="DAV:", name="unbind")),
+    )
 
 
 def test_create_lacking_privilege():
     interface = FakeCalendarInterface(error=err.ERROR_CALENDAR_ACCESS_DENIED)
     with pytest.raises(DavPrivilegeException) as ex:
         _calendar(interface).create_member(name="new.ics", body=b"VCALENDAR", media_type="text/calendar", charset=None)
-    assert (ex.value.href, ex.value.privilege) == (PRINCIPAL + "Calendar/personal/", "{DAV:}bind")
+    assert (ex.value.href.path, ex.value.privilege) == (
+        PRINCIPAL + "Calendar/personal/",
+        DavPrivilege(name=DavName(namespace="DAV:", name="bind")),
+    )
 
 
 def test_write_refused_otherwise():

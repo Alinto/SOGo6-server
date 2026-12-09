@@ -2,10 +2,13 @@
 
 from app.auth.User import User
 from app.dav.serializer.UserSerializerDavProps import UserSerializerDavProps
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavProps import DavProps
+from app.manager.dav.protocol.model.DavText import DavText
 
-CALENDAR_USER_ADDRESS_SET = "{urn:ietf:params:xml:ns:caldav}calendar-user-address-set"
+CALENDAR_USER_ADDRESS_SET = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-user-address-set")
 
 
 def _user(mail="alice@example.org", extra_mail=None):
@@ -21,10 +24,12 @@ def _user(mail="alice@example.org", extra_mail=None):
 def test_serialize():
     assert UserSerializerDavProps().serialize(_user(extra_mail=["a.martin@example.org"])) == DavProps(
         values={
-            "{DAV:}displayname": "Alice Martin",
-            "{DAV:}alternate-URI-set": DavHrefs(hrefs=()),
-            "{DAV:}group-membership": DavHrefs(hrefs=()),
-            CALENDAR_USER_ADDRESS_SET: DavHrefs(hrefs=("mailto:alice@example.org", "mailto:a.martin@example.org")),
+            DavName(namespace="DAV:", name="displayname"): DavText(value="Alice Martin"),
+            DavName(namespace="DAV:", name="alternate-URI-set"): DavHrefs(hrefs=()),
+            DavName(namespace="DAV:", name="group-membership"): DavHrefs(hrefs=()),
+            CALENDAR_USER_ADDRESS_SET: DavHrefs(
+                hrefs=(DavHref(path="mailto:alice@example.org"), DavHref(path="mailto:a.martin@example.org"))
+            ),
         }
     )
 

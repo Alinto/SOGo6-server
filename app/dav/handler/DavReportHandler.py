@@ -19,9 +19,11 @@ from app.manager.dav.protocol.DavProtocolConst import (
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.model.DavPropResponse import DavPropResponse
+from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.ExpandPropertyRequest import ExpandPropertyRequest
 from app.manager.dav.protocol.model.FreeBusyQueryRequest import FreeBusyQueryRequest
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.DavReportRequest import DavReportRequest
     from app.manager.dav.protocol.model.ExpandProperty import ExpandProperty
@@ -58,7 +61,7 @@ class DavReportHandler(DavHandler):
     """
 
     _DEPTHS: tuple[str, ...] = ("0", "1", "infinity")
-    _REPORTS: dict[type, str] = {
+    _REPORTS: dict[type, DavName] = {
         CalendarMultigetRequest: CALDAV_CALENDAR_MULTIGET,
         CalendarQueryRequest: CALDAV_CALENDAR_QUERY,
         FreeBusyQueryRequest: CALDAV_FREE_BUSY_QUERY,
@@ -108,15 +111,15 @@ class DavReportHandler(DavHandler):
                     ),
                 )
             )
-        members: list[tuple[str, DavResource | None]]
+        members: list[tuple[DavHref, DavResource | None]]
         if isinstance(report, CalendarQueryRequest):
             depth: str = self._depth(request)
             members = []
             if resource.has_content() or depth != "0":
-                members = [(member.path, member) for member in resource.resources_matching(report)]
+                members = [(DavHref(path=member.path), member) for member in resource.resources_matching(report)]
         elif isinstance(report, CalendarMultigetRequest):
             named: dict[str, DavResource] = resource.resources_named(report.hrefs)
-            members = [(href, named.get(href)) for href in report.hrefs]
+            members = [(href, named.get(href.path)) for href in report.hrefs]
         else:
             raise BugException(f"Report {type(report).__name__} read but not served")
         return self._multistatus(
@@ -164,8 +167,8 @@ class DavReportHandler(DavHandler):
         """Return the properties asked of a resource, the hrefs of a property asked with properties replaced by the
         responses of the resources they name. ``resolved`` keeps the resource of each href met in the report, None
         for an href naming none: each resolution builds a calendar interface, with its connection to the database."""
-        values: dict[str, DavPropValue] = resource.properties(frozenset(prop.name for prop in properties))
-        expanded: dict[str, DavPropValue] = {}
+        values: dict[DavName, DavPropValue] = resource.properties(frozenset(prop.name for prop in properties))
+        expanded: dict[DavName, DavPropValue] = {}
         for prop in properties:
             value: DavPropValue | None = values.get(prop.name)
             if prop.properties and isinstance(value, DavHrefs):
@@ -182,38 +185,38 @@ class DavReportHandler(DavHandler):
 
     def _expanded_href(
         self,
-        href: str,
+        href: DavHref,
         properties: tuple[ExpandProperty, ...],
         context: DavContext,
         resolved: dict[str, DavResource | None],
     ) -> DavPropResponse:
         """Return the response of the resource an href names, with the properties asked of it, or 404 for an href
         naming no resource. An href is resolved once per report."""
-        if href not in resolved:
-            resolved[href] = self._resolved(href=href, context=context)
-        target: DavResource | None = resolved[href]
+        if href.path not in resolved:
+            resolved[href.path] = self._resolved(href=href, context=context)
+        target: DavResource | None = resolved[href.path]
         if target is None:
             return DavPropResponse(href=href, status=HTTPStatus.NOT_FOUND)
         return self._expanded(resource=target, properties=properties, context=context, resolved=resolved)
 
-    def _resolved(self, href: str, context: DavContext) -> DavResource | None:
+    def _resolved(self, href: DavHref, context: DavContext) -> DavResource | None:
         """Return the resource an href names, resolved as the path of a request, or None for an href out of the tree
         of the account or an unknown path."""
         root: str = context.account.root
-        if not href.startswith(root):
+        if not href.path.startswith(root):
             return None
-        return DavResourceResolver.find(path=href.removeprefix(root), context=context)
+        return DavResourceResolver.find(path=href.path.removeprefix(root), context=context)
 
     def _object_response(
-        self, href: str, member: DavResource | None, report: CalendarMultigetRequest | CalendarQueryRequest
+        self, href: DavHref, member: DavResource | None, report: CalendarMultigetRequest | CalendarQueryRequest
     ) -> DavPropResponse:
         """Return the response of an href: 404 when it names no object, the properties asked otherwise, with the
         iCalendar of the object, or of its instances for an expand, when calendar-data is asked."""
         if member is None:
             return DavPropResponse(href=href, status=HTTPStatus.NOT_FOUND)
-        extra: dict[str, DavPropValue] = {}
+        extra: dict[DavName, DavPropValue] = {}
         if isinstance(member, DavCalendarObjectResource) and CALDAV_CALENDAR_DATA in report.propfind.props:
             calendar_data: str | None = member.calendar_data(report.expand)
             if calendar_data is not None:
-                extra[CALDAV_CALENDAR_DATA] = calendar_data
+                extra[CALDAV_CALENDAR_DATA] = DavText(value=calendar_data)
         return member.prop_response(report.propfind, extra)

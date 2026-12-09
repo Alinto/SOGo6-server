@@ -15,6 +15,8 @@ from app.manager.dav.protocol.DavProtocolConst import (
     ICAL_DEFAULT_CHARSET,
 )
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.model.DavHref import DavHref
+from app.manager.dav.protocol.model.DavText import DavText
 from app.module.calendar.CalendarConst import MAX_EVENT_ICS_BYTES
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
@@ -22,6 +24,7 @@ from app.utils.exceptions import BugException, RequestException
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.DavProps import DavProps
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
@@ -58,11 +61,10 @@ class DavCalendarObjectResource(DavResource):
         ics: str = self._calendar_interface.get_event_ics(
             calendar_name=self._calendar_name, object_name=self._object_name
         )
-        return DavContent(
-            body=ics.encode("utf-8"),
-            content_type=DAV_CALENDAR_CONTENT_TYPE,
-            etag=str(self._properties.values[DAV_GETETAG]),
-        )
+        etag: DavPropValue = self._properties.values[DAV_GETETAG]
+        if not isinstance(etag, DavText):
+            raise BugException("getetag read without a text")
+        return DavContent(body=ics.encode("utf-8"), content_type=DAV_CALENDAR_CONTENT_TYPE, etag=etag.value)
 
     def calendar_data(self, expand: DavTimeRange | None) -> str | None:
         """Return the VCALENDAR of the object, or of its instances over the time range of an expand, None without
@@ -92,7 +94,9 @@ class DavCalendarObjectResource(DavResource):
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise
-            raise DavPrivilegeException(error=ex.error, href=self.path, privilege=DAV_WRITE_CONTENT) from ex
+            raise DavPrivilegeException(
+                error=ex.error, href=DavHref(path=self.path), privilege=DAV_WRITE_CONTENT
+            ) from ex
 
     def delete(self, reply: bool = True) -> None:
         """Delete the object, with all its events and tasks (see InterfaceDavCalendar.delete_event), with the reply of
@@ -109,7 +113,7 @@ class DavCalendarObjectResource(DavResource):
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise
             calendar_path: str = DavPath.calendar(account=self._account, name=self._calendar_name)
-            raise DavPrivilegeException(error=ex.error, href=calendar_path, privilege=DAV_UNBIND) from ex
+            raise DavPrivilegeException(error=ex.error, href=DavHref(path=calendar_path), privilege=DAV_UNBIND) from ex
 
     def resources_matching(self, query: DavQueryRequest) -> list[DavResource]:
         """Return the object itself when the query selects it.
@@ -135,13 +139,13 @@ class DavCalendarObjectResource(DavResource):
         InterfaceDavCalendar.schedules)."""
         return self._calendar_interface.schedules()
 
-    def reports(self) -> tuple[str, ...]:
+    def reports(self) -> tuple[DavName, ...]:
         return DAV_OBJECT_REPORTS
 
-    def _own_properties(self) -> dict[str, DavPropValue]:
+    def _own_properties(self) -> dict[DavName, DavPropValue]:
         return dict(self._properties.values)
 
-    def _resource_types(self) -> tuple[str, ...]:
+    def _resource_types(self) -> tuple[DavName, ...]:
         return ()
 
     @staticmethod

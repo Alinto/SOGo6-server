@@ -8,7 +8,9 @@ import pytest
 
 from app.manager.dav.protocol.DavFilterException import DavFilterException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
+from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavRefusedFilter import DavRefusedFilter
+from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.manager.dav.protocol.serializer.CalendarFilterDeserializerElement import CalendarFilterDeserializerElement
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -35,7 +37,8 @@ def _events(conditions):
 
 
 @pytest.mark.parametrize(
-    "conditions, component", [(EVENTS, "VEVENT"), ('<C:comp-filter name="VTODO"></C:comp-filter>', "VTODO"), ("", None)]
+    "conditions, component",
+    [(EVENTS, DavComponent.VEVENT), ('<C:comp-filter name="VTODO"></C:comp-filter>', DavComponent.VTODO), ("", None)],
 )
 def test_component(conditions, component):
     assert _deserialize(_calendar(conditions)) == CalendarFilter(component=component)
@@ -51,14 +54,14 @@ def test_component(conditions, component):
 )
 def test_time_range(bounds, start, end):
     content = _events(f"<C:time-range {bounds}/>")
-    assert _deserialize(content) == CalendarFilter(component="VEVENT", start=start, end=end)
+    assert _deserialize(content) == CalendarFilter(component=DavComponent.VEVENT, start=start, end=end)
 
 
 def test_elements_out_of_caldav_ignored():
     unknown = '<X:color><C:comp-filter name="VTODO"/></X:color><plain/>'
     events = f'<C:comp-filter name="VEVENT">{unknown}<C:time-range start="20261101T000000Z"/></C:comp-filter>'
     content = f"{unknown}{_calendar(unknown + events + unknown)}"
-    assert _deserialize(content) == CalendarFilter(component="VEVENT", start=START)
+    assert _deserialize(content) == CalendarFilter(component=DavComponent.VEVENT, start=START)
 
 
 @pytest.mark.parametrize(
@@ -110,7 +113,9 @@ def test_not_supported(content, element, name):
     with pytest.raises(DavFilterException) as ex:
         _deserialize(content)
     assert ex.value.error is err.ERROR_DAV_FILTER_NOT_SUPPORTED
-    assert ex.value.refused == DavRefusedFilter(element="{urn:ietf:params:xml:ns:caldav}" + element, name=name)
+    assert ex.value.refused == DavRefusedFilter(
+        element=DavName(namespace="urn:ietf:params:xml:ns:caldav", name=element), name=name
+    )
 
 
 def test_not_supported_logged(caplog):

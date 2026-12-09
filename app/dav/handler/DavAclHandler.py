@@ -9,6 +9,7 @@ from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.manager.dav.protocol.DavProtocolConst import DAV_NEED_PRIVILEGES, DAV_WRITE_ACL
 from app.manager.dav.protocol.model.DavError import DavError
+from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.serializer.DavErrorSerializerXml import DavErrorSerializerXml
 
 if TYPE_CHECKING:
@@ -35,7 +36,9 @@ class DavAclHandler(DavHandler):
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path
         """
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
-        error: DavError = DavError(condition=DAV_NEED_PRIVILEGES, href=resource.path, privilege=DAV_WRITE_ACL)
+        error: DavError = DavError(
+            condition=DAV_NEED_PRIVILEGES, href=DavHref(path=resource.path), privilege=DAV_WRITE_ACL
+        )
         return DavResponse(
             status=HTTPStatus.FORBIDDEN,
             headers={"Content-Type": DAV_XML_CONTENT_TYPE},

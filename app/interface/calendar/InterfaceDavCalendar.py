@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
 from app.config.settings.UserSettings import UserCalendarGeneralSettings
+from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
@@ -60,7 +61,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
     """
 
     # Types of a filter
-    _COMPONENTS: dict[str | None, ComponentType] = {"VEVENT": ComponentType.EVENT, "VTODO": ComponentType.TASK}
+    _COMPONENTS: dict[DavComponent | None, ComponentType] = {
+        DavComponent.VEVENT: ComponentType.EVENT,
+        DavComponent.VTODO: ComponentType.TASK,
+    }
 
     def __init__(
         self,
