@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.db import tables as tbl
-from app.factory.share.shareContact import RIGHT_VIEW
 from app.module.contact.model.enums.CardSourceType import CardSourceType
 from app.module.contact.repository.RepositoryAddressBook import RepositoryAddressBook
 from app.module.contact.repository.RepositoryContact import RepositoryContact
@@ -19,9 +18,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from app.config.settings.DomainSettings import UserSourceSettingsObj
-    from app.factory.share.shareContact import ShareContact
     from app.manager.db.ClientSQL import ClientSQL
     from app.manager.storage.ClientStorage import ClientStorage
+    from app.module.contact.acl.ContactAclEngine import ContactAclEngine
     from app.module.contact.model.CardAddressBook import CardAddressBook
     from app.module.contact.model.CardContact import CardContact
     from app.module.contact.model.CardList import CardList
@@ -40,10 +39,11 @@ class ContactSources:
     for the annuaire (SQL or LDAP), one ContactSourceDirectory per source.
     """
 
-    def __init__(self, db: ClientSQL, share: ShareContact | None = None) -> None:
+    def __init__(self, db: ClientSQL, acl: ContactAclEngine) -> None:
         self._db = db
         self._repo_addressbook = RepositoryAddressBook(db)
-        self._share: ShareContact | None = share
+        # Holds the shares: the address books shared with a user, and the ones they see, are found through it
+        self._acl: ContactAclEngine = acl
 
     def purge_orphans(self, file_store: ClientStorage) -> int:
         """Physically remove soft-deleted rows, dangling list memberships and orphan media; return total reclaimed.
@@ -79,29 +79,27 @@ class ContactSources:
 
         Directly: sogo6_acl entries where to_user=user_uid. Via "anyone": sogo6_acl entries where
         to_user="<default>", restricted to books whose owner shares user_uid's mail domain (see
-        ShareContact.get_user_or_anyone). Skips entries whose key no longer resolves to a book
+        ContactAclEngine.is_shared_with). Skips entries whose key no longer resolves to a book
         (deleted resource, stale ACL row) and books owned by user_uid. Rights are not checked here:
         an entry without can_view is still returned.
         """
-        if self._share is None:
-            return []
         shared: list[CardAddressBook] = []
         seen_keys: set[str] = set()
-        for entry in self._share.get_keys_shared_with(user_uid):
-            book: CardAddressBook | None = self._repo_addressbook.find_by_key_only(entry.key)
+        for key in self._acl.get_keys_shared_with(user_uid):
+            book: CardAddressBook | None = self._repo_addressbook.find_by_key_only(key)
             if book is not None and book.key not in seen_keys and book.user_uid != user_uid:
                 shared.append(book)
-                seen_keys.add(entry.key)
+                seen_keys.add(key)
         user_domain: str | None = get_domain_from_mail(user_uid)
         if user_domain:
-            for entry in self._share.get_keys_shared_with_anyone_in_domain(user_domain):
-                if entry.key in seen_keys:
+            for key in self._acl.get_keys_shared_with_anyone_in_domain(user_domain):
+                if key in seen_keys:
                     continue
-                book = self._repo_addressbook.find_by_key_only(entry.key)
+                book = self._repo_addressbook.find_by_key_only(key)
                 if (book is not None and book.user_uid != user_uid
                         and get_domain_from_mail(book.user_uid) == user_domain):
                     shared.append(book)
-                    seen_keys.add(entry.key)
+                    seen_keys.add(key)
         return shared
 
     def get_all(self, user_uid: str, user_sources: dict[str, UserSourceSettingsObj] | None = None) -> list[ContactSource]:
@@ -130,10 +128,9 @@ class ContactSources:
             if key in seen_keys:
                 continue
             source: ContactSource | None = self.get_by_key(user_uid, key, user_sources)
-            if source is None or self._share is None:
+            if source is None:
                 continue
-            book: CardAddressBook = source.addressbook
-            if self._share.has_right(user_uid, book.user_uid, key, RIGHT_VIEW):
+            if self._acl.has_view_right(source.addressbook, user_uid):
                 sources.append(source)
                 seen_keys.add(key)
         return sources
@@ -159,16 +156,16 @@ class ContactSources:
 
         Resolves address books owned by user_uid, shared with user_uid directly (sogo6_acl),
         and shared with "anyone" when user_uid shares the owner's mail domain (see
-        ShareContact.get_user_or_anyone).
+        ContactAclEngine.is_shared_with).
         """
         # TODO directory: route on the key. Directory books carry a reserved "dir:<source_uid>"
         # prefix (a raw UUID never starts with it), so the branch is unambiguous: strip the prefix,
         # look the source_uid up in user_sources, build a synthetic directory book. A plain UUID
         # falls through to the DB lookup below. Blocked on the user source query primitive.
         book = self._repo_addressbook.find_by_key(user_uid, key)
-        if book is None and self._share is not None:
+        if book is None:
             candidate: CardAddressBook | None = self._repo_addressbook.find_by_key_only(key)
-            if candidate is not None and self._share.get_user_or_anyone(user_uid, candidate.user_uid, key) is not None:
+            if candidate is not None and self._acl.is_shared_with(user_uid, candidate.user_uid, key):
                 book = candidate
         return self.get(book, user_sources) if book is not None else None
 

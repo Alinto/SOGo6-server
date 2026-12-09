@@ -636,7 +636,7 @@ def test_get_events_masked_with_the_calendars_of_the_owner(key):
     source = _make_source("cal-a", events=[_make_event(key="e1", calendar_key="cal-a")])
     owner = _fake_user().owner
     module = _build_module({"cal-a": source})
-    module._acl = CalendarAclEngine()
+    module._acl = CalendarAclEngine(share=MagicMock(**{"get_user_or_anyone.return_value": None}))
     module._sources.get_by_key.side_effect = lambda uid, key: source if uid == owner.uid else None
     module._sources.get_all.side_effect = lambda uid: [source] if uid == owner.uid else []
     calendar_user = CalendarUser(user=_fake_user("bob@example.com").user, owner=owner)

@@ -57,7 +57,7 @@ def _build_sources(owned=(), by_key=None, direct=(), anyone=()):
     share.get_keys_shared_with_anyone_in_domain.return_value = list(anyone)
     share.get_user_or_anyone.side_effect = lambda uid, owner, key: acl.get(key)
     share.has_right.side_effect = lambda uid, owner, key, right: key in acl and bool(acl[key].rights.get(right))
-    sources._share = share
+    sources._acl = ContactAclEngine(share=share)
     return sources
 
 
@@ -131,7 +131,7 @@ def test_search_all_lists_with_listed_keys_only_spans_listed_books():
 def test_get_shared_addressbooks_queries_anyone_shares_of_user_domain_only():
     sources = _build_sources()
     sources.get_shared_addressbooks(_ME)
-    sources._share.get_keys_shared_with_anyone_in_domain.assert_called_once_with("example.com")
+    sources._acl._share.get_keys_shared_with_anyone_in_domain.assert_called_once_with("example.com")
 
 
 def test_get_shared_addressbooks_rechecks_exact_owner_domain():
@@ -168,8 +168,7 @@ def _build_module(sources):
     module = object.__new__(ModuleContact)
     module._db = MagicMock()
     module._sources = sources
-    module._share = sources._share
-    module._acl = ContactAclEngine(share=sources._share)
+    module._acl = sources._acl
     return module
 
 

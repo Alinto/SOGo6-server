@@ -4,6 +4,7 @@ import dataclasses
 from typing import TYPE_CHECKING
 
 from app.auth.User import User
+from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
@@ -24,21 +25,20 @@ _BUSY_TITLE = "Busy"
 class CalendarAclEngine:
     """Resolves and enforces calendar permissions.
 
-    Centralizes all ACL logic: permission resolution, action checks, and event sanitization.
-    Owner gets full access; a non-owner's permissions are resolved from the sogo6_acl-backed
-    ``ShareCalendar`` when one is supplied, denied otherwise (e.g. legacy/unit-test callers that
-    construct the engine without a share resolver).
+    Centralizes all ACL logic: permission resolution, action checks, event sanitization, the shares of a calendar
+    and the discovery of the calendars shared with a user. Owner gets full access; a non-owner's permissions are
+    resolved from the sogo6_acl-backed ``ShareCalendar``, which the engine alone holds.
     """
 
-    def __init__(self, share: ShareCalendar | None = None) -> None:
-        self._share: ShareCalendar | None = share
+    def __init__(self, share: ShareCalendar) -> None:
+        self._share: ShareCalendar = share
 
     def get_permissions(self, calendar: CalCalendar, calendar_user: CalendarUser) -> CalendarPermissions:
         """Resolve the permissions for a user on a specific calendar.
 
         Owner gets full access on local calendars, and edits the calendar itself whatever its source.
         Non-owner's permissions come from the sogo6_acl entry granted on this calendar (see ShareCalendar),
-        or denied when none exists or no share resolver was supplied.
+        or denied when none exists.
         ICS calendars can be shared with overridden permissions, but events are never
         writable: levels are capped at VIEW_ALL and create/modify are always denied.
         """
@@ -66,7 +66,7 @@ class CalendarAclEngine:
         Falls back to the "anyone" share ("<default>") when calendar_user.user and the calendar
         owner share the same mail domain - see ShareCalendar.get_user_or_anyone.
         """
-        if self._share is None or calendar.key is None:
+        if calendar.key is None:
             return CalendarPermissions.denied()
         entry: AclEntry | None = self._share.get_user_or_anyone(
             calendar_user.user.uid, calendar_user.owner.uid, calendar.key,
@@ -74,6 +74,74 @@ class CalendarAclEngine:
         if entry is None:
             return CalendarPermissions.denied()
         return self._share.to_calendar_permissions(entry.rights)
+
+    def get_keys_shared_with(self, user_uid: str) -> list[str]:
+        """Return the keys of the calendars shared with a user by a share of their own."""
+        return [entry.key for entry in self._share.get_keys_shared_with(user_uid)]
+
+    def get_keys_shared_with_anyone_in_domain(self, domain: str) -> list[str]:
+        """Return the keys of the calendars shared with anyone, whose owner is of the domain."""
+        return [entry.key for entry in self._share.get_keys_shared_with_anyone_in_domain(domain)]
+
+    def is_shared_with(self, user_uid: str, owner_uid: str, key: str) -> bool:
+        """True when a calendar of an owner is shared with a user, by a share of their own or with anyone in the
+        domain of the owner (see ShareCalendar.get_user_or_anyone), whatever the rights it gives."""
+        return self._share.get_user_or_anyone(user_uid, owner_uid, key) is not None
+
+    @staticmethod
+    def check_owner(user: User, calendar: CalCalendar) -> None:
+        """Raise ERROR_CALENDAR_ACCESS_DENIED unless the user owns the calendar: only its owner manages its shares."""
+        if calendar.user_uid != user.uid:
+            raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+
+    def get_shares(self, calendar: CalCalendar) -> list[AclEntry]:
+        """Return the entries (one per user) granted on a calendar."""
+        return self._share.get_permissions(calendar.require_key)
+
+    def grant_full_shares(self, calendar: CalCalendar, target_uids: list[str]) -> list[AclEntry]:
+        """Grant full modify rights on a calendar to each user, and return its entries.
+
+        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF for the owner of the calendar
+        """
+        key: str = calendar.require_key
+        for target_uid in target_uids:
+            self._share.add_permissions(
+                for_user=target_uid, on_key=key, owner=calendar.user_uid, rights=dict(FULL_MODIFY_RIGHTS)
+            )
+        return self._share.get_permissions(key)
+
+    def upsert_shares(self, calendar: CalCalendar, users: list[dict]) -> list[AclEntry]:
+        """Grant or update the rights of each user (``{"uid": ..., "rights": {...}}``) on a calendar, leaving the
+        other shares untouched, and return its entries.
+
+        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF for the owner of the calendar
+        """
+        key: str = calendar.require_key
+        for entry in users:
+            self._share.add_permissions(
+                for_user=entry["uid"], on_key=key, owner=calendar.user_uid, rights=entry["rights"]
+            )
+        return self._share.get_permissions(key)
+
+    def replace_shares(self, calendar: CalCalendar, users: list[dict]) -> list[AclEntry]:
+        """Make the given rights the only shares of a calendar: a user left out loses their share (see
+        upsert_shares).
+
+        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF for the owner of the calendar
+        """
+        key: str = calendar.require_key
+        new_uids: set[str] = {entry["uid"] for entry in users}
+        for existing in self._share.get_permissions(key):
+            if existing.to_user not in new_uids:
+                self._share.remove_permissions(existing.to_user, key)
+        return self.upsert_shares(calendar, users)
+
+    def remove_all_shares(self, calendar: CalCalendar) -> list[str]:
+        """Remove every share of a calendar and return the uids that had one, "anyone" included."""
+        key: str = calendar.require_key
+        shared_uids: list[str] = [entry.to_user for entry in self._share.get_permissions(key)]
+        self._share.remove_all_permissions_for_key(key)
+        return shared_uids
 
     def populate_permissions(self, user: User, calendars: list[CalCalendar]) -> None:
         """Set on each calendar the permissions of the user, resolved from the owner of the calendar."""

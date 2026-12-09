@@ -10,7 +10,7 @@ from app.module.contact.ContactConst import (
 )
 from app.module.contact.acl.ContactAclEngine import ContactAclEngine
 from app.factory.share.shareContact import (
-    FULL_MODIFY_RIGHTS, RIGHT_CREATE, RIGHT_EDIT, RIGHT_ERASE, RIGHT_VIEW, ShareContact,
+    RIGHT_CREATE, RIGHT_EDIT, RIGHT_ERASE, RIGHT_VIEW, ShareContact,
 )
 from app.module.contact.jobs.ContactJobKind import ContactJobKind
 from app.module.contact.jobs.JobRequestExportContact import JobRequestExportContact
@@ -52,9 +52,8 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         self._db.connect()
         self._cache: ClientRedis | None = cache
         self._agent: ClientAgent | None = agent
-        self._share: ShareContact = ShareContact(self._db)
-        self._sources: ContactSources = ContactSources(self._db, share=self._share)
-        self._acl: ContactAclEngine = ContactAclEngine(share=self._share)
+        self._acl: ContactAclEngine = ContactAclEngine(share=ShareContact(self._db))
+        self._sources: ContactSources = ContactSources(self._db, acl=self._acl)
         self._file: ClientStorage = import_and_instantiate_manager(
             module_path="app.manager.storage",
             module_and_class_name=f"ClientStorage{process_settings.SOGO_P_STORAGE_TYPE.capitalize()}",
@@ -224,12 +223,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
 
     def get_rights_on(self, user: User, book: CardAddressBook) -> dict[str, bool]:
         """Return the acting user's own rights on an already-resolved address book (see get_addressbook_rights)."""
-        if book.user_uid == user.uid:
-            return dict(FULL_MODIFY_RIGHTS)
-        key: str = book.require_key
-        entry: AclEntry | None = self._share.get_user_or_anyone(user.uid, book.user_uid, key)
-        stored: dict = entry.rights if entry is not None else {}
-        return {name: bool(stored.get(name, False)) for name in FULL_MODIFY_RIGHTS}
+        return self._acl.get_rights(user, book)
 
     def create_addressbook(
         self, user: User, book: CardAddressBook, user_sources: dict[str, UserSourceSettingsObj] | None = None,
@@ -264,10 +258,8 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
             clean up their folders.ADDRESSBOOKS.SUBS entry too).
         """
         source: ContactSource = self._require_owned_addressbook(user, key, user_sources)
-        shared_uids: list[str] = [entry.to_user for entry in self._share.get_permissions(key)]
         source.delete_addressbook(hard_delete=hard_delete)
-        self._share.remove_all_permissions_for_key(key)
-        return shared_uids
+        return self._acl.remove_all_shares(source.addressbook)
 
     #
     # Address book sharing
@@ -278,12 +270,11 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         """Return the address book source, raising ACCESS_DENIED if user is not its owner.
 
         Sharing management (list / grant / patch / put), renaming and deleting the book are owner-only: get_addressbook
-        now also resolves address books merely shared with user, so an explicit ownership check is
-        required here to prevent a sharee from managing the resource's ACL.
+        also resolves address books merely shared with user, so the ownership is checked here
+        (ContactAclEngine.check_owner) to prevent a sharee from managing the resource's ACL.
         """
         source: ContactSource = self.get_addressbook(user, key, user_sources)
-        if source.addressbook.user_uid != user.uid:
-            raise RequestException(error=err.ERROR_CONTACT_ACCESS_DENIED)
+        self._acl.check_owner(user, source.addressbook)
         return source
 
     def get_addressbook_share(self, user: User, key: str) -> list[AclEntry]:
@@ -291,8 +282,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
 
         The caller must be the owner of the address book.
         """
-        self._require_owned_addressbook(user, key)
-        return self._share.get_permissions(key)
+        return self._acl.get_shares(self._require_owned_addressbook(user, key).addressbook)
 
     def grant_addressbook_share(self, user: User, key: str, target_uids: list[str]) -> list[AclEntry]:
         """Grant full permissions on the address book to one or several users.
@@ -304,10 +294,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
             exist; ERROR_CONTACT_ACCESS_DENIED if user does not own it;
             ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself.
         """
-        book: CardAddressBook = self._require_owned_addressbook(user, key).addressbook
-        for target_uid in target_uids:
-            self._share.add_permissions(target_uid, key, book.user_uid, dict(FULL_MODIFY_RIGHTS))
-        return self._share.get_permissions(key)
+        return self._acl.grant_full_shares(self._require_owned_addressbook(user, key).addressbook, target_uids)
 
     def patch_addressbook_share(self, user: User, key: str, users: list[dict]) -> list[AclEntry]:
         """Grant or update rights for one or several users, leaving other existing shares untouched.
@@ -319,10 +306,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
             exist; ERROR_CONTACT_ACCESS_DENIED if user does not own it;
             ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself.
         """
-        book: CardAddressBook = self._require_owned_addressbook(user, key).addressbook
-        for entry in users:
-            self._share.add_permissions(entry["uid"], key, book.user_uid, entry["rights"])
-        return self._share.get_permissions(key)
+        return self._acl.upsert_shares(self._require_owned_addressbook(user, key).addressbook, users)
 
     def put_addressbook_share(self, user: User, key: str, users: list[dict]) -> list[AclEntry]:
         """Replace all existing shares on the address book with exactly the given users' rights.
@@ -336,14 +320,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
             exist; ERROR_CONTACT_ACCESS_DENIED if user does not own it;
             ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself.
         """
-        book: CardAddressBook = self._require_owned_addressbook(user, key).addressbook
-        new_uids: set[str] = {entry["uid"] for entry in users}
-        for existing in self._share.get_permissions(key):
-            if existing.to_user not in new_uids:
-                self._share.remove_permissions(existing.to_user, key)
-        for entry in users:
-            self._share.add_permissions(entry["uid"], key, book.user_uid, entry["rights"])
-        return self._share.get_permissions(key)
+        return self._acl.replace_shares(self._require_owned_addressbook(user, key).addressbook, users)
 
     #
     # Contacts

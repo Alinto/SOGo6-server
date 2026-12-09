@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.module.contact.acl.ContactAclEngine import ContactAclEngine
 from app.module.contact.model.CardAddressBook import CardAddressBook
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardList import CardList
@@ -17,7 +18,9 @@ def _build():
     sources = object.__new__(ContactSources)
     sources._db = MagicMock()
     sources._repo_addressbook = MagicMock()
-    sources._share = None
+    sources._acl = ContactAclEngine(
+        share=MagicMock(**{"get_user_or_anyone.return_value": None, "has_right.return_value": False})
+    )
     return sources
 
 

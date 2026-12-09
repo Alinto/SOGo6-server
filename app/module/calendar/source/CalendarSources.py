@@ -20,8 +20,8 @@ from app.utils.strings import get_domain_from_mail
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from app.factory.share.shareCalendar import ShareCalendar
     from app.manager.db.ClientSQL import ClientSQL
+    from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
     from app.module.calendar.model.enums.ShowAs import ShowAs
     from app.module.calendar.source.CalendarSource import CalendarSource
 
@@ -35,10 +35,11 @@ class CalendarSources:
     operate across calendars rather than on a single resolved source.
     """
 
-    def __init__(self, db: ClientSQL, share: ShareCalendar | None = None) -> None:
+    def __init__(self, db: ClientSQL, acl: CalendarAclEngine) -> None:
         self._db = db
         self._repo_calendar = RepositoryCalendar(db)
-        self._share: ShareCalendar | None = share
+        # Holds the shares: the calendars shared with a user are found through it
+        self._acl: CalendarAclEngine = acl
 
     def get(self, calendar: CalCalendar) -> CalendarSource:
         """Return the appropriate CalendarSource for the given calendar.
@@ -61,25 +62,23 @@ class CalendarSources:
 
         Directly: sogo6_acl entries where to_user=user_uid. Via "anyone": sogo6_acl entries where
         to_user="<default>", restricted to calendars whose owner shares user_uid's mail domain
-        (see ShareCalendar.get_user_or_anyone). Skips entries whose key no longer resolves to a
+        (see CalendarAclEngine.is_shared_with). Skips entries whose key no longer resolves to a
         calendar (deleted resource, stale ACL row). Rights are not checked here: an entry granting
         no visibility class at all is still returned.
         """
-        if self._share is None:
-            return []
         shared: list[CalCalendar] = []
         seen_keys: set[str | None] = set()
-        for entry in self._share.get_keys_shared_with(user_uid):
-            cal: CalCalendar | None = self._repo_calendar.find_by_key_only(entry.key)
+        for key in self._acl.get_keys_shared_with(user_uid):
+            cal: CalCalendar | None = self._repo_calendar.find_by_key_only(key)
             if cal is not None and cal.key not in seen_keys:
                 shared.append(cal)
                 seen_keys.add(cal.key)
         user_domain: str | None = get_domain_from_mail(user_uid)
         if user_domain:
-            for entry in self._share.get_keys_shared_with_anyone_in_domain(user_domain):
-                if entry.key in seen_keys:
+            for key in self._acl.get_keys_shared_with_anyone_in_domain(user_domain):
+                if key in seen_keys:
                     continue
-                cal = self._repo_calendar.find_by_key_only(entry.key)
+                cal = self._repo_calendar.find_by_key_only(key)
                 if (cal is not None and cal.key not in seen_keys
                         and cal.user_uid != user_uid
                         and get_domain_from_mail(cal.user_uid) == user_domain):
@@ -153,12 +152,12 @@ class CalendarSources:
 
         Resolves calendars owned by user_uid, calendars shared with user_uid directly (sogo6_acl),
         and calendars shared with "anyone" when user_uid shares the owner's mail domain
-        (see ShareCalendar.get_user_or_anyone).
+        (see CalendarAclEngine.is_shared_with).
         """
         cal = self._repo_calendar.find_by_key(user_uid, key)
-        if cal is None and self._share is not None:
+        if cal is None:
             candidate: CalCalendar | None = self._repo_calendar.find_by_key_only(key)
-            if candidate is not None and self._share.get_user_or_anyone(user_uid, candidate.user_uid, key) is not None:
+            if candidate is not None and self._acl.is_shared_with(user_uid, candidate.user_uid, key):
                 cal = candidate
         return self.get(cal) if cal is not None else None
 

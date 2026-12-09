@@ -17,7 +17,7 @@ from app.utils.exceptions import RequestException
 def _build_module():
     module = object.__new__(ModuleCalendar)
     module._sources = MagicMock()
-    module._acl = CalendarAclEngine()
+    module._acl = CalendarAclEngine(share=MagicMock(**{"get_user_or_anyone.return_value": None}))
     return module
 
 

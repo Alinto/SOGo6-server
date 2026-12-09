@@ -58,7 +58,7 @@ def _build_sources(owned=(), by_key=None, direct=(), anyone=()):
     share.get_keys_shared_with.return_value = list(direct)
     share.get_keys_shared_with_anyone_in_domain.return_value = list(anyone)
     share.get_user_or_anyone.side_effect = lambda uid, owner, key: acl.get(key)
-    sources._share = share
+    sources._acl = CalendarAclEngine(share=share)
     return sources
 
 
@@ -124,7 +124,7 @@ def test_get_all_tasks_without_listed_keys_scans_every_calendar():
 def test_get_shared_calendars_queries_anyone_shares_of_user_domain_only():
     sources = _build_sources()
     sources.get_shared_calendars(_ME)
-    sources._share.get_keys_shared_with_anyone_in_domain.assert_called_once_with("example.com")
+    sources._acl._share.get_keys_shared_with_anyone_in_domain.assert_called_once_with("example.com")
 
 
 def test_get_shared_calendars_rechecks_exact_owner_domain():
@@ -177,9 +177,8 @@ def _build_module(sources):
     module = object.__new__(ModuleCalendar)
     module._db = MagicMock()
     module._sources = sources
-    module._share = sources._share
-    sources._share.to_calendar_permissions = ShareCalendar.to_calendar_permissions
-    module._acl = CalendarAclEngine(share=sources._share)
+    sources._acl._share.to_calendar_permissions = ShareCalendar.to_calendar_permissions
+    module._acl = sources._acl
     return module
 
 

@@ -18,7 +18,7 @@ from app.module.calendar.imip.ImipParser import ImipParser
 from app.module.calendar.imip.ImipProcessor import ImipProcessor
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.factory.share.RepositoryAcl import AclEntry
-from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS, ShareCalendar
+from app.factory.share.shareCalendar import ShareCalendar
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
@@ -75,10 +75,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         self._db.connect()
         self._cache: ClientRedis | None = cache
         self._agent: ClientAgent | None = agent
-        self._share: ShareCalendar = ShareCalendar(self._db)
-        self._sources: CalendarSources = CalendarSources(self._db, share=self._share)
+        self._acl: CalendarAclEngine = CalendarAclEngine(share=ShareCalendar(self._db))
+        self._sources: CalendarSources = CalendarSources(self._db, acl=self._acl)
         self._imip: ImipProcessor = ImipProcessor(self._sources)
-        self._acl: CalendarAclEngine = CalendarAclEngine(share=self._share)
 
     def __del__(self) -> None:
         if hasattr(self, "_db"):
@@ -267,10 +266,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             clean up their folders.CALENDAR.SUBS entry too).
         """
         source: CalendarSource = self.get_calendar(user, key)
-        shared_uids: list[str] = [entry.to_user for entry in self._share.get_permissions(key)]
         source.delete_calendar()
-        self._share.remove_all_permissions_for_key(key)
-        return shared_uids
+        return self._acl.remove_all_shares(source.calendar)
 
     #
     # Calendar sharing
@@ -279,12 +276,11 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         """Return the calendar source, raising ACCESS_DENIED if user is not its owner.
 
         Sharing management (list / grant / patch / put) is an owner-only operation: get_calendar
-        now also resolves calendars merely shared with user, so an explicit ownership check is
-        required here to prevent a sharee from managing the resource's ACL.
+        also resolves calendars merely shared with user, so the ownership is checked here
+        (CalendarAclEngine.check_owner) to prevent a sharee from managing the resource's ACL.
         """
         source: CalendarSource = self.get_calendar(user, key)
-        if source.calendar.user_uid != user.uid:
-            raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+        self._acl.check_owner(user, source.calendar)
         return source
 
     def get_calendar_share(self, user: User, key: str) -> list[AclEntry]:
@@ -292,8 +288,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
 
         The caller must be the owner of the calendar.
         """
-        self._require_owned_calendar(user, key)
-        return self._share.get_permissions(key)
+        return self._acl.get_shares(self._require_owned_calendar(user, key).calendar)
 
     def grant_calendar_share(self, user: User, key: str, target_uids: list[str]) -> list[AclEntry]:
         """Grant full modify permissions on the calendar to one or several users.
@@ -305,11 +300,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             ERROR_CALENDAR_ACCESS_DENIED if user does not own it;
             ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself.
         """
-        source: CalendarSource = self._require_owned_calendar(user, key)
-        owner_uid: str = source.calendar.user_uid
-        for target_uid in target_uids:
-            self._share.add_permissions(target_uid, key, owner_uid, dict(FULL_MODIFY_RIGHTS))
-        return self._share.get_permissions(key)
+        return self._acl.grant_full_shares(self._require_owned_calendar(user, key).calendar, target_uids)
 
     def patch_calendar_share(self, user: User, key: str, users: list[dict]) -> list[AclEntry]:
         """Grant or update rights for one or several users, leaving other existing shares untouched.
@@ -321,11 +312,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             ERROR_CALENDAR_ACCESS_DENIED if user does not own it;
             ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself.
         """
-        source: CalendarSource = self._require_owned_calendar(user, key)
-        owner_uid: str = source.calendar.user_uid
-        for entry in users:
-            self._share.add_permissions(entry["uid"], key, owner_uid, entry["rights"])
-        return self._share.get_permissions(key)
+        return self._acl.upsert_shares(self._require_owned_calendar(user, key).calendar, users)
 
     def put_calendar_share(self, user: User, key: str, users: list[dict]) -> list[AclEntry]:
         """Replace all existing shares on the calendar with exactly the given users' rights.
@@ -339,15 +326,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             ERROR_CALENDAR_ACCESS_DENIED if user does not own it;
             ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself.
         """
-        source: CalendarSource = self._require_owned_calendar(user, key)
-        owner_uid: str = source.calendar.user_uid
-        new_uids: set[str] = {entry["uid"] for entry in users}
-        for existing in self._share.get_permissions(key):
-            if existing.to_user not in new_uids:
-                self._share.remove_permissions(existing.to_user, key)
-        for entry in users:
-            self._share.add_permissions(entry["uid"], key, owner_uid, entry["rights"])
-        return self._share.get_permissions(key)
+        return self._acl.replace_shares(self._require_owned_calendar(user, key).calendar, users)
 
     #
     # Events - CRUD

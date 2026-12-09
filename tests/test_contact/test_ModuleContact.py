@@ -39,7 +39,9 @@ def _build_module():
     module._db = MagicMock()
     module._cache = None
     module._sources = MagicMock()
-    module._acl = ContactAclEngine()
+    module._acl = ContactAclEngine(
+        share=MagicMock(**{"get_user_or_anyone.return_value": None, "has_right.return_value": False})
+    )
     module._file = MagicMock()
     module._file.save_all.side_effect = lambda previous, incoming, max_size, allowed: incoming
     module._file.load_all.side_effect = lambda values: values
@@ -298,7 +300,6 @@ def test_delete_addressbook_denied_for_sharee_even_with_erase_right():
     module = _build_module()
     share = MagicMock()
     share.get_user_or_anyone.return_value = MagicMock(rights=dict(FULL_MODIFY_RIGHTS))
-    module._share = share
     module._acl = ContactAclEngine(share=share)
     source = _fake_source(_book(user_uid="someone-else@example.com"))
     module._sources.get_by_key.return_value = source
@@ -313,7 +314,6 @@ def test_update_addressbook_denied_for_sharee_even_with_edit_right():
     module = _build_module()
     share = MagicMock()
     share.get_user_or_anyone.return_value = MagicMock(rights=dict(FULL_MODIFY_RIGHTS))
-    module._share = share
     module._acl = ContactAclEngine(share=share)
     source = _fake_source(_book(user_uid="someone-else@example.com"))
     module._sources.get_by_key.return_value = source
@@ -325,7 +325,6 @@ def test_update_addressbook_denied_for_sharee_even_with_edit_right():
 
 def test_update_addressbook_by_owner_renames_book():
     module = _build_module()
-    module._share = MagicMock()
     source = _fake_source()
     module._sources.get_by_key.return_value = source
     assert module.update_addressbook(_user(), "ab-k", {"name": "Renamed"}).name == "Renamed"
@@ -334,13 +333,14 @@ def test_update_addressbook_by_owner_renames_book():
 
 def test_delete_addressbook_by_owner_removes_book_and_shares():
     module = _build_module()
-    module._share = MagicMock()
-    module._share.get_permissions.return_value = [MagicMock(to_user="bob@example.com")]
+    share = MagicMock()
+    share.get_permissions.return_value = [MagicMock(to_user="bob@example.com")]
+    module._acl = ContactAclEngine(share=share)
     source = _fake_source()
     module._sources.get_by_key.return_value = source
     assert module.delete_addressbook(_user(), "ab-k") == ["bob@example.com"]
     source.delete_addressbook.assert_called_once_with(hard_delete=False)
-    module._share.remove_all_permissions_for_key.assert_called_once_with("ab-k")
+    share.remove_all_permissions_for_key.assert_called_once_with("ab-k")
 
 
 def test_delete_list_raises_not_found_when_absent():
