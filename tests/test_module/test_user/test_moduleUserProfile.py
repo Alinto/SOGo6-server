@@ -2,9 +2,11 @@
 Ces tests utilisent un fake ClientSQL pour tester la logique métier du module.
 """
 
+import base64
 from unittest import mock
 import pytest
 
+import app.utils.maths.crypto_utils as crypto_utils
 from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.utils.exceptions import BugException, RequestException, AggravatedException
 from app.config.db import tables as tbl
@@ -405,7 +407,7 @@ def test_list_accounts_main_only(monkeypatch):
     """Test listing accounts with only main account."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -439,7 +441,7 @@ def test_list_accounts_with_external(monkeypatch):
     """Test listing accounts with external accounts."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -484,8 +486,8 @@ def test_list_accounts_identities_disabled(monkeypatch):
     fake_client = FakeClientSQL()
     main_account = {
         'identities': [
-            {'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'},
-            {'mail': 'alias@example.com', 'name': 'Alias', 'reply-to': 'alias@example.com'}
+            {'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'},
+            {'mail': 'alias@example.com', 'name': 'Alias', 'replyTo': 'alias@example.com'}
         ],
         'receipts': {},
         'certificates': {}
@@ -522,7 +524,7 @@ def test_get_account_detail_main_account(monkeypatch):
     """Test getting main account detail."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -590,6 +592,7 @@ def test_create_external_account_success(monkeypatch):
     fake_client.select_result = [({},)]
     fake_client.update_result = 1
     patch_import_manager(monkeypatch, fake_client)
+    monkeypatch.setattr(crypto_utils, 'SOGO_AES_ENC_KEY', base64.b64encode(b'k' * 32).decode())
 
     process_settings = FakeProcessSettings()
     domain_settings = get_default_domain_settings()
@@ -627,13 +630,39 @@ def test_create_external_account_signature_too_large(monkeypatch):
         'name': 'New External Account',
         'mail_server': {},
         'mail_outgoing': {},
-        'identities': [{'mail': 'external@example.com', 'name': 'External', 'signatures': {'sig1': large_signature}}],
+        'identities': [{'mail': 'external@example.com', 'name': 'External', 'signatures': [{'name': 'sig1', 'content': large_signature, 'isDefault': False}]}],
         'receipts': {},
         'certificates': {}
     }
 
     with pytest.raises(RequestException):
         module.create_external_account('testuser', account_data)
+
+
+def test_update_external_account_signature_too_large(monkeypatch):
+    """Updating an external account checks the signature size like the creation does."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'hash123': {'name': 'Ext', 'mail_server': {}, 'mail_outgoing': {}, 'identities': []}
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    domain_settings = get_default_domain_settings()
+    domain_settings["USER_MODULE_SETTINGS"]["SOGO_D_SIGNATURE_SIZE_LIMIT"] = 1  # 1 KB limit
+    module = ModuleUserProfile(FakeProcessSettings(), domain_settings)
+
+    update_data = {
+        'identities': [{
+            'mail': 'external@example.com',
+            'name': 'External',
+            'signatures': [{'name': 'sig1', 'content': 'x' * 2000, 'isDefault': False}]
+        }]
+    }
+
+    with pytest.raises(RequestException) as e:
+        module.update_external_account(FakeUser(), 'hash123', update_data)
+
+    assert e.value.error == err.ERROR_SIGNATURE_SIZE_EXCEEDED
+    assert not fake_client.update_calls
 
 
 # ========== Tests for update_external_account ==========
@@ -736,7 +765,7 @@ def test_update_main_account_success(monkeypatch):
     """Test updating main account."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -750,7 +779,7 @@ def test_update_main_account_success(monkeypatch):
 
     user = FakeUser()
     update_data = {
-        'identities': [{'mail': 'test@example.com', 'name': 'New Name', 'reply-to': 'test@example.com'}]
+        'identities': [{'mail': 'test@example.com', 'name': 'New Name', 'replyTo': 'test@example.com'}]
     }
 
     result = module.update_main_account(user, update_data)
@@ -763,7 +792,7 @@ def test_update_main_account_no_identities(monkeypatch):
     """Test updating main account with no identities."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -785,7 +814,7 @@ def test_update_main_account_identities_forbidden(monkeypatch):
     """Test updating main account when multiple identities are forbidden."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -800,8 +829,8 @@ def test_update_main_account_identities_forbidden(monkeypatch):
     user = FakeUser()
     update_data = {
         'identities': [
-            {'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'},
-            {'mail': 'alias@example.com', 'name': 'Alias', 'reply-to': 'alias@example.com'}
+            {'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'},
+            {'mail': 'alias@example.com', 'name': 'Alias', 'replyTo': 'alias@example.com'}
         ]
     }
 
@@ -813,7 +842,7 @@ def test_update_main_account_custom_from_forbidden(monkeypatch):
     """Test updating main account when custom from is forbidden."""
     fake_client = FakeClientSQL()
     main_account = {
-        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}],
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
         'receipts': {},
         'certificates': {}
     }
@@ -827,11 +856,52 @@ def test_update_main_account_custom_from_forbidden(monkeypatch):
 
     user = FakeUser(mail='test@example.com')
     update_data = {
-        'identities': [{'mail': 'different@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'}]
+        'identities': [{'mail': 'different@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}]
     }
 
     with pytest.raises(RequestException):
         module.update_main_account(user, update_data)
+
+
+def _main_account_module_without_custom_reply_to(monkeypatch) -> tuple[ModuleUserProfile, FakeClientSQL]:
+    """Module whose domain forbids a custom reply-to, with one identity in the main account."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'}],
+        'receipts': {},
+        'certificates': {}
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    domain_settings = get_default_domain_settings()
+    domain_settings["USER_MODULE_SETTINGS"]["SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED"] = False
+    return ModuleUserProfile(FakeProcessSettings(), domain_settings), fake_client
+
+
+@pytest.mark.parametrize("reply_to", ["test@example.com", "", None])
+def test_update_main_account_accepts_no_custom_reply_to(monkeypatch, reply_to):
+    """Without custom reply-to, the user's own address, an empty one or none is accepted (replyTo key of the API)."""
+    module, fake_client = _main_account_module_without_custom_reply_to(monkeypatch)
+    identity = {'mail': 'test@example.com', 'name': 'Test User', 'signatures': []}
+    if reply_to is not None:
+        identity['replyTo'] = reply_to
+
+    module.update_main_account(FakeUser(mail='test@example.com'), {'identities': [identity]})
+
+    assert len(fake_client.update_calls) == 1
+
+
+def test_update_main_account_custom_reply_to_forbidden(monkeypatch):
+    """Without custom reply-to, another address in replyTo is refused."""
+    module, fake_client = _main_account_module_without_custom_reply_to(monkeypatch)
+    update_data = {
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'other@example.com'}]
+    }
+
+    with pytest.raises(RequestException) as e:
+        module.update_main_account(FakeUser(mail='test@example.com'), update_data)
+
+    assert e.value.error == err.ERROR_IDENTITIES_CUSTOM_REPLY_TO_FORBIDDEN
+    assert not fake_client.update_calls
 
 
 # ========== Tests for get_user_preferences ==========
@@ -1001,7 +1071,7 @@ def test_validate_signatures_size_no_limit(monkeypatch):
     module = ModuleUserProfile(process_settings, domain_settings)
 
     identities = [
-        {'mail': 'test@example.com', 'signatures': {'sig1': 'x' * 10000}}
+        {'mail': 'test@example.com', 'signatures': [{'name': 'sig1', 'content': 'x' * 10000, 'isDefault': False}]}
     ]
 
     # Should not raise exception
@@ -1019,7 +1089,7 @@ def test_validate_signatures_size_within_limit(monkeypatch):
     module = ModuleUserProfile(process_settings, domain_settings)
 
     identities = [
-        {'mail': 'test@example.com', 'signatures': {'sig1': 'x' * 100}}
+        {'mail': 'test@example.com', 'signatures': [{'name': 'sig1', 'content': 'x' * 100, 'isDefault': False}]}
     ]
 
     # Should not raise exception
@@ -1037,11 +1107,140 @@ def test_validate_signatures_size_exceeds_limit(monkeypatch):
     module = ModuleUserProfile(process_settings, domain_settings)
 
     identities = [
-        {'mail': 'test@example.com', 'signatures': {'sig1': 'x' * 2000}}
+        {'mail': 'test@example.com', 'signatures': [{'name': 'sig1', 'content': 'x' * 2000, 'isDefault': False}]}
     ]
 
     with pytest.raises(RequestException):
         module._validate_signatures_size(identities)
+
+
+# ========== Tests for signatures list format ==========
+
+LEGACY_SIGNATURES = {'Pro': '<p>Regards</p>', 'Perso': '<p>Bye</p>'}
+LIST_SIGNATURES = [
+    {'name': 'Pro', 'content': '<p>Regards</p>', 'isDefault': False},
+    {'name': 'Perso', 'content': '<p>Bye</p>', 'isDefault': False},
+]
+
+
+def test_normalize_account_signatures_converts_legacy_dict():
+    """Signatures stored as {name: content} are returned as a list, none being the default."""
+    account = {'identities': [{'mail': 'test@example.com', 'signatures': dict(LEGACY_SIGNATURES)}]}
+
+    ModuleUserProfile._normalize_account_signatures(account)
+
+    assert account['identities'][0]['signatures'] == LIST_SIGNATURES
+
+
+def test_normalize_account_signatures_keeps_list():
+    """Signatures already in the list format are kept as they are."""
+    signatures = [{'name': 'Pro', 'content': 'a', 'isDefault': True}]
+    account = {'identities': [{'mail': 'test@example.com', 'signatures': signatures}]}
+
+    ModuleUserProfile._normalize_account_signatures(account)
+
+    assert account['identities'][0]['signatures'] == [{'name': 'Pro', 'content': 'a', 'isDefault': True}]
+
+
+def test_normalize_account_signatures_missing_or_no_identities():
+    """An identity without signatures gets an empty list, an account without identities is left as is."""
+    account = {'identities': [{'mail': 'test@example.com'}]}
+    ModuleUserProfile._normalize_account_signatures(account)
+    assert account['identities'][0]['signatures'] == []
+
+    account_without_identities: dict = {'name': 'External'}
+    ModuleUserProfile._normalize_account_signatures(account_without_identities)
+    assert account_without_identities == {'name': 'External'}
+
+
+def test_list_accounts_converts_legacy_signatures(monkeypatch):
+    """GET /mailboxes and /profile return legacy signatures in the list format, main and external accounts."""
+    fake_client = FakeClientSQL()
+    main_account = {
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'signatures': dict(LEGACY_SIGNATURES)}],
+    }
+    external_accounts = {
+        'hash123': {
+            'name': 'External',
+            'mail_server': {},
+            'mail_outgoing': {},
+            'identities': [{'mail': 'ext@example.com', 'name': 'Ext', 'signatures': dict(LEGACY_SIGNATURES)}],
+        }
+    }
+    results = iter([[(main_account,)], [(external_accounts,)]])
+    fake_client.select_from_table = lambda *args, **kwargs: next(results)
+    patch_import_manager(monkeypatch, fake_client)
+
+    domain_settings = get_default_domain_settings()
+    domain_settings["USER_MODULE_SETTINGS"]["SOGO_D_ALLOW_EXT_MAIL_ACCOUNT"] = True
+    module = ModuleUserProfile(FakeProcessSettings(), domain_settings)
+
+    result = module.list_accounts(FakeUser())
+
+    assert result[0]['identities'][0]['signatures'] == LIST_SIGNATURES
+    assert result[1]['identities'][0]['signatures'] == LIST_SIGNATURES
+
+
+def test_get_account_detail_converts_legacy_signatures(monkeypatch):
+    """GET /mailboxes/<id> returns legacy signatures of an external account in the list format."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'hash123': {
+            'name': 'External',
+            'identities': [{'mail': 'ext@example.com', 'name': 'Ext', 'signatures': dict(LEGACY_SIGNATURES)}],
+        }
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    module = ModuleUserProfile(FakeProcessSettings(), get_default_domain_settings())
+
+    result = module.get_account_detail(FakeUser(), 'hash123')
+
+    assert result['identities'][0]['signatures'] == LIST_SIGNATURES
+
+
+def test_update_main_account_saves_signatures_list(monkeypatch):
+    """The identities sent replace the stored ones, the default signature is saved."""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({
+        'identities': [{'mail': 'test@example.com', 'name': 'Test User', 'signatures': dict(LEGACY_SIGNATURES)}],
+    },)]
+    patch_import_manager(monkeypatch, fake_client)
+    module = ModuleUserProfile(FakeProcessSettings(), get_default_domain_settings())
+    user = FakeUser()
+    signatures = [
+        {'name': 'Pro', 'content': '<p>Regards</p>', 'isDefault': True},
+        {'name': 'Perso', 'content': '<p>Bye</p>', 'isDefault': False},
+    ]
+
+    result = module.update_main_account(user, {
+        'identities': [{'mail': user.mail, 'name': user.cn, 'replyTo': user.mail, 'signatures': signatures}]
+    })
+
+    assert result['identities'][0]['signatures'] == signatures
+    saved_main_account = fake_client.update_calls[0]['values'][0]
+    assert saved_main_account['identities'][0]['signatures'] == signatures
+
+
+def test_update_external_account_rewrites_legacy_signatures(monkeypatch):
+    """Updating an external account without its identities saves the legacy signatures in the list format."""
+    fake_client = FakeClientSQL()
+    external_accounts = {
+        'hash123': {
+            'name': 'Old Name',
+            'mail_server': {},
+            'mail_outgoing': {},
+            'identities': [{'mail': 'ext@example.com', 'name': 'Ext', 'signatures': dict(LEGACY_SIGNATURES)}],
+        }
+    }
+    fake_client.select_result = [(external_accounts,)]
+    patch_import_manager(monkeypatch, fake_client)
+    module = ModuleUserProfile(FakeProcessSettings(), get_default_domain_settings())
+
+    result = module.update_external_account(FakeUser(), 'hash123', {'name': 'New Name'})
+
+    assert result['identities'][0]['signatures'] == LIST_SIGNATURES
+    saved_accounts = fake_client.update_calls[0]['values'][0]
+    assert saved_accounts['hash123']['identities'][0]['signatures'] == LIST_SIGNATURES
 
 
 # ========== Tests for _clean_main_account ==========
@@ -1059,8 +1258,8 @@ def test_clean_main_account_identities_disabled(monkeypatch):
     user = FakeUser(mail='test@example.com', cn='Test User')
     main_account = {
         'identities': [
-            {'mail': 'test@example.com', 'name': 'Test User', 'reply-to': 'test@example.com'},
-            {'mail': 'alias@example.com', 'name': 'Alias', 'reply-to': 'alias@example.com'}
+            {'mail': 'test@example.com', 'name': 'Test User', 'replyTo': 'test@example.com'},
+            {'mail': 'alias@example.com', 'name': 'Alias', 'replyTo': 'alias@example.com'}
         ]
     }
 
@@ -1085,7 +1284,7 @@ def test_clean_main_account_custom_fields_disabled(monkeypatch):
     user = FakeUser(mail='test@example.com', cn='Test User')
     main_account = {
         'identities': [
-            {'mail': 'custom@example.com', 'name': 'Custom Name', 'reply-to': 'custom@example.com'}
+            {'mail': 'custom@example.com', 'name': 'Custom Name', 'replyTo': 'custom@example.com'}
         ]
     }
 
@@ -1094,7 +1293,7 @@ def test_clean_main_account_custom_fields_disabled(monkeypatch):
     # Should override with user's actual values
     assert main_account['identities'][0]['mail'] == 'test@example.com'
     assert main_account['identities'][0]['name'] == 'Test User'
-    assert main_account['identities'][0]['reply-to'] == 'test@example.com'
+    assert main_account['identities'][0]['replyTo'] == 'test@example.com'
 
 
 # ========== add_folder_key - keep_existing ==========
