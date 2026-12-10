@@ -12,6 +12,10 @@ from app.manager.db.ClientMySQL import (
     list_to_json,
     table_to_query,
     condition_to_query,
+    add_column_to_query,
+    modify_column_to_query,
+    _row_converters,
+    _convert_row,
 )
 from app.utils.exceptions import RequestException, BugException
 from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
@@ -61,6 +65,40 @@ def test_table_to_query():
         "PRIMARY KEY (`test1`, `test2`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
     )
     assert " ".join(sql.split()) == " ".join(expected.split())
+
+
+def test_add_column_to_query():
+    """
+    Test the SQL generated to add a column, the default value is passed as a parameter.
+    """
+    table = Table(name="test", columns=[Column(name="test1", data_type="str")])
+
+    col = Column(name="new", data_type="str", extra_args={"max_len": 64})
+    assert add_column_to_query(table, col) == ("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(64) NOT NULL", [])
+
+    col = Column(name="new", data_type="str", is_nullable=True)
+    assert add_column_to_query(table, col) == ("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(255)", [])
+
+    col = Column(name="new", data_type="int8", is_unique=True)
+    assert add_column_to_query(table, col, default=0) == \
+        ("ALTER TABLE `test` ADD COLUMN `new` SMALLINT NOT NULL DEFAULT (%s) UNIQUE", [0])
+
+    col = Column(name="new", data_type="dict")
+    assert add_column_to_query(table, col, default={"a": 1}) == \
+        ("ALTER TABLE `test` ADD COLUMN `new` JSON NOT NULL DEFAULT (%s)", ['{"a": 1}'])
+
+
+def test_modify_column_to_query():
+    """
+    Test the SQL generated to modify a column. UNIQUE must not be repeated, it would create a second index.
+    """
+    table = Table(name="test", columns=[Column(name="test1", data_type="str")])
+
+    col = Column(name="test1", data_type="str", is_unique=True, extra_args={"max_len": 2048})
+    assert modify_column_to_query(table, col) == "ALTER TABLE `test` MODIFY COLUMN `test1` VARCHAR(2048) NOT NULL"
+
+    col = Column(name="test1", data_type="dict", is_nullable=True)
+    assert modify_column_to_query(table, col) == "ALTER TABLE `test` MODIFY COLUMN `test1` JSON NULL"
 
 
 def test_table_to_query_tsvector():
@@ -175,6 +213,12 @@ class FakeMySQLCursor:
             else:
                 self._rows = []
                 self.rowcount = 0
+        # _column_exists query: only the column "existing" exists
+        elif s.upper().startswith("SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS"):
+            if params[1] == "error":
+                raise Error("fake error")
+            self._rows = [(1,)] if params[2] == "existing" else []
+            self.rowcount = len(self._rows)
         # create_index
         elif s.upper().startswith("CREATE") and "INDEX" in s.upper():
             self._rows = []
@@ -185,6 +229,13 @@ class FakeMySQLCursor:
                 raise ProgrammingError("Table already exists")
             if "`error`" in s or '"error"' in s:
                 raise Error("generic error")
+            self._rows = []
+            self.rowcount = 0
+        # alter table
+        elif s.upper().startswith("ALTER TABLE"):
+            if "`error`" in s:
+                raise Error("generic error")
+            self.conn.altered.append((sql, params))
             self._rows = []
             self.rowcount = 0
         # insert
@@ -217,7 +268,10 @@ class FakeMySQLCursor:
                 self.rowcount = 0
         # select
         elif s.upper().startswith("SELECT"):
-            if "INNER JOIN" in s and "`test_join`" in s:
+            if "INNER JOIN" in s and "`test_join_null`" in s:
+                self._rows = [(None, None, '{"a": 1}', 1)]
+                self.rowcount = 1
+            elif "INNER JOIN" in s and "`test_join`" in s:
                 self._rows = [("evt-1", "popup", 15, "Meeting", "user@test")]
                 self.rowcount = 1
             elif "`test_select`" in s or '"test_select"' in s or "FROM `test_select`" in s:
@@ -260,6 +314,7 @@ class FakeMySQLCursor:
 class FakeMySQLConn:
     def __init__(self):
         self._closed = False
+        self.altered = []
 
     def cursor(self):
         return FakeMySQLCursor(self)
@@ -296,6 +351,22 @@ def test_client_connect(mock_db: MockerFixture):
     mock_db.patch("mysql.connector.connect", side_effect=Error("conn fail"))
     with pytest.raises(RequestException, match="MySQL database connection error"):
         client.connect()
+
+
+def test_client_connect_if_needed(mock_db: MockerFixture):
+    """
+    connect_if_needed keeps an open connection and replaces a closed one
+    """
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+    assert not client.is_connected()
+    client.connect_if_needed()
+    first = client.db_conn
+    client.connect_if_needed()
+    assert client.db_conn is first
+    first.is_connected = lambda: False
+    mock_db.patch("mysql.connector.connect", mock.Mock(return_value=FakeMySQLConn()))
+    client.connect_if_needed()
+    assert client.db_conn is not first
 
 
 def test_client_get_table_info(mock_db: MockerFixture):
@@ -341,6 +412,69 @@ def test_client_create_table(mock_db: MockerFixture):
     table_error = Table(name="error", columns=[col])
     with pytest.raises(RequestException, match="Error when creating table"):
         client.create_table(table_error)
+
+
+def test_client_create_table_connects_by_itself(mock_db: MockerFixture):
+    """
+    create_table and create_indexes must not silently do nothing without a connection
+    """
+    col = Column(name="test", data_type="str")
+    table = Table(name="test", columns=[col], indexes=[Index(name="idx", columns=("test",))])
+
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+    client.create_table(table)
+    assert client.db_conn is not None
+
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+    client.create_indexes(table)
+    assert client.db_conn is not None
+
+
+def test_client_add_column(mock_db: MockerFixture):
+    """
+    Test adding a column. It connects by itself and raises on error.
+    """
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+
+    col = Column(name="new", data_type="str")
+    table = Table(name="test", columns=[col])
+    client.add_column(table, col, default="a")
+    # The default is kept, so the previous version of SOGo can still insert rows
+    assert client.db_conn.altered == [("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(255) NOT NULL DEFAULT (%s)", ("a",))]
+
+    client.db_conn.altered.clear()
+    client.add_column(table, Column(name="new", data_type="str", is_nullable=True))
+    assert client.db_conn.altered == [("ALTER TABLE `test` ADD COLUMN `new` VARCHAR(255)", None)]
+
+    client.db_conn.altered.clear()
+    with pytest.raises(BugException, match="is NOT NULL and needs a default"):
+        client.add_column(table, col)
+    assert client.db_conn.altered == []
+
+    # Existing column: nothing is altered, even with a default
+    client.db_conn.altered.clear()
+    client.add_column(table, Column(name="existing", data_type="str"), default="a")
+    assert client.db_conn.altered == []
+
+    table_error = Table(name="error", columns=[col])
+    with pytest.raises(RequestException, match="Error when looking for column new in table error"):
+        client.add_column(table_error, col, default="a")
+
+
+def test_client_modify_column(mock_db: MockerFixture):
+    """
+    Test modifying a column. It connects by itself and raises on error.
+    """
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+
+    col = Column(name="col", data_type="str", extra_args={"max_len": 2048})
+    table = Table(name="test", columns=[col])
+    client.modify_column(table, col)
+    assert client.db_conn.altered == [("ALTER TABLE `test` MODIFY COLUMN `col` VARCHAR(2048) NOT NULL", None)]
+
+    table_error = Table(name="error", columns=[col])
+    with pytest.raises(RequestException, match="Error when altering table error"):
+        client.modify_column(table_error, col)
 
 
 def test_client_create_several_table(mock_db: MockerFixture):
@@ -488,6 +622,40 @@ def test_client_select_from_several_table(mock_db: MockerFixture):
     assert results[0][0] == "evt-1"
     assert results[0][3] == "Meeting"
     assert results[0][4] == "user@test"
+
+
+def test_client_select_from_several_table_null_values(mock_db: MockerFixture):
+    """
+    A NULL stays None in a join: no json.loads(None), a NULL bool is not False
+    """
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+    client.connect()
+
+    main = Table("test_join_null", columns=[Column("info", data_type="json", is_nullable=True),
+                                            Column("flag", data_type="bool", is_nullable=True)])
+    other = Table("test_other", columns=[Column("data", data_type="dict"), Column("done", data_type="bool")])
+    results = list(client.select_from_several_table(
+        table=main,
+        joins=[JoinClause(table="test_other", left_col="test_join_null.key", right_col="test_other.key")],
+        columns_dict=OrderedDict({main.name: main.columns, other.name: other.columns}),
+        condition=TrueCondition(),
+    ))
+    assert results == [(None, None, {"a": 1}, True)]
+
+
+def test_row_conversion_follows_the_selected_columns():
+    """
+    The values are converted by their position in the SELECT, whatever the order of the table
+    (a column added by an update is at the end of the table, not at its place in tables.py)
+    """
+    info = Column("info", data_type="dict")
+    flag = Column("flag", data_type="bool")
+    name = Column("name", data_type="str")
+    converters = _row_converters([flag, name, info])
+    assert _convert_row((1, "a", '{"k": 1}'), converters) == (True, "a", {"k": 1})
+    assert _convert_row((None, None, None), converters) == (None, None, None)
+    # SELECT *: nothing is converted, the order of the values is unknown
+    assert _convert_row((1, "a"), _row_converters([])) == (1, "a")
 
 
 def test_client_count_row_in_table(mock_db: MockerFixture):
