@@ -1293,7 +1293,7 @@ def test_clean_main_account_custom_fields_disabled(monkeypatch):
     # Should override with user's actual values
     assert main_account['identities'][0]['mail'] == 'test@example.com'
     assert main_account['identities'][0]['name'] == 'Test User'
-    assert main_account['identities'][0]['reply-to'] == 'test@example.com'
+    assert main_account['identities'][0]['replyTo'] == 'test@example.com'
 
 
 # ========== add_folder_key - keep_existing ==========
@@ -1444,4 +1444,3 @@ def test_add_folder_key_keep_existing_leaves_dict_entry_untouched():
     module.add_folder_key("u", "CALENDAR", "k", owner_key="SUBS", keep_existing=True,
                           value={"display": True, "name": "Cal"})
     module._update_user_column.assert_not_called()
-    assert main_account['identities'][0]['replyTo'] == 'test@example.com'
