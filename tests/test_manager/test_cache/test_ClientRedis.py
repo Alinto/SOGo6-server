@@ -21,9 +21,41 @@ from app.utils import constants as cs
 class FakePipeline:
     """Minimal fake that mimics a Redis pipeline."""
 
-    def __init__(self, results=None):
+    def __init__(self, results=None, parent=None, transaction=True):
         self._commands = []
         self._results = results if results is not None else []
+        self._parent = parent
+        self.transaction = transaction
+        self._own_results: list | None = None
+
+    # Commands applied to the parent FakeRedis (used by hashset/incr)
+
+    def hset(self, key, mapping=None):
+        self._commands.append(("hset", key, mapping))
+        self._parent.hset(key, mapping=mapping)
+        self._own_results = (self._own_results or []) + [len(mapping or {})]
+        return self
+
+    def expire(self, key, ttl):
+        self._commands.append(("expire", key, ttl))
+        self._parent.ttls[key] = ttl
+        self._own_results = (self._own_results or []) + [True]
+        return self
+
+    def set(self, key, value, ex=None, nx=None):
+        self._commands.append(("set", key, value, ex, nx))
+        created = self._parent.set(key, value, ex=ex, nx=nx)
+        if created:
+            self._parent.ttls[key] = ex
+        self._own_results = (self._own_results or []) + [created]
+        return self
+
+    def incr(self, key):
+        self._commands.append(("incr", key))
+        value = int(self._parent._store.get(key, 0)) + 1
+        self._parent._store[key] = value
+        self._own_results = (self._own_results or []) + [value]
+        return self
 
     def hgetall(self, key):
         self._commands.append(("hgetall", key))
@@ -46,6 +78,10 @@ class FakePipeline:
         return self
 
     def execute(self):
+        if self._parent is not None:
+            self._parent.executed.append((self.transaction, list(self._commands)))
+        if self._own_results is not None:
+            return self._own_results
         return self._results
 
 
@@ -56,6 +92,8 @@ class FakeRedis:
         self._store: dict = {}
         self._hashes: dict = {}
         self._zsets: dict = {}
+        self.ttls: dict = {}
+        self.executed: list = []
 
         # Configurable behaviour
         self.ping_should_raise_auth_error = False
@@ -161,7 +199,7 @@ class FakeRedis:
     # --- pipeline ---
 
     def pipeline(self, transaction=True):
-        return FakePipeline(results=self.pipeline_results)
+        return FakePipeline(results=self.pipeline_results, parent=self, transaction=transaction)
 
 
 # ---------------------------------------------------------------------------
@@ -356,11 +394,13 @@ class TestHashset:
             client.hashset("session:abc", {"uid": "user1"}, ttl=0)
             mock_expire.assert_not_called()
 
-    def test_hashset_positive_ttl_calls_expire(self):
+    def test_hashset_positive_ttl_is_atomic(self):
+        """HSET and EXPIRE go in one transaction: never a hash without TTL"""
         client = make_client()
-        with patch.object(client.redis, "expire") as mock_expire:
-            client.hashset("session:abc", {"uid": "user1"}, ttl=300)
-            mock_expire.assert_called_once_with("session:abc", 300)
+        client.hashset("session:abc", {"uid": "user1"}, ttl=300)
+        assert client.redis.executed == [(True, [("hset", "session:abc", {"uid": "user1"}),
+                                                 ("expire", "session:abc", 300)])]
+        assert client.redis.ttls["session:abc"] == 300
 
 
 # ===========================================================================
@@ -821,3 +861,89 @@ class TestSortFieldToZset:
         assert SORT_FIELD_TO_ZSET[cs.SESSION_LAST_SEEN] == cs.ZSET_USER_SESSIONS_ACTIVITY
         assert SORT_FIELD_TO_ZSET[cs.USER_UID] == cs.ZSET_USER_SESSIONS_UID
         assert SORT_FIELD_TO_ZSET[cs.USER_DOMAIN] == cs.ZSET_USER_SESSIONS_DOMAIN
+
+
+class TestHashIncr:
+    """hash_incr uses HINCRBY and returns the new value."""
+
+    def test_hash_incr(self):
+        client = make_client()
+        client.redis.hincrby = MagicMock(return_value=3)
+        assert client.hash_incr("mfa:session:x", "attempts") == 3
+        client.redis.hincrby.assert_called_once_with("mfa:session:x", "attempts", 1)
+
+
+class TestIncr:
+    """incr sets the TTL only when the counter is created, in the same transaction as INCR."""
+
+    def test_incr_first_sets_ttl(self):
+        client = make_client()
+        assert client.incr("mfa:rl:user:a", 300) == 1
+        assert client.redis.executed == [(True, [("set", "mfa:rl:user:a", 0, 300, True), ("incr", "mfa:rl:user:a")])]
+        assert client.redis.ttls["mfa:rl:user:a"] == 300
+
+    def test_incr_next_keeps_ttl(self):
+        client = make_client()
+        client.incr("mfa:rl:user:a", 300)
+        client.redis.ttls["mfa:rl:user:a"] = 120  #time passed
+        assert client.incr("mfa:rl:user:a", 300) == 2
+        assert client.redis.ttls["mfa:rl:user:a"] == 120
+
+    def test_incr_ttl_below_1(self):
+        client = make_client()
+        with pytest.raises(BugException):
+            client.incr("mfa:rl:user:a", 0)
+
+
+class TestConditionalCounters:
+    """decr_if_exists / hash_incr_if_exists never create a key (it would have no TTL)."""
+
+    def test_decr_if_exists(self):
+        client = make_client()
+        client.redis.eval = MagicMock(return_value=4)
+        assert client.decr_if_exists("mfa:rl:user:a") == 4
+        script, numkeys, key = client.redis.eval.call_args.args
+        assert "EXISTS" in script and numkeys == 1 and key == "mfa:rl:user:a"
+
+    def test_hash_incr_if_exists_missing(self):
+        client = make_client()
+        client.redis.eval = MagicMock(return_value=None)
+        assert client.hash_incr_if_exists("mfa:session:x", "attempts") is None
+
+    def test_hash_incr_if_exists(self):
+        client = make_client()
+        client.redis.eval = MagicMock(return_value=2)
+        assert client.hash_incr_if_exists("mfa:session:x", "attempts") == 2
+        assert client.redis.eval.call_args.args[1:] == (1, "mfa:session:x", "attempts", 1)
+
+
+class TestPool:
+    """Clients built on a shared pool don't open their own connections."""
+
+    def test_client_on_pool(self):
+        pool = ClientRedis.build_pool("redis://user:secret@localhost:6379/0", resp3=False)
+        client = ClientRedis(connection_pool=pool)
+        assert client.redis.connection_pool is pool
+        assert client.cache is False
+        client.close()
+        #Closing the client does not close the shared pool
+        assert ClientRedis(connection_pool=pool).redis.connection_pool is pool
+
+    def test_pool_client_cache_flag(self):
+        cached = ClientRedis.build_pool("redis://localhost:6379/0", resp3=True, client_cache=True)
+        uncached = ClientRedis.build_pool("redis://localhost:6379/0", resp3=True, client_cache=False)
+        assert ClientRedis(connection_pool=cached).cache is True
+        assert ClientRedis(connection_pool=uncached).cache is False
+
+
+class TestLogMasking:
+    """Values of mfa:* keys never reach the logs."""
+
+    def test_mfa_values_masked(self):
+        client = make_client()
+        with patch("app.manager.cache.ClientRedis.logger_cache") as mock_logger:
+            client.set("mfa:enroll:alice", {"secret": "gAAAAA-encrypted"}, 60)
+            client.set("other:key", "visible", 60)
+        logged = " ".join(str(call.args) for call in mock_logger.info.call_args_list)
+        assert "gAAAAA-encrypted" not in logged
+        assert "visible" in logged

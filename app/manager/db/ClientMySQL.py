@@ -315,7 +315,7 @@ class ClientMySQL(ClientSQL):
         """
         Return True if the client has an open connection to the database
         """
-        return self.db_conn is not None and self.db_conn.is_connected()
+        return self.db_conn is not None and bool(self.db_conn.is_connected())
 
     def get_table_info(self, table_name: str) -> OrderedDict | None:
         """
