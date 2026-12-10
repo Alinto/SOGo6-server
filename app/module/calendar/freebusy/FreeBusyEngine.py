@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
@@ -19,6 +20,10 @@ if TYPE_CHECKING:
 # Saturday=5, Sunday=6.
 # TODO: Check if this can be defined by users  # pylint: disable=fixme
 _NON_WORKING_WEEKDAYS: frozenset[int] = frozenset({5, 6})
+
+# Answers of the person that free its time, and the ones that keep it only tentatively busy
+_ANSWERS_NOT_BUSY: frozenset[AttendeeStatus] = frozenset({AttendeeStatus.DECLINED, AttendeeStatus.DELEGATED})
+_ANSWERS_TENTATIVE: frozenset[AttendeeStatus] = frozenset({AttendeeStatus.NEEDS_ACTION, AttendeeStatus.TENTATIVE})
 
 _SHOW_AS_TO_FB_TYPE: dict[ShowAs, FreeBusyType] = {
     ShowAs.BUSY: FreeBusyType.BUSY,
@@ -40,16 +45,19 @@ class FreeBusyPrefs:
 class FreeBusyEngine:
     """Computes free/busy periods from a list of calendar events."""
 
-    def compute(
+    def compute(  # pylint: disable=too-many-locals
         self,
         events: list[CalEvent],
         start: datetime,
         end: datetime,
         prefs: FreeBusyPrefs,
+        addresses: frozenset[str] = frozenset(),
     ) -> list[CalFreeBusyPeriod]:
         """Return merged, sorted free/busy periods for the given event list.
 
         Events with show_as=free or status=cancelled are excluded, busy ones with status=tentative are tentative.
+        With the addresses of the person, in lowercase, its answer counts as well: an invitation it declined or
+        delegated is excluded, a busy one it has not answered or answered tentatively is tentative.
         If prefs.busy_off_hours is True, periods outside working hours and on
         non-working days are added as UNAVAILABLE.
         """
@@ -65,6 +73,12 @@ class FreeBusyEngine:
                 continue
             # A busy event not confirmed yet is tentatively busy (RFC 4791 section 7.10)
             if fb_type == FreeBusyType.BUSY and event.status == EventStatus.TENTATIVE:
+                fb_type = FreeBusyType.TENTATIVE
+            # The answer of the person to the invitation
+            participation: AttendeeStatus | None = event.participation_for(addresses)
+            if participation in _ANSWERS_NOT_BUSY:
+                continue
+            if fb_type == FreeBusyType.BUSY and participation in _ANSWERS_TENTATIVE:
                 fb_type = FreeBusyType.TENTATIVE
             # Clip the event to the queried range; discard zero-duration results
             clipped_start = max(event.require_date_start, start)

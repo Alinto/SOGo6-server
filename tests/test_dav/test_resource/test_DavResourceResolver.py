@@ -15,6 +15,8 @@ from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.dav.resource.DavRootResource import DavRootResource
+from app.dav.resource.DavScheduleInboxResource import DavScheduleInboxResource
+from app.dav.resource.DavScheduleOutboxResource import DavScheduleOutboxResource
 from app.dav.serializer.CalCalendarDeserializerDavProps import CalCalendarDeserializerDavProps
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
 from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
@@ -41,6 +43,11 @@ OBJECTS = {
 
 class FakeCalendarInterface:
     instances = []
+    # Whether the server sends the invitations of the user, which gives it its scheduling collections
+    scheduling = True
+
+    def schedules(self):
+        return FakeCalendarInterface.scheduling
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -236,3 +243,35 @@ def test_find():
     context = _context()
     assert DavResourceResolver.find(path="alice@example.org/Calendar/personal/k-event.ics", context=context) is not None
     assert DavResourceResolver.find(path="alice@example.org/Calendar/personal/unknown.ics", context=context) is None
+
+
+# ========== Tests for the scheduling collections ==========
+
+
+@pytest.mark.parametrize(
+    "path, resource_class",
+    [
+        ("alice@example.org/Calendar/outbox", DavScheduleOutboxResource),
+        ("alice@example.org/Calendar/inbox/", DavScheduleInboxResource),
+    ],
+)
+def test_resolve_schedule_box(path, resource_class):
+    resource = DavResourceResolver.resolve(path=path, context=CONTEXT)
+    assert isinstance(resource, resource_class)
+    assert resource.path == "/dav/alice@example.org/Calendar/" + path.rstrip("/").rsplit("/", 1)[1] + "/"
+
+
+@pytest.mark.parametrize("path", ["alice@example.org/Calendar/outbox/x.ics", "alice@example.org/Calendar/inbox/x.ics"])
+def test_resolve_schedule_box_member_not_found(path):
+    with pytest.raises(RequestException) as ex:
+        DavResourceResolver.resolve(path=path, context=CONTEXT)
+    assert ex.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+@pytest.mark.parametrize("path", ["alice@example.org/Calendar/outbox/", "alice@example.org/Calendar/inbox/"])
+def test_resolve_schedule_box_without_scheduling(monkeypatch, path):
+    monkeypatch.setattr(FakeCalendarInterface, "scheduling", False)
+    with pytest.raises(RequestException) as ex:
+        DavResourceResolver.resolve(path=path, context=CONTEXT)
+    assert ex.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
+

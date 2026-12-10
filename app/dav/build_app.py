@@ -12,6 +12,7 @@ from app.dav.handler.DavGetHandler import DavGetHandler
 from app.dav.handler.DavHeadHandler import DavHeadHandler
 from app.dav.handler.DavNotAllowedHandler import DavNotAllowedHandler
 from app.dav.handler.DavOptionsHandler import DavOptionsHandler
+from app.dav.handler.DavPostHandler import DavPostHandler
 from app.dav.handler.DavPropfindHandler import DavPropfindHandler
 from app.dav.handler.DavProppatchHandler import DavProppatchHandler
 from app.dav.handler.DavPutHandler import DavPutHandler
@@ -48,6 +49,7 @@ def build_app(require_secure: bool = True) -> Flask:
         DavGetHandler(authenticator=authenticator),
         DavHeadHandler(authenticator=authenticator),
         DavOptionsHandler(authenticator=authenticator),
+        DavPostHandler(authenticator=authenticator),
         DavPropfindHandler(authenticator=authenticator),
         DavProppatchHandler(authenticator=authenticator),
         DavPutHandler(authenticator=authenticator),

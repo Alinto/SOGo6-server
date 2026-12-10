@@ -9,6 +9,8 @@ from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
+from app.dav.resource.DavScheduleInboxResource import DavScheduleInboxResource
+from app.dav.resource.DavScheduleOutboxResource import DavScheduleOutboxResource
 from app.dav.serializer.CalCalendarDeserializerDavProps import CalCalendarDeserializerDavProps
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
 from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
@@ -66,6 +68,10 @@ class DavResourceResolver:
             return DavPrincipalResource(account=account, calendar_interface=calendar_interface)
         if normalized == calendar_home:
             return DavCalendarHomeResource(account=account, calendar_interface=calendar_interface)
+        if normalized in (DavPath.schedule_outbox(account), DavPath.schedule_inbox(account)):
+            return DavResourceResolver._resolve_schedule_box(
+                path=normalized, account=account, calendar_interface=calendar_interface
+            )
         if normalized.startswith(calendar_home):
             return DavResourceResolver._resolve_calendar(
                 path=normalized.removesuffix("/"), account=account, calendar_interface=calendar_interface
@@ -83,6 +89,21 @@ class DavResourceResolver:
             if ex.error is not err.ERROR_DAV_RESOURCE_NOT_FOUND:
                 raise
             return None
+
+    @staticmethod
+    def _resolve_schedule_box(
+        path: str, account: DavAccount, calendar_interface: InterfaceDavCalendar
+    ) -> DavScheduleOutboxResource | DavScheduleInboxResource:
+        """Return the scheduling outbox or inbox of a path, which exist only while the server sends the invitations
+        of the user: a client sending them itself could take an outbox for explicit scheduling (RFC 6638 section 2).
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND while the user sends its invitations itself
+        """
+        if not calendar_interface.schedules():
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+        if path == DavPath.schedule_outbox(account):
+            return DavScheduleOutboxResource(account=account, calendar_interface=calendar_interface)
+        return DavScheduleInboxResource(account=account, calendar_interface=calendar_interface)
 
     @staticmethod
     def _resolve_calendar(

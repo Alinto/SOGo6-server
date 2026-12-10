@@ -16,6 +16,9 @@ MAX_TASK_FETCH_DAYS: int = 365
 # Maximum number of days allowed for a free/busy query.
 MAX_FREEBUSY_DAYS: int = 30
 
+# Maximum number of attendees of a free/busy request, duplicates included, each one being looked up and computed.
+MAX_FREEBUSY_ATTENDEES: int = 100
+
 # Default reminder offset in minutes, used when an alarm is created without an explicit
 # offset and the parent calendar declares no default_alarm_duration_min of its own.
 DEFAULT_REMINDER_MINUTES: int = 15

@@ -11,6 +11,7 @@ from app.module.calendar.serializer.CalFreeBusyRequestDeserializerIcal import Ca
 from app.module.calendar.serializer.CalFreeBusyResultSerializerDict import CalFreeBusyResultSerializerDict
 from app.module.calendar.serializer.CalFreeBusyPeriodsSerializerIcal import CalFreeBusyPeriodsSerializerIcal
 from app.module.calendar.serializer.CalFreeBusyResultSerializerIcal import CalFreeBusyResultSerializerIcal
+from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
@@ -176,6 +177,32 @@ def test_ical_deserialize_request_dates():
 def test_ical_deserialize_request_invalid():
     with pytest.raises(RequestException):
         CalFreeBusyRequestDeserializerIcal().deserialize("NOT ICAL")
+
+
+@pytest.mark.parametrize("method_line", ["", "METHOD:REPLY\r\n"])
+def test_ical_deserialize_request_without_request_method(method_line):
+    text = _ICAL_REQUEST.replace("METHOD:REQUEST\r\n", method_line)
+    with pytest.raises(RequestException) as ex:
+        CalFreeBusyRequestDeserializerIcal().deserialize(text)
+    assert ex.value.error == err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST
+
+
+def test_ical_deserialize_request_lowercase_method():
+    req = CalFreeBusyRequestDeserializerIcal().deserialize(_ICAL_REQUEST.replace("METHOD:REQUEST", "METHOD:request"))
+    assert req.organizer == "org@example.com"
+
+
+def test_ical_deserialize_request_uppercase_mailto():
+    text = _ICAL_REQUEST.replace("ATTENDEE:mailto:user1@example.com", "ATTENDEE:MAILTO:User1@Example.com")
+    req = CalFreeBusyRequestDeserializerIcal().deserialize(text.replace("ORGANIZER:mailto:", "ORGANIZER:Mailto:"))
+    assert req.attendees[0] == "User1@Example.com"
+    assert req.organizer == "org@example.com"
+
+
+def test_ical_deserialize_request_other_scheme():
+    text = _ICAL_REQUEST.replace("ATTENDEE:mailto:user1@example.com", "ATTENDEE:urn:uuid:abc")
+    req = CalFreeBusyRequestDeserializerIcal().deserialize(text)
+    assert req.attendees[0] == "urn:uuid:abc"
 
 
 

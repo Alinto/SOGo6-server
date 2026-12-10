@@ -53,6 +53,9 @@ class FakeCalendarInterface:
     def __init__(self, **_):
         pass
 
+    def schedules(self):
+        return False
+
     def get_all_calendars(self):
         return {}
 

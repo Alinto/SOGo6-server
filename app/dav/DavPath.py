@@ -7,6 +7,8 @@ from app.dav.DavConst import (
     DAV_ADDRESSBOOK_HOME,
     DAV_CALENDAR_HOME,
     DAV_CALENDAR_OBJECT_EXTENSION,
+    DAV_SCHEDULE_INBOX,
+    DAV_SCHEDULE_OUTBOX,
 )
 from app.utils.strings import lower_login_domain
 
@@ -65,6 +67,18 @@ class DavPath:
     def calendar_home(account: DavAccount) -> str:
         """Return the path of the home of the calendars of an account."""
         return f"{DavPath.principal(account)}{DAV_CALENDAR_HOME}/"
+
+    @staticmethod
+    def schedule_outbox(account: DavAccount) -> str:
+        """Return the path of the scheduling outbox of an account, in the home of its calendars (RFC 6638 section
+        2.1)."""
+        return f"{DavPath.calendar_home(account)}{DAV_SCHEDULE_OUTBOX}/"
+
+    @staticmethod
+    def schedule_inbox(account: DavAccount) -> str:
+        """Return the path of the scheduling inbox of an account, in the home of its calendars (RFC 6638 section
+        2.2)."""
+        return f"{DavPath.calendar_home(account)}{DAV_SCHEDULE_INBOX}/"
 
     @staticmethod
     def addressbook_home(account: DavAccount) -> str:

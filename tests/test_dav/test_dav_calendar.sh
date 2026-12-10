@@ -12,7 +12,7 @@ trap '' PIPE
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [OPTIONS] [base_url] [dav_url] [username] [password] [other_username]
+Usage: $(basename "$0") [OPTIONS] [base_url] [dav_url] [username] [password] [other_username] [directory_only] [other_alias]
 
 Functional tests for the calendars of the SOGo 6 DAV server.
 
@@ -40,6 +40,9 @@ POSITIONAL ARGUMENTS:
   password    Password      (default: sogo)
   other_username  A second account, with the same password, which invites the user and is invited by it
                   (default: sogo-tests2@example.org)
+  directory_only  An account of the user sources that never signed in, without calendar (free/busy; skipped
+                  when omitted)
+  other_alias     A secondary address of other_username (free/busy; skipped when omitted)
 
 Thunderbird is started headless on a temporary profile, removed at the end. Its checks are skipped when it is
 not installed; THUNDERBIRD names its binary when it is not in a usual place.
@@ -67,6 +70,9 @@ TEST COVERAGE:
   18  Occurrences declined by an attendee: excluded over DAV, deleted by Thunderbird, detached or not
   19  Calendars shared with the user: listed under their SOGo 5 name with the privileges of the share, read and
       written by class for their owner, own name of the user, not subscribed, revoked
+  20  Free/busy: scheduling outbox and inbox, their privileges and reports, busy time requests as Thunderbird and
+      Apple send them, what makes a person busy in its calendars and in the ones shared with it, preferences, range,
+      REST, refused requests, the limit of attendees, invitations sent by the client, the attendee grid of Thunderbird
 EOF
     exit 0
 }
@@ -107,6 +113,8 @@ DAV="${2:-$DEFAULT_DAV_URL}"
 USER="${3:-$DEFAULT_LOGIN}"
 PASS="${4:-$DEFAULT_PASSWORD}"
 OTHER="${5:-$DEFAULT_OTHER_LOGIN}"
+DIRECTORY_ONLY="${6:-}"
+OTHER_ALIAS="${7:-}"
 
 # Same fixed year as test_api_calendar.sh: June 1st is a Monday. A listing is limited to 45 days.
 FIXTURE_YEAR=2037
@@ -963,7 +971,7 @@ check_events "events next to the tasks" <<< "$SIMPLE_EVENTS"
 # -- 10. CHANGES ---------------------------------------------------------------
 
 step "24. Changes - nothing changed"
-info "A sync without change only reads the change tag of the calendar."
+info "A sync without change only reads the change tag of the calendar, and the scheduling inbox, empty, which Thunderbird polls once the principal gives it."
 
 CODE=$(propfind "$CAL_PATH" 1 CS:getctag D:getetag)
 check_code "PROPFIND of the calendar" "$CODE" "207"
@@ -973,7 +981,8 @@ DAY_ETAG=$(prop "$CAL_PATH$DAY_UID.ics" getetag)
 [ "$CTAG_BEFORE" != "$CTAG_EMPTY" ] && ok "getctag changed since the calendar was empty" || fail "getctag did not change"
 if $USE_THUNDERBIRD; then tb requests || true; fi
 tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
-tb_check "requests of the sync - Thunderbird" "PROPFIND 207" requests
+tb_check "requests of the sync - Thunderbird" "PROPFIND 207
+PROPFIND 207" requests
 
 step "25. Changes - an event moved, another deleted, a third one created"
 info "The change tag changes, and only the entity tag of the object changed does."
@@ -2277,9 +2286,618 @@ for SHARE_CAL in "$SHARE_KEY" "$UNLISTED_KEY"; do
     check_code "DELETE /calendars of $OTHER" "$CODE" "200"
 done
 
+# -- 20. FREE/BUSY -------------------------------------------------------------
+
+step "53. Free/busy - scheduling collections"
+info "The principal gives the scheduling outbox and inbox while the server sends the invitations of the user (RFC 6638 sections 2.1 and 2.2): Thunderbird asks the busy time of the attendees only then. They are found by the principal, not listed in the home."
+
+OUTBOX="${HOME_PATH}outbox/"
+INBOX="${HOME_PATH}inbox/"
+CODE=$(propfind "$PRINCIPAL" 0 C:schedule-outbox-URL C:schedule-inbox-URL C:calendar-user-address-set)
+check_code "PROPFIND of the principal" "$CODE" "207"
+check_equal "schedule-outbox-URL" "$(prop "$PRINCIPAL" schedule-outbox-URL)" "$OUTBOX"
+check_equal "schedule-inbox-URL" "$(prop "$PRINCIPAL" schedule-inbox-URL)" "$INBOX"
+check_contains "calendar-user-address-set" "$(prop "$PRINCIPAL" calendar-user-address-set)" "mailto:$USER"
+# The other addresses of the user, its aliases, accepted as organizer
+USER_ALIASES=$(xpath "//*[local-name()='calendar-user-address-set']/*[local-name()='href']/text()" | sed 's/^mailto://' | grep -vix "$USER" || true)
+CODE=$(propfind "/SOGo/dav/$USER/" 0 C:schedule-outbox-URL C:schedule-inbox-URL)
+check_code "PROPFIND of the principal under /SOGo/dav/" "$CODE" "207"
+check_equal "schedule-outbox-URL under /SOGo/dav/" "$(prop "/SOGo/dav/$USER/" schedule-outbox-URL)" "/SOGo/dav/$USER/Calendar/outbox/"
+check_equal "schedule-inbox-URL under /SOGo/dav/" "$(prop "/SOGo/dav/$USER/" schedule-inbox-URL)" "/SOGo/dav/$USER/Calendar/inbox/"
+CODE=$(curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X PROPFIND -H "Depth: 0" -u "$USER!work:$PASS" \
+    -H "Content-Type: application/xml" -d "<D:propfind $XMLNS><D:prop><C:schedule-outbox-URL/></D:prop></D:propfind>" "$DAV/dav/$USER!work/")
+check_code "PROPFIND of the principal of an alias" "$CODE" "207"
+check_equal "schedule-outbox-URL of an alias" "$(prop "/dav/$USER!work/" schedule-outbox-URL)" "/dav/$USER!work/Calendar/outbox/"
+CODE=$(dav PROPFIND "$PRINCIPAL" -H "Depth: 0" -H "Content-Type: application/xml" -d "<D:propfind $XMLNS><D:allprop/></D:propfind>")
+check_code "PROPFIND allprop of the principal" "$CODE" "207"
+check_not_contains "allprop (RFC 6638 section 2.1.1)" "$(body)" "schedule-outbox-URL"
+check_not_contains "allprop (RFC 6638 section 2.1.1)" "$(body)" "schedule-inbox-URL"
+
+CODE=$(propfind "$OUTBOX" 0 D:resourcetype D:current-user-privilege-set)
+check_code "PROPFIND of the outbox" "$CODE" "207"
+check_equal "resourcetype of the outbox" "$(prop_names "$OUTBOX" resourcetype)" "D:collection C:schedule-outbox"
+check_equal "privileges on the outbox" "$(xpath "//*[local-name()='current-user-privilege-set']/*[local-name()='privilege']/*" | grep -oE "<[A-Za-z]+:[a-z-]+" | sed 's/<//' | tr '\n' ' ' | sed 's/ $//')" "D:read C:schedule-send-freebusy"
+# Privileges defined on a box, those of a privilege aggregated by another (RFC 3744 section 5.3, RFC 6638 sections 6 and 6.3)
+supported_privileges() { xpath "//*[local-name()='supported-privilege-set']//*[local-name()='privilege']/*" | grep -oE "<[A-Za-z]+:[a-z-]+" | sed 's/<//' | tr '\n' ' ' | sed 's/ $//'; }
+contained_privileges() { xpath "//*[local-name()='supported-privilege'][*[local-name()='privilege']/*[local-name()='$1']]/*[local-name()='supported-privilege']/*[local-name()='privilege']/*" | grep -oE "<[A-Za-z]+:[a-z-]+" | sed 's/<//' | tr '\n' ' ' | sed 's/ $//'; }
+CODE=$(propfind "$OUTBOX" 0 D:supported-privilege-set C:max-attendees-per-instance)
+check_code "PROPFIND of the privileges of the outbox" "$CODE" "207"
+check_equal "supported-privilege-set of the outbox" "$(supported_privileges)" "D:read C:schedule-send C:schedule-send-invite C:schedule-send-reply C:schedule-send-freebusy"
+check_equal "privileges aggregated by schedule-send" "$(contained_privileges schedule-send)" "C:schedule-send-invite C:schedule-send-reply C:schedule-send-freebusy"
+check_equal "max-attendees-per-instance of the outbox (RFC 6638 section 2.1)" "$(prop "$OUTBOX" max-attendees-per-instance)" "100"
+CODE=$(dav PROPFIND "$OUTBOX" -H "Depth: 0" -H "Content-Type: application/xml" -d "<D:propfind $XMLNS><D:allprop/></D:propfind>")
+check_code "PROPFIND allprop of the outbox" "$CODE" "207"
+check_not_contains "allprop (RFC 4791 section 5.2.9)" "$(body)" "max-attendees-per-instance"
+CODE=$(propfind "$OUTBOX" 1 D:resourcetype)
+check_code "PROPFIND Depth 1 of the outbox" "$CODE" "207"
+check_equal "members of the outbox" "$(hrefs)" "$OUTBOX"
+CODE=$(propfind "$INBOX" 0 D:resourcetype D:current-user-privilege-set)
+check_code "PROPFIND of the inbox" "$CODE" "207"
+check_equal "resourcetype of the inbox" "$(prop_names "$INBOX" resourcetype)" "D:collection C:schedule-inbox"
+check_equal "privileges on the inbox" "$(xpath "//*[local-name()='current-user-privilege-set']/*[local-name()='privilege']/*" | grep -oE "<[A-Za-z]+:[a-z-]+" | sed 's/<//' | tr '\n' ' ' | sed 's/ $//')" "D:read"
+CODE=$(propfind "$INBOX" 0 D:supported-privilege-set)
+check_code "PROPFIND of the privileges of the inbox" "$CODE" "207"
+check_equal "supported-privilege-set of the inbox" "$(supported_privileges)" "D:read C:schedule-deliver C:schedule-deliver-invite C:schedule-deliver-reply C:schedule-query-freebusy"
+check_equal "privileges aggregated by schedule-deliver" "$(contained_privileges schedule-deliver)" "C:schedule-deliver-invite C:schedule-deliver-reply C:schedule-query-freebusy"
+CODE=$(propfind "$INBOX" 1 D:resourcetype)
+check_code "PROPFIND Depth 1 of the inbox" "$CODE" "207"
+check_equal "members of the inbox" "$(hrefs)" "$INBOX"
+CODE=$(propfind "$HOME_PATH" 1 D:resourcetype)
+check_code "PROPFIND Depth 1 of the home" "$CODE" "207"
+check_not_contains "home" "$(hrefs)" "$OUTBOX"
+check_not_contains "home" "$(hrefs)" "$INBOX"
+check_contains "home" "$(hrefs)" "$CAL_PATH"
+
+step "54. Free/busy - methods of the scheduling collections"
+info "The outbox serves POST, nothing else does, and both collections announce calendar-auto-schedule (RFC 6638 section 2). They have no content and no member written by PUT. The inbox, always empty, answers calendar-query and calendar-multiget with no object (RFC 6638 section 2.2)."
+
+for path in "$OUTBOX" "$INBOX" "$CAL_PATH" "$HOME_PATH" "$PRINCIPAL"; do
+    CODE=$(dav OPTIONS "$path")
+    check_code "OPTIONS $path" "$CODE" "200"
+    check_contains "DAV of $path" "$(header DAV)" "calendar-auto-schedule"
+    if [ "$path" = "$OUTBOX" ]; then
+        check_contains "Allow of the outbox" "$(header Allow)" "POST"
+    else
+        check_not_contains "Allow of $path" "$(header Allow)" "POST"
+    fi
+done
+for method in GET PUT DELETE MKCOL; do
+    for path in "$OUTBOX" "$INBOX"; do
+        CODE=$(dav "$method" "$path" -H "Content-Type: text/calendar" --data-binary "BEGIN:VCALENDAR")
+        check_code "$method $path" "$CODE" "405"
+        check_contains "Allow of $path after $method" "$(header Allow)" "PROPFIND"
+    done
+done
+for path in "${OUTBOX}x.ics" "${INBOX}x.ics"; do
+    CODE=$(put "$path" "BEGIN:VEVENT
+UID:fb-member-$CAL_KEY
+DTSTART:20380306T080000Z
+DTEND:20380306T090000Z
+SUMMARY:Member
+END:VEVENT")
+    check_code "PUT $path" "$CODE" "409"
+done
+CODE=$(dav PROPPATCH "$OUTBOX" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Out</D:displayname></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the outbox" "$CODE" "207"
+check_contains "displayname of the outbox" "$(prop_status "$OUTBOX" displayname)" "403"
+for path in "$PRINCIPAL" "$HOME_PATH" "$CAL_PATH" "$INBOX"; do
+    CODE=$(dav POST "$path" -H "Content-Type: text/calendar" --data-binary "BEGIN:VCALENDAR")
+    check_code "POST $path" "$CODE" "405"
+done
+CODE=$(dav POST "/dav/$OTHER/Calendar/outbox/" -H "Content-Type: text/calendar" --data-binary "BEGIN:VCALENDAR")
+check_code "POST to the outbox of $OTHER" "$CODE" "404"
+CODE=$(curl -s -o "$TMPFILE" -w "%{http_code}" -X POST -H "Content-Type: text/calendar" --data-binary "BEGIN:VCALENDAR" "$DAV$OUTBOX")
+check_code "POST without credentials" "$CODE" "401"
+CODE=$(propfind "$INBOX" 0 D:supported-report-set)
+check_code "PROPFIND of the reports of the inbox" "$CODE" "207"
+check_equal "supported-report-set of the inbox" "$(prop_names "$INBOX" supported-report-set)" "D:supported-report D:report C:calendar-multiget D:supported-report D:report C:calendar-query D:supported-report D:report D:expand-property"
+CODE=$(query "$INBOX" "")
+check_code "REPORT calendar-query of the inbox" "$CODE" "207"
+check_equal "objects of the inbox" "$(hrefs | grep -c . || true)" "0"
+CODE=$(query "$INBOX" '<C:comp-filter name="VEVENT"><C:time-range start="20380301T000000Z" end="20380401T000000Z"/></C:comp-filter>')
+check_code "REPORT calendar-query of the inbox over a range" "$CODE" "207"
+check_equal "objects of the inbox over a range" "$(hrefs | grep -c . || true)" "0"
+CODE=$(multiget "$INBOX" "" "${INBOX}x.ics" "${INBOX}y.ics")
+check_code "REPORT calendar-multiget of the inbox" "$CODE" "207"
+check_equal "answers of the inbox" "$(hrefs | grep -c .)" "2"
+check_equal "answers not found" "$(xpath "//*[local-name()='response']/*[local-name()='status']/text()" | grep -c " 404 ")" "2"
+CODE=$(free_busy "$INBOX" 20380306T000000Z 20380307T000000Z)
+check_code "REPORT free-busy-query of the inbox" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-report"
+CODE=$(query "$OUTBOX" "")
+check_code "REPORT calendar-query of the outbox" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-report"
+
+# Answers of a busy time request in $TMPFILE, read by fb.py. Arguments: what to read (answers, periods, lines or
+# overlap), the address of a recipient or a range.
+cat > "$WORKDIR/fb.py" <<'PYEOF'
+import sys
+import xml.etree.ElementTree as ET
+
+CALDAV, DAV = "{urn:ietf:params:xml:ns:caldav}", "{DAV:}"
+mode, args = sys.argv[1], sys.argv[2:]
+if mode == "overlap":
+    # Periods "TYPE|start|end" on the standard input, overlapping the range of the arguments
+    start, end = args
+    print("yes" if any(line.split("|")[1] < end and line.split("|")[2] > start for line in sys.stdin if "|" in line) else "no")
+    sys.exit(0)
+try:
+    root = ET.fromstring(sys.stdin.buffer.read())
+except ET.ParseError:
+    sys.exit(0)
+for response in root.findall(CALDAV + "response"):
+    href = response.findtext(f"{CALDAV}recipient/{DAV}href", "")
+    status = response.findtext(CALDAV + "request-status", "")
+    data = response.findtext(CALDAV + "calendar-data")
+    if mode == "answers":
+        print(f"{href}|{status}|{'data' if data else 'no data'}")
+        continue
+    if href != args[0] or data is None:
+        continue
+    for line in data.replace("\r\n", "\n").replace("\n ", "").split("\n"):
+        name, _, value = line.partition(":")
+        params = name.split(";")
+        if mode == "periods" and params[0] == "FREEBUSY":
+            fbtype = next((param[7:] for param in params[1:] if param.startswith("FBTYPE=")), "BUSY")
+            for period in value.split(","):
+                print(fbtype + "|" + period.replace("/", "|"))
+        elif mode == "lines" and params[0] in ("METHOD", "DTSTART", "DTEND", "ORGANIZER", "ATTENDEE", "SUMMARY"):
+            print(f"{params[0]}:{value}")
+PYEOF
+fb() { python3 "$WORKDIR/fb.py" "$@" < "$TMPFILE"; }
+# Posts a busy time request to the outbox. Arguments: start, end, ORGANIZER value, ATTENDEE values; other curl
+# arguments in FB_CURL.
+FB_CURL=()
+fb_post() {
+    local start="$1" end="$2" organizer="$3" attendee lines=""
+    shift 3
+    for attendee in "$@"; do lines="${lines}ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT:$attendee"$'\r\n'; done
+    printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Tests//EN\r\nMETHOD:REQUEST\r\nBEGIN:VFREEBUSY\r\nUID:fb-%s\r\nDTSTAMP:20380101T000000Z\r\nDTSTART:%s\r\nDTEND:%s\r\nORGANIZER:%s\r\n%sEND:VFREEBUSY\r\nEND:VCALENDAR\r\n' \
+        "$CAL_KEY" "$start" "$end" "$organizer" "$lines" > "$WORKDIR/fb.ics"
+    dav POST "$OUTBOX" -H "Content-Type: text/calendar; charset=utf-8" --data-binary "@$WORKDIR/fb.ics" ${FB_CURL[@]+"${FB_CURL[@]}"}
+}
+# Posts a body to the outbox. Arguments: body, Content-Type (text/calendar when omitted).
+fb_post_body() {
+    printf '%s\n' "$1" | python3 -c 'import sys; sys.stdout.write(sys.stdin.read().replace("\n", "\r\n"))' > "$WORKDIR/fb.ics"
+    dav POST "$OUTBOX" -H "Content-Type: ${2:-text/calendar; charset=utf-8}" --data-binary "@$WORKDIR/fb.ics"
+}
+# The busy time of an address over a range, compared with the expected periods "TYPE|start|end". A range already busy
+# before the test on this server is skipped. Arguments: label, address, start, end, expected periods.
+fb_check() {
+    local label="$1" address="$2" start="$3" end="$4" want="$5" baseline="$WORKDIR/baseline-$2"
+    if [ -f "$baseline" ] && [ "$(python3 "$WORKDIR/fb.py" overlap "$start" "$end" < "$baseline")" = "yes" ]; then
+        skip "$label - the range is busy on this server before the test"
+        return
+    fi
+    CODE=$(fb_post "$start" "$end" "mailto:$USER" "mailto:$address")
+    check_code "POST busy time of $address, $label" "$CODE" "200"
+    check_lines "$label" "$(fb periods "mailto:$address")" "$want"
+}
+FB_FROM=20380306T000000Z
+FB_TO=20380401T000000Z
+
+step "55. Free/busy - answer of the outbox"
+info "Thunderbird asks one attendee per POST, Apple several: one answer per calendar user asked, once per address, in the order of the request, with its busy time (RFC 6638 section 5, appendix B.5). An address of no account of the user sources, an external one or one that is not a mailto is an invalid calendar user."
+
+# The busy time of the two accounts before the events of the test, to skip the ranges already busy on this server
+for address in "$USER" "$OTHER"; do
+    CODE=$(fb_post "$FB_FROM" "$FB_TO" "mailto:$USER" "mailto:$address")
+    check_code "POST busy time of $address before the test" "$CODE" "200"
+    fb periods "mailto:$address" > "$WORKDIR/baseline-$address"
+done
+FB_RUN="${CAL_KEY:0:8}"
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_AUTH" -d "{\"name\": \"Free busy $FB_RUN\", \"timezone\": \"Europe/Paris\"}")
+check_code "POST /calendars of the busy time of the user" "$CODE" "201"
+FB_KEY=$(extract '.data.key')
+FB_PATH="$HOME_PATH$FB_KEY/"
+# An event of a calendar. Arguments: label, key of the calendar, authorization header, start, end, other fields.
+fb_event() {
+    CODE=$(req -X POST "$BASE/calendars/$2/events" -H "$H_JSON" -H "$3" -d "{\"title\": \"$1 $FB_RUN\", \"date_start\": \"$4\", \"date_end\": \"$5\", \"timezone\": \"Europe/Paris\"${6:+, $6}}")
+    check_code "POST /events $1" "$CODE" "201"
+}
+fb_event "Busy" "$FB_KEY" "$H_AUTH" "2038-03-06T08:07:00Z" "2038-03-06T08:49:00Z" '"show_as": "busy"'
+
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "mailto:$USER")
+check_code "POST busy time of the user, as Thunderbird" "$CODE" "200"
+check_contains "Content-Type" "$(header Content-Type)" "application/xml"
+check_equal "answers" "$(fb answers)" "mailto:$USER|2.0;Success|data"
+check_lines "reply of the user" "$(fb lines "mailto:$USER")" "METHOD:REPLY
+DTSTART:20380306T080000Z
+DTEND:20380306T090000Z
+ORGANIZER:mailto:$USER
+ATTENDEE:mailto:$USER"
+check_lines "busy time of the user" "$(fb periods "mailto:$USER")" "BUSY|20380306T080700Z|20380306T084900Z"
+FB_CURL=(-H "Originator: mailto:$USER" -H "Recipient: mailto:$USER")
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "mailto:$USER")
+FB_CURL=()
+check_code "POST with the Originator and Recipient headers of Thunderbird" "$CODE" "200"
+check_lines "busy time with the headers" "$(fb periods "mailto:$USER")" "BUSY|20380306T080700Z|20380306T084900Z"
+
+fb_event "Other busy" "$OTHER_CAL" "$H_OTHER" "2038-03-10T08:07:00Z" "2038-03-10T08:49:00Z"
+FB_OTHER_KEY=$(extract '.data.key')
+fb_check "event of $OTHER" "$OTHER" 20380310T080000Z 20380310T090000Z "BUSY|20380310T080700Z|20380310T084900Z"
+
+UNKNOWN="nobody-$FB_RUN@$(printf '%s' "$USER" | sed 's/.*@//')"
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "mailto:$USER" "mailto:$OTHER" "mailto:$UNKNOWN" "mailto:someone@example.net")
+check_code "POST of four attendees, as Apple" "$CODE" "200"
+check_equal "answers in order" "$(fb answers)" "mailto:$USER|2.0;Success|data
+mailto:$OTHER|2.0;Success|data
+mailto:$UNKNOWN|3.7;Invalid calendar user|no data
+mailto:someone@example.net|3.7;Invalid calendar user|no data"
+UPPER=$(printf '%s' "$OTHER" | tr '[:lower:]' '[:upper:]')
+CODE=$(fb_post 20380310T080000Z 20380310T090000Z "mailto:$USER" "mailto:$OTHER" "mailto:$UPPER")
+check_code "POST of an attendee twice" "$CODE" "200"
+check_equal "one answer per address" "$(fb answers)" "mailto:$OTHER|2.0;Success|data"
+CODE=$(fb_post 20380310T080000Z 20380310T090000Z "MAILTO:$USER" "MAILTO:$UPPER")
+check_code "POST in capitals" "$CODE" "200"
+check_equal "address in capitals" "$(fb answers)" "mailto:$UPPER|2.0;Success|data"
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "urn:uuid:fb-$FB_RUN" "http://example.net/fb")
+check_code "POST of addresses that are not mailto" "$CODE" "200"
+check_equal "addresses that are not mailto" "$(fb answers)" "urn:uuid:fb-$FB_RUN|3.7;Invalid calendar user|no data
+http://example.net/fb|3.7;Invalid calendar user|no data"
+if [ -n "$DIRECTORY_ONLY" ]; then
+    CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "mailto:$DIRECTORY_ONLY")
+    check_code "POST of an account without calendar" "$CODE" "200"
+    check_equal "account without calendar" "$(fb answers)" "mailto:$DIRECTORY_ONLY|3.7;Invalid calendar user|no data"
+else
+    skip "account of the user sources without calendar (give one as 6th argument)"
+fi
+if [ -n "$OTHER_ALIAS" ]; then
+    CODE=$(fb_post 20380310T080000Z 20380310T090000Z "mailto:$USER" "mailto:$OTHER_ALIAS")
+    check_code "POST of an alias of $OTHER" "$CODE" "200"
+    info "KNOWN LIMIT: the user sources search the first mail field only"
+    check_equal "alias of $OTHER" "$(fb answers)" "mailto:$OTHER_ALIAS|3.7;Invalid calendar user|no data"
+else
+    skip "alias of $OTHER (give one as 7th argument)"
+fi
+if [ -n "$USER_ALIASES" ]; then
+    CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$(printf '%s' "$USER_ALIASES" | head -1)" "mailto:$USER")
+    check_code "POST organized by an alias of the user" "$CODE" "200"
+else
+    skip "organizer alias of the user (the account has none)"
+fi
+info "KNOWN LIMIT: X-CALENDARSERVER-MASK-UID of Apple is not read, the event being changed stays busy"
+
+step "56. Free/busy - what makes the user busy"
+info "In its own calendars: every event but the free and cancelled ones, a tentative one tentatively busy, an invitation it declined freeing its time, one it has not answered or answered tentatively tentatively busy. The private ones give no title."
+
+fb_event "Free" "$FB_KEY" "$H_AUTH" "2038-03-06T09:07:00Z" "2038-03-06T09:49:00Z" '"show_as": "free"'
+fb_event "Tentative" "$FB_KEY" "$H_AUTH" "2038-03-06T10:07:00Z" "2038-03-06T10:49:00Z" '"status": "tentative"'
+fb_event "Cancelled" "$FB_KEY" "$H_AUTH" "2038-03-06T11:07:00Z" "2038-03-06T11:49:00Z" '"status": "cancelled"'
+fb_event "Private" "$FB_KEY" "$H_AUTH" "2038-03-06T12:07:00Z" "2038-03-06T12:49:00Z" '"visibility": "private"'
+CHAIR="chair-$FB_RUN@example.net"
+for answer in "declined 13" "needs-action 14" "tentative 15" "accepted 16"; do
+    fb_event "Invitation ${answer% *}" "$FB_KEY" "$H_AUTH" "2038-03-06T${answer#* }:07:00Z" "2038-03-06T${answer#* }:49:00Z" \
+        "\"organizer\": {\"email\": \"$CHAIR\"}, \"attendees\": [{\"email\": \"$USER\", \"status\": \"${answer% *}\"}]"
+done
+fb_event "Boundary" "$FB_KEY" "$H_AUTH" "2038-03-06T17:30:00Z" "2038-03-06T18:30:00Z"
+fb_event "All day" "$FB_KEY" "$H_AUTH" "2038-03-07T00:00:00+01:00" "2038-03-08T00:00:00+01:00" '"all_day": true'
+fb_event "Last day" "$FB_KEY" "$H_AUTH" "2038-03-31T10:07:00Z" "2038-03-31T10:49:00Z"
+fb_event "Deleted" "$FB_KEY" "$H_AUTH" "2038-03-06T20:07:00Z" "2038-03-06T20:49:00Z"
+FB_DELETED_KEY=$(extract '.data.key')
+CODE=$(req -X DELETE "$BASE/events/$FB_DELETED_KEY" -H "$H_AUTH")
+check_code "DELETE /events of a deleted event" "$CODE" "200"
+CODE=$(req -X POST "$BASE/calendars/$FB_KEY/tasks" -H "$H_JSON" -H "$H_AUTH" -d "{\"title\": \"Task $FB_RUN\", \"date_start\": \"2038-03-06T21:07:00Z\", \"date_due\": \"2038-03-06T21:49:00Z\"}")
+check_code "POST /tasks" "$CODE" "201"
+CODE=$(put "${FB_PATH}fb-series-$FB_RUN.ics" "BEGIN:VEVENT
+UID:fb-series-$FB_RUN
+DTSTART:20380309T070700Z
+DTEND:20380309T074900Z
+RRULE:FREQ=WEEKLY;COUNT=3
+EXDATE:20380316T070700Z
+SUMMARY:Series
+END:VEVENT
+BEGIN:VEVENT
+UID:fb-series-$FB_RUN
+RECURRENCE-ID:20380323T070700Z
+DTSTART:20380323T080700Z
+DTEND:20380323T084900Z
+SUMMARY:Series moved
+END:VEVENT")
+check_code "PUT of a weekly series, an occurrence excluded and one moved" "$CODE" "201"
+
+fb_check "busy" "$USER" 20380306T080000Z 20380306T090000Z "BUSY|20380306T080700Z|20380306T084900Z"
+fb_check "free" "$USER" 20380306T090000Z 20380306T100000Z ""
+fb_check "tentative" "$USER" 20380306T100000Z 20380306T110000Z "BUSY-TENTATIVE|20380306T100700Z|20380306T104900Z"
+fb_check "cancelled" "$USER" 20380306T110000Z 20380306T120000Z ""
+fb_check "private" "$USER" 20380306T120000Z 20380306T130000Z "BUSY|20380306T120700Z|20380306T124900Z"
+check_not_contains "reply of a private event" "$(fb lines "mailto:$USER")" "SUMMARY"
+check_not_contains "reply of a private event" "$(body)" "Private $FB_RUN"
+fb_check "invitation declined" "$USER" 20380306T130000Z 20380306T140000Z ""
+fb_check "invitation not answered" "$USER" 20380306T140000Z 20380306T150000Z "BUSY-TENTATIVE|20380306T140700Z|20380306T144900Z"
+fb_check "invitation answered tentatively" "$USER" 20380306T150000Z 20380306T160000Z "BUSY-TENTATIVE|20380306T150700Z|20380306T154900Z"
+fb_check "invitation accepted" "$USER" 20380306T160000Z 20380306T170000Z "BUSY|20380306T160700Z|20380306T164900Z"
+fb_check "event across the range" "$USER" 20380306T174500Z 20380306T181500Z "BUSY|20380306T174500Z|20380306T181500Z"
+fb_check "event out of the range" "$USER" 20380306T183000Z 20380306T190000Z ""
+fb_check "deleted event" "$USER" 20380306T200000Z 20380306T210000Z ""
+fb_check "task" "$USER" 20380306T210000Z 20380306T220000Z ""
+fb_check "all-day event, from midnight to midnight in Paris" "$USER" 20380306T220000Z 20380308T000000Z "BUSY|20380306T230000Z|20380307T230000Z"
+fb_check "occurrence of a series" "$USER" 20380309T070000Z 20380309T080000Z "BUSY|20380309T070700Z|20380309T074900Z"
+fb_check "occurrence excluded" "$USER" 20380316T070000Z 20380316T080000Z ""
+fb_check "occurrence moved, at its former time" "$USER" 20380323T070000Z 20380323T080000Z ""
+fb_check "occurrence moved, at its new time" "$USER" 20380323T080000Z 20380323T090000Z "BUSY|20380323T080700Z|20380323T084900Z"
+
+step "57. Free/busy - calendars shared with the user"
+info "A calendar shared with the user, subscribed or not, with 'Show others when I'm busy' set by its owner, makes the user busy only for the events it organizes, accepted or answered tentatively. Its owner stays busy for all of them."
+
+# A calendar of $OTHER shared with the user. Arguments: name, subscribe (true or false).
+fb_share() {
+    CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_OTHER" -d "{\"name\": \"$1 $FB_RUN\", \"timezone\": \"Europe/Paris\"}")
+    check_code "POST /calendars $1 of $OTHER" "$CODE" "201"
+    FB_SHARED=$(extract '.data.key')
+    CODE=$(req -X PUT "$BASE/calendars/$FB_SHARED/share" -H "$H_JSON" -H "$H_OTHER" -d "[{\"c_email\": \"$USER\", \"uid\": \"$USER\", \"user_class\": \"user\", \"subscribe\": $2, \"rights\": {\"public\": \"view-date-time\", \"confidential\": \"view-date-time\", \"private\": \"view-date-time\", \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+    check_code "PUT /calendars/share $1 with the user" "$CODE" "200"
+}
+fb_share "Team" true
+FB_TEAM="$FB_SHARED"
+fb_share "Unlisted team" false
+FB_UNLISTED="$FB_SHARED"
+fb_event "Team without the user" "$FB_TEAM" "$H_OTHER" "2038-03-10T07:07:00Z" "2038-03-10T07:49:00Z"
+for answer in "accepted 09" "tentative 10" "needs-action 11" "declined 12"; do
+    fb_event "Team ${answer% *}" "$FB_TEAM" "$H_OTHER" "2038-03-10T${answer#* }:07:00Z" "2038-03-10T${answer#* }:49:00Z" \
+        "\"organizer\": {\"email\": \"$CHAIR\"}, \"attendees\": [{\"email\": \"$USER\", \"status\": \"${answer% *}\"}, {\"email\": \"$OTHER\", \"status\": \"accepted\"}]"
+done
+fb_event "Team organized by the user" "$FB_TEAM" "$H_OTHER" "2038-03-10T13:07:00Z" "2038-03-10T13:49:00Z" \
+    "\"organizer\": {\"email\": \"$USER\"}, \"attendees\": [{\"email\": \"$OTHER\", \"status\": \"accepted\"}]"
+for calendar in "$FB_TEAM" "$FB_KEY"; do
+    header_of=$([ "$calendar" = "$FB_KEY" ] && echo "$H_AUTH" || echo "$H_OTHER")
+    fb_event "Team twice" "$calendar" "$header_of" "2038-03-10T14:07:00Z" "2038-03-10T14:49:00Z" \
+        "\"organizer\": {\"email\": \"$CHAIR\"}, \"attendees\": [{\"email\": \"$USER\", \"status\": \"accepted\"}]"
+done
+fb_event "Unlisted accepted" "$FB_UNLISTED" "$H_OTHER" "2038-03-10T15:07:00Z" "2038-03-10T15:49:00Z" \
+    "\"organizer\": {\"email\": \"$CHAIR\"}, \"attendees\": [{\"email\": \"$USER\", \"status\": \"accepted\"}]"
+
+fb_check "shared event without the user" "$USER" 20380310T070000Z 20380310T080000Z ""
+fb_check "shared event without the user, for its owner" "$OTHER" 20380310T070000Z 20380310T080000Z "BUSY|20380310T070700Z|20380310T074900Z"
+fb_check "shared invitation accepted" "$USER" 20380310T090000Z 20380310T100000Z "BUSY|20380310T090700Z|20380310T094900Z"
+fb_check "shared invitation answered tentatively" "$USER" 20380310T100000Z 20380310T110000Z "BUSY-TENTATIVE|20380310T100700Z|20380310T104900Z"
+fb_check "shared invitation not answered" "$USER" 20380310T110000Z 20380310T120000Z ""
+fb_check "shared invitation declined" "$USER" 20380310T120000Z 20380310T130000Z ""
+fb_check "shared invitation declined, for its owner" "$OTHER" 20380310T120000Z 20380310T130000Z "BUSY|20380310T120700Z|20380310T124900Z"
+fb_check "shared event organized by the user" "$USER" 20380310T130000Z 20380310T140000Z "BUSY|20380310T130700Z|20380310T134900Z"
+fb_check "same meeting shared and in a calendar of the user" "$USER" 20380310T140000Z 20380310T150000Z "BUSY|20380310T140700Z|20380310T144900Z"
+fb_check "calendar shared without subscription" "$USER" 20380310T150000Z 20380310T160000Z "BUSY|20380310T150700Z|20380310T154900Z"
+
+CODE=$(req -X PATCH "$BASE/calendars/$FB_TEAM" -H "$H_JSON" -H "$H_OTHER" -d '{"include_in_freebusy": false}')
+check_code "PATCH of the team calendar, not showing its owner busy" "$CODE" "200"
+fb_check "shared calendar not showing its owner busy" "$USER" 20380310T090000Z 20380310T100000Z ""
+fb_check "calendar not showing its owner busy, for its owner" "$OTHER" 20380310T070000Z 20380310T080000Z ""
+CODE=$(req -X PATCH "$BASE/calendars/$FB_TEAM" -H "$H_JSON" -H "$H_OTHER" -d '{"include_in_freebusy": true}')
+check_code "PATCH of the team calendar, showing its owner busy again" "$CODE" "200"
+fb_check "shared calendar showing its owner busy again" "$USER" 20380310T090000Z 20380310T100000Z "BUSY|20380310T090700Z|20380310T094900Z"
+
+CODE=$(req -X PATCH "$BASE/calendars/$FB_KEY" -H "$H_JSON" -H "$H_AUTH" -d '{"include_in_freebusy": false}')
+check_code "PATCH of the calendar of the user, not showing it busy" "$CODE" "200"
+fb_check "calendar not showing the user busy" "$USER" 20380306T080000Z 20380306T090000Z ""
+CODE=$(req -X PATCH "$BASE/calendars/$FB_KEY" -H "$H_JSON" -H "$H_AUTH" -d '{"include_in_freebusy": true}')
+check_code "PATCH of the calendar of the user, showing it busy again" "$CODE" "200"
+for transp in transparent opaque; do
+    CODE=$(dav PROPPATCH "$FB_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><C:schedule-calendar-transp><C:$transp/></C:schedule-calendar-transp></D:prop></D:set></D:propertyupdate>")
+    check_code "PROPPATCH schedule-calendar-transp $transp" "$CODE" "207"
+    want=""; [ "$transp" = "opaque" ] && want="BUSY|20380306T080700Z|20380306T084900Z"
+    fb_check "calendar $transp over DAV" "$USER" 20380306T080000Z 20380306T090000Z "$want"
+done
+
+step "58. Free/busy - preferences, range and REST"
+info "The working hours of a person are its own: out of them its time is unavailable when it asks so. A range over 30 days is answered over its first 30 days. The REST API gives the same busy time."
+
+CODE=$(req "$BASE/preferences" -H "$H_OTHER")
+check_code "GET /preferences of $OTHER" "$CODE" "200"
+FB_OFF_HOURS=$(extract '.data.USER_CALENDAR_GENERAL.SOGO_U_BUSY_OFF_HOURS')
+CODE=$(req -X PATCH "$BASE/preferences" -H "$H_JSON" -H "$H_OTHER" -d '{"settings": {"USER_CALENDAR_GENERAL": {"SOGO_U_BUSY_OFF_HOURS": true}}}')
+check_code "PATCH /preferences of $OTHER, busy out of the working hours" "$CODE" "200"
+fb_check "out of the working hours of $OTHER" "$OTHER" 20380310T010700Z 20380310T014900Z "BUSY-UNAVAILABLE|20380310T010700Z|20380310T014900Z"
+CODE=$(req -X PATCH "$BASE/preferences" -H "$H_JSON" -H "$H_OTHER" -d "{\"settings\": {\"USER_CALENDAR_GENERAL\": {\"SOGO_U_BUSY_OFF_HOURS\": ${FB_OFF_HOURS:-false}}}}")
+check_code "PATCH /preferences of $OTHER, restored" "$CODE" "200"
+fb_check "out of the working hours of $OTHER, restored" "$OTHER" 20380310T010700Z 20380310T014900Z ""
+
+CODE=$(fb_post 20380301T000000Z 20380331T000000Z "mailto:$USER" "mailto:$USER")
+check_code "POST over 30 days" "$CODE" "200"
+check_contains "range of 30 days" "$(fb lines "mailto:$USER")" "DTEND:20380331T000000Z"
+CODE=$(fb_post 20380301T000000Z 20380402T000000Z "mailto:$USER" "mailto:$USER")
+check_code "POST over 32 days" "$CODE" "200"
+check_contains "range ending 30 days after its start" "$(fb lines "mailto:$USER")" "DTEND:20380331T000000Z"
+check_not_contains "event of the 31st day" "$(fb periods "mailto:$USER")" "20380331T100700Z"
+fb_check "event of the 31st day, asked alone" "$USER" 20380331T100000Z 20380331T110000Z "BUSY|20380331T100700Z|20380331T104900Z"
+
+for range in "$USER 2038-03-06T10:00:00Z 2038-03-06T11:00:00Z" "$OTHER 2038-03-10T07:00:00Z 2038-03-10T08:00:00Z" "$USER 2038-03-10T09:00:00Z 2038-03-10T10:00:00Z"; do
+    set -- $range
+    CODE=$(req -X POST "$BASE/freebusy" -H "$H_JSON" -H "$H_AUTH" -d "{\"target_uids\": [\"$1\"], \"start\": \"$2\", \"end\": \"$3\"}")
+    check_code "POST /freebusy of $1 from $2" "$CODE" "200"
+    REST_PERIODS=$(body | jq -r --arg uid "$1" '.data.attendees[$uid].periods[] | "\(.type | if . == "busy" then "BUSY" elif . == "tentative" then "BUSY-TENTATIVE" else "BUSY-UNAVAILABLE" end)|\(.start)|\(.end)"')
+    CODE=$(fb_post "$(printf '%s' "$2" | tr -d ':-')" "$(printf '%s' "$3" | tr -d ':-')" "mailto:$USER" "mailto:$1")
+    check_code "POST busy time of $1 from $2" "$CODE" "200"
+    check_lines "same busy time of $1 from $2 over REST and DAV" "$(fb periods "mailto:$1")" "$REST_PERIODS"
+done
+
+step "59. Free/busy - refused requests"
+info "A body that is not an iCalendar refuses supported-calendar-data, a request that is not a VFREEBUSY REQUEST with an organizer, attendees and a range valid-scheduling-message, an organizer that is not an address of the user valid-organizer, more than 100 attendees max-attendees-per-instance, duplicates counted as the ATTENDEE properties are, before any of them is looked up (RFC 4791 section 5.2.9, RFC 6638 section 11.1). The REST API refuses more than 100 people as well."
+
+CODE=$(fb_post_body '{"freebusy": true}' "application/json")
+check_code "POST of JSON" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-calendar-data"
+CODE=$(dav POST "$OUTBOX" --data-binary "BEGIN:VCALENDAR")
+check_code "POST without Content-Type" "$CODE" "403"
+CODE=$(fb_post_body "BEGIN:VCALENDAR" "text/calendar; charset=iso-8859-1")
+check_code "POST in Latin-1" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-calendar-data"
+python3 -c "import sys; sys.stdout.write('BEGIN:VCALENDAR\r\n' + 'X-FILL:' + 'x' * (1024 * 1024) + '\r\nEND:VCALENDAR\r\n')" > "$WORKDIR/big.ics"
+CODE=$(dav POST "$OUTBOX" -H "Content-Type: text/calendar" --data-binary "@$WORKDIR/big.ics")
+check_code "POST over the maximum size" "$CODE" "403"
+check_contains "condition" "$(body)" "max-resource-size"
+FB_HEAD="BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Tests//EN"
+FB_RANGE="DTSTART:20380306T080000Z
+DTEND:20380306T090000Z"
+FB_PEOPLE="ORGANIZER:mailto:$USER
+ATTENDEE:mailto:$OTHER"
+for case in \
+    "not an iCalendar|not a calendar" \
+    "VEVENT REQUEST|$FB_HEAD
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:fb-$FB_RUN
+$FB_RANGE
+$FB_PEOPLE
+END:VEVENT
+END:VCALENDAR" \
+    "without ATTENDEE|$FB_HEAD
+METHOD:REQUEST
+BEGIN:VFREEBUSY
+$FB_RANGE
+ORGANIZER:mailto:$USER
+END:VFREEBUSY
+END:VCALENDAR" \
+    "without DTSTART|$FB_HEAD
+METHOD:REQUEST
+BEGIN:VFREEBUSY
+DTEND:20380306T090000Z
+$FB_PEOPLE
+END:VFREEBUSY
+END:VCALENDAR" \
+    "without DTEND|$FB_HEAD
+METHOD:REQUEST
+BEGIN:VFREEBUSY
+DTSTART:20380306T080000Z
+$FB_PEOPLE
+END:VFREEBUSY
+END:VCALENDAR" \
+    "DTEND before DTSTART|$FB_HEAD
+METHOD:REQUEST
+BEGIN:VFREEBUSY
+DTSTART:20380306T090000Z
+DTEND:20380306T080000Z
+$FB_PEOPLE
+END:VFREEBUSY
+END:VCALENDAR" \
+    "DTEND at DTSTART|$FB_HEAD
+METHOD:REQUEST
+BEGIN:VFREEBUSY
+DTSTART:20380306T080000Z
+DTEND:20380306T080000Z
+$FB_PEOPLE
+END:VFREEBUSY
+END:VCALENDAR" \
+    "without ORGANIZER|$FB_HEAD
+METHOD:REQUEST
+BEGIN:VFREEBUSY
+$FB_RANGE
+ATTENDEE:mailto:$OTHER
+END:VFREEBUSY
+END:VCALENDAR" \
+    "without METHOD|$FB_HEAD
+BEGIN:VFREEBUSY
+$FB_RANGE
+$FB_PEOPLE
+END:VFREEBUSY
+END:VCALENDAR" \
+    "METHOD REPLY|$FB_HEAD
+METHOD:REPLY
+BEGIN:VFREEBUSY
+$FB_RANGE
+$FB_PEOPLE
+END:VFREEBUSY
+END:VCALENDAR"; do
+    CODE=$(fb_post_body "${case#*|}")
+    check_code "POST ${case%%|*}" "$CODE" "400"
+    check_contains "condition of ${case%%|*}" "$(body)" "valid-scheduling-message"
+done
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$OTHER" "mailto:$USER")
+check_code "POST organized by $OTHER" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-organizer"
+# The user, then addresses of no account. Arguments: number of addresses.
+fb_many() { printf 'mailto:%s\n' "$USER"; seq 2 "$1" | sed "s/^/mailto:fb-$FB_RUN-/; s/$/@example.net/"; }
+FB_MANY=()
+while IFS= read -r address; do FB_MANY+=("$address"); done < <(fb_many 99)
+FB_MANY+=("MAILTO:$(printf '%s' "$USER" | tr '[:lower:]' '[:upper:]')")
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "${FB_MANY[@]}")
+check_code "POST of 100 attendees, the user twice" "$CODE" "200"
+check_equal "answers to 100 attendees, once per address" "$(fb answers | grep -c .)" "99"
+check_equal "invalid calendar users among 100 attendees" "$(fb answers | grep -c '3.7;Invalid calendar user')" "98"
+FB_MANY+=("mailto:$USER")
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "${FB_MANY[@]}")
+check_code "POST of 101 attendees, duplicates counted" "$CODE" "403"
+check_contains "condition" "$(body)" "max-attendees-per-instance"
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$OTHER" "${FB_MANY[@]}")
+check_code "POST of 101 attendees organized by $OTHER" "$CODE" "403"
+check_contains "condition, before the organizer" "$(body)" "max-attendees-per-instance"
+fb_uids() { seq 1 "$1" | sed "s/^/fb-$FB_RUN-/" | jq -R . | jq -sc .; }
+fb_rest() { req -X POST "$BASE/freebusy" -H "$H_JSON" -H "$H_AUTH" -d "{\"target_uids\": $1, \"start\": \"2038-03-06T08:00:00Z\", \"end\": \"2038-03-06T09:00:00Z\"}"; }
+# A uid without profile, unknown or never signed in, makes the whole request answer 404 (S000317)
+CODE=$(fb_rest "$(for index in $(seq 1 100); do printf '%s\n' "$OTHER"; done | jq -R . | jq -sc .)")
+check_code "POST /freebusy of one person 100 times" "$CODE" "200"
+CODE=$(fb_rest "$(fb_uids 101)")
+check_code "POST /freebusy of 101 people" "$CODE" "400"
+check_equal "error of 101 people" "$(extract '.error_code')" "S000635"
+CODE=$(fb_rest "$(for index in $(seq 1 101); do printf '%s\n' "$OTHER"; done | jq -R . | jq -sc .)")
+check_code "POST /freebusy of one person 101 times" "$CODE" "400"
+check_equal "error of one person 101 times" "$(extract '.error_code')" "S000635"
+
+step "60. Free/busy - invitations sent by the client"
+info "A user who lets its client send its invitations has no scheduling collection: its client could take the outbox for explicit scheduling and post them there."
+
+CODE=$(req "$BASE/preferences" -H "$H_AUTH")
+check_code "GET /preferences of the user" "$CODE" "200"
+FB_CLIENT_INVITATIONS=$(extract '.data.USER_CALENDAR_GENERAL.SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV')
+CODE=$(req -X PATCH "$BASE/preferences" -H "$H_JSON" -H "$H_AUTH" -d '{"settings": {"USER_CALENDAR_GENERAL": {"SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV": true}}}')
+check_code "PATCH /preferences, invitations sent by the client" "$CODE" "200"
+CODE=$(propfind "$PRINCIPAL" 0 C:schedule-outbox-URL C:schedule-inbox-URL)
+check_code "PROPFIND of the principal" "$CODE" "207"
+check_contains "schedule-outbox-URL" "$(prop_status "$PRINCIPAL" schedule-outbox-URL)" "404"
+check_contains "schedule-inbox-URL" "$(prop_status "$PRINCIPAL" schedule-inbox-URL)" "404"
+for path in "$OUTBOX" "$INBOX"; do
+    CODE=$(propfind "$path" 0 D:resourcetype)
+    check_code "PROPFIND of $path" "$CODE" "404"
+done
+CODE=$(fb_post 20380306T080000Z 20380306T090000Z "mailto:$USER" "mailto:$USER")
+check_code "POST to the outbox" "$CODE" "404"
+CODE=$(req -X PATCH "$BASE/preferences" -H "$H_JSON" -H "$H_AUTH" -d "{\"settings\": {\"USER_CALENDAR_GENERAL\": {\"SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV\": ${FB_CLIENT_INVITATIONS:-false}}}}")
+check_code "PATCH /preferences, restored" "$CODE" "200"
+CODE=$(propfind "$OUTBOX" 0 D:resourcetype)
+check_code "PROPFIND of the outbox, restored" "$CODE" "207"
+
+step "61. Free/busy - Thunderbird"
+info "Thunderbird asks the busy time of the attendees through its free/busy service, as its attendee grid: one POST per attendee to the outbox it read in the principal. An invalid calendar user gives it nothing, a range past 30 days unknown time after them."
+
+if $USE_THUNDERBIRD; then
+    tb requests > /dev/null || true
+    tb_check_present() {
+        local label="$1" want="$2" line missing=""
+        shift 2
+        tb "$@" || { fail "$label - $TB_LINES"; return; }
+        while IFS= read -r line; do
+            [ -n "$line" ] && ! printf '%s' "$TB_LINES" | grep -qxF "$line" && missing="$missing $line"
+        done <<< "$want"
+        [ -z "$missing" ] && ok "$label" || fail "$label - missing$missing in: $(printf '%s' "$TB_LINES" | tr '\n' ' ')"
+    }
+    tb_check_present "Thunderbird - busy time of the user" "BUSY|20380306T080700Z|20380306T084900Z
+BUSY_TENTATIVE|20380306T100700Z|20380306T104900Z" freebusy "$DAV$CAL_PATH" "$USER" 20380306 20380307
+    tb_check_present "Thunderbird - busy time of $OTHER" "BUSY|20380310T070700Z|20380310T074900Z" freebusy "$DAV$CAL_PATH" "$OTHER" 20380310 20380311
+    tb_check "Thunderbird - invalid calendar user" "" freebusy "$DAV$CAL_PATH" "someone@example.net" 20380306 20380307
+    tb_do "Thunderbird subscribes to the calendar of the busy time" open "$DAV$FB_PATH"
+    tb_do "Thunderbird creates an event" create "$DAV$FB_PATH" "fb-thunderbird-$FB_RUN" 20380306T190700Z 20380306T194900Z "Thunderbird $FB_RUN"
+    tb_check_present "Thunderbird - event it created" "BUSY|20380306T190700Z|20380306T194900Z" freebusy "$DAV$CAL_PATH" "$USER" 20380306 20380307
+    tb_check_present "Thunderbird - range past 30 days" "UNKNOWN|20380331T000000Z|20380402T000000Z" freebusy "$DAV$CAL_PATH" "$USER" 20380301 20380402
+    tb requests || true
+    check_contains "Thunderbird asks through the outbox" "$TB_LINES" "POST 200"
+    check_equal "Thunderbird posts nothing else" "$(printf '%s' "$TB_LINES" | grep '^POST' | grep -vc '^POST 200$' || true)" "0"
+else
+    skip "Thunderbird - busy time (-n)"
+fi
+
+for calendar in "$FB_TEAM" "$FB_UNLISTED"; do
+    CODE=$(req -X DELETE "$BASE/calendars/$calendar" -H "$H_OTHER")
+    check_code "DELETE /calendars of $OTHER" "$CODE" "200"
+done
+CODE=$(req -X DELETE "$BASE/events/$FB_OTHER_KEY" -H "$H_OTHER")
+check_code "DELETE /events of $OTHER" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/calendars/$FB_KEY" -H "$H_AUTH")
+check_code "DELETE /calendars of the busy time of the user" "$CODE" "200"
+
 # -- END -----------------------------------------------------------------------
 
-step "53. Delete - test calendar"
+step "62. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

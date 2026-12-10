@@ -2,6 +2,7 @@ import pytest
 
 from app.utils.strings import (
     get_domain_from_mail,
+    lower_addresses,
     lower_login_domain,
     parse_url_str,
     quote,
@@ -20,6 +21,12 @@ def test_get_domain_from_mail():
 def test_lower_login_domain():
     assert lower_login_domain("Alice@EXAMPLE.org") == "Alice@example.org"
     assert lower_login_domain("Alice") == "Alice"
+
+def test_lower_addresses():
+    assert lower_addresses("Alice@Example.org", "", None, "ALICE@example.org", "a.b@Example.org") == frozenset(
+        {"alice@example.org", "a.b@example.org"}
+    )
+    assert lower_addresses() == frozenset()
 
 def test_strip_accents_diacritics():
     assert strip_accents("Réunion Joël") == "reunion joel"

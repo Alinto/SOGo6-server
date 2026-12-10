@@ -15,6 +15,8 @@ from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
+from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES
+from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
@@ -1094,3 +1096,184 @@ def test_shared_calendar_not_subscribed_not_renamed(interface):
         )
     assert ex.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
     assert not hasattr(interface._user_module, "renamed")
+
+
+# ========== Tests for get_busy_times ==========
+
+FB_START = datetime(2038, 3, 1, tzinfo=timezone.utc)
+FB_PERIOD = CalFreeBusyPeriod(
+    date_start=datetime(2038, 3, 1, 9, tzinfo=timezone.utc),
+    date_end=datetime(2038, 3, 1, 10, tzinfo=timezone.utc),
+    fb_type=FreeBusyType.BUSY,
+)
+BOB_ENTRY = {"uid": "bob-uid", "emails": ["Bob@Example.org", "b.alias@example.org"], "name": "Bob"}
+NO_CALENDAR_ENTRY = {"uid": "nocal", "emails": ["nocal@example.org"], "name": "No calendar"}
+
+
+class FakeDirectory:
+    def __init__(self, entries):
+        self.entries = entries
+        self.searches = []
+
+    def search_for_all_us(self, search, user, limit=100):
+        self.searches.append(search)
+        return [entry for entry in self.entries if any(search.lower() in mail.lower() for mail in entry["emails"])]
+
+
+def _fb_request(*attendees, organizer="mailto:alice@example.org", start="20380301T000000Z", end="20380302T000000Z"):
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST", "BEGIN:VFREEBUSY", "UID:fb-1"]
+    lines += ["DTSTAMP:20380101T000000Z", f"DTSTART:{start}", f"DTEND:{end}"]
+    lines += [f"ORGANIZER:{organizer}"] if organizer else []
+    lines += [f"ATTENDEE:{attendee}" for attendee in attendees]
+    return "\r\n".join(lines + ["END:VFREEBUSY", "END:VCALENDAR"]) + "\r\n"
+
+
+@pytest.fixture
+def busy(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    monkeypatch.setattr(USER, "extra_mail", ["a.alias@example.org"])
+    directory = FakeDirectory([BOB_ENTRY, NO_CALENDAR_ENTRY])
+    monkeypatch.setattr(
+        interface_module, "ModuleUserSource", MagicMock(init_from_domain_settings=lambda settings: directory)
+    )
+    asked = []
+
+    def _get_freebusy(target_uid, start, end, prefs, calendar_key=None, addresses=frozenset()):
+        asked.append((target_uid, start, end, prefs, addresses))
+        return [FB_PERIOD]
+
+    interface.module.get_freebusy = _get_freebusy
+    interface.module.get_all_owned_calendars = lambda user: [] if user.uid == "nocal" else [DEFAULT]
+    interface.directory = directory
+    interface.asked = asked
+    return interface
+
+
+def _statuses(response):
+    return [(recipient.address, recipient.status) for recipient in response.recipients]
+
+
+def test_busy_times_self_without_directory(busy):
+    response = busy.get_busy_times(_fb_request("mailto:alice@example.org"))
+    assert _statuses(response) == [("mailto:alice@example.org", "2.0;Success")]
+    assert busy.directory.searches == []
+    assert busy.asked[0][0] == "alice@example.org"
+    assert busy.asked[0][4] == frozenset({"alice@example.org", "a.alias@example.org"})
+
+
+def test_busy_times_colleague_found(busy):
+    response = busy.get_busy_times(_fb_request("mailto:bob@example.org"))
+    assert _statuses(response) == [("mailto:bob@example.org", "2.0;Success")]
+    assert busy.asked[0][0] == "bob-uid"
+    assert busy.asked[0][4] == frozenset({"bob@example.org", "b.alias@example.org"})
+    data = response.recipients[0].calendar_data.replace("\r\n ", "")
+    assert "METHOD:REPLY" in data
+    assert "ATTENDEE:mailto:bob@example.org" in data
+    assert "ORGANIZER:mailto:alice@example.org" in data
+    assert "FREEBUSY;FBTYPE=BUSY;VALUE=PERIOD:20380301T090000Z/20380301T100000Z" in data
+
+
+def test_busy_times_colleague_case_and_alias_entry(busy):
+    response = busy.get_busy_times(_fb_request("MAILTO:B.Alias@EXAMPLE.org"))
+    assert _statuses(response) == [("mailto:B.Alias@EXAMPLE.org", "2.0;Success")]
+    assert busy.asked[0][0] == "bob-uid"
+
+
+def test_busy_times_unknown_invalid_user(busy):
+    response = busy.get_busy_times(_fb_request("mailto:who@example.net"))
+    assert _statuses(response) == [("mailto:who@example.net", "3.7;Invalid calendar user")]
+    assert response.recipients[0].calendar_data is None
+    assert busy.asked == []
+
+
+def test_busy_times_other_scheme_invalid_user(busy):
+    response = busy.get_busy_times(_fb_request("urn:uuid:abc"))
+    assert _statuses(response) == [("urn:uuid:abc", "3.7;Invalid calendar user")]
+    assert busy.directory.searches == []
+
+
+def test_busy_times_without_calendar_invalid_user(busy):
+    response = busy.get_busy_times(_fb_request("mailto:nocal@example.org"))
+    assert _statuses(response) == [("mailto:nocal@example.org", "3.7;Invalid calendar user")]
+    assert busy.asked == []
+
+
+def test_busy_times_duplicates_once(busy):
+    response = busy.get_busy_times(_fb_request("mailto:bob@example.org", "mailto:BOB@example.org"))
+    assert _statuses(response) == [("mailto:bob@example.org", "2.0;Success")]
+
+
+def test_busy_times_keeps_order(busy):
+    response = busy.get_busy_times(
+        _fb_request("mailto:who@example.net", "mailto:alice@example.org", "mailto:bob@example.org")
+    )
+    assert [address for address, _ in _statuses(response)] == [
+        "mailto:who@example.net",
+        "mailto:alice@example.org",
+        "mailto:bob@example.org",
+    ]
+
+
+def test_busy_times_module_error_unavailable(busy):
+    def _refuse(*args, **kwargs):
+        raise RequestException(error=err.ERROR_UNKOWN)
+
+    busy.module.get_freebusy = _refuse
+    response = busy.get_busy_times(_fb_request("mailto:bob@example.org"))
+    assert _statuses(response) == [("mailto:bob@example.org", "5.1;Service unavailable")]
+    assert response.recipients[0].calendar_data is None
+
+
+def test_busy_times_range_clamped(busy):
+    response = busy.get_busy_times(_fb_request("mailto:bob@example.org", end="20380405T000000Z"))
+    assert busy.asked[0][1:3] == (FB_START, datetime(2038, 3, 31, tzinfo=timezone.utc))
+    assert "DTEND:20380331T000000Z" in response.recipients[0].calendar_data
+
+
+def test_busy_times_target_prefs(busy):
+    busy._user_module.calendar_preferences = {"SOGO_U_BUSY_OFF_HOURS": True}
+    busy.get_busy_times(_fb_request("mailto:bob@example.org"))
+    assert busy.asked[0][3].busy_off_hours is True
+
+
+def test_busy_times_preferences_of_the_target(busy):
+    preferences = {
+        ("bob-uid", "user_general"): {"USER_GENERAL": {"SOGO_U_TIMEZONE": "Europe/Paris"}},
+        ("bob-uid", "user_calendar_general"): {"USER_CALENDAR_GENERAL": {"SOGO_U_WORKDAY_START_TIME": "08:30"}},
+        ("alice@example.org", "user_general"): {"USER_GENERAL": {"SOGO_U_TIMEZONE": "Asia/Tokyo"}},
+    }
+    busy._user_module.get_partial_user_preferences = lambda uid, part: preferences.get((uid, part), {})
+    busy.get_busy_times(_fb_request("mailto:bob@example.org"))
+    assert busy.asked[0][3] == FreeBusyPrefs(workday_start="08:30", timezone="Europe/Paris")
+
+
+def test_busy_times_organizer_missing(busy):
+    with pytest.raises(RequestException) as ex:
+        busy.get_busy_times(_fb_request("mailto:bob@example.org", organizer=None))
+    assert ex.value.error == err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST
+
+
+def test_busy_times_organizer_not_user(busy):
+    with pytest.raises(RequestException) as ex:
+        busy.get_busy_times(_fb_request("mailto:bob@example.org", organizer="mailto:bob@example.org"))
+    assert ex.value.error == err.ERROR_DAV_ORGANIZER_NOT_OUTBOX_OWNER
+
+
+def test_busy_times_organizer_alias_accepted(busy):
+    response = busy.get_busy_times(_fb_request("mailto:bob@example.org", organizer="MAILTO:A.Alias@example.org"))
+    assert _statuses(response) == [("mailto:bob@example.org", "2.0;Success")]
+
+
+def test_busy_times_too_many_attendees_before_directory(busy):
+    attendees = [f"mailto:user{index}@example.org" for index in range(MAX_FREEBUSY_ATTENDEES + 1)]
+    with pytest.raises(RequestException) as ex:
+        busy.get_busy_times(_fb_request(*attendees))
+    assert ex.value.error == err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES
+    assert busy.directory.searches == []
+
+
+@pytest.mark.parametrize("end", ["20380301T000000Z", "20380228T000000Z"])
+def test_busy_times_end_not_after_start(busy, end):
+    with pytest.raises(RequestException) as ex:
+        busy.get_busy_times(_fb_request("mailto:bob@example.org", end=end))
+    assert ex.value.error == err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST

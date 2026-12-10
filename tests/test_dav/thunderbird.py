@@ -21,6 +21,8 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     acknowledge_alarm <url> <uid>               dismiss the alarms of an event, as the alarm window does
     transparency <url> <uid> <transp>           show the time of an event as busy or free: TRANSP OPAQUE or TRANSPARENT
     delete_occurrence <url> <uid> <rid>                delete one occurrence of a series
+    freebusy <url> <mail> <from> <to>           "TYPE|start|end" of the busy time of an address between two days
+                                                (YYYYMMDD), asked by the free/busy service as the attendee grid
     requests                    "METHOD status" of the requests sent since the last call
 
 The writes answer the "METHOD status" of the PUT and DELETE they sent.
@@ -284,6 +286,25 @@ if (!globalThis.dav) {
     return events.map((e) => [dav.text(e.title), dav.date(e.startDate), dav.date(e.endDate)].join("|"));
   };
 
+  dav.freebusy = (url, mail, from, to) => {
+    if (!dav.calendars[url]) { throw "calendar not open " + url; }
+    const names = {};
+    for (const name of ["FREE", "BUSY", "BUSY_UNAVAILABLE", "BUSY_TENTATIVE", "UNKNOWN"]) {
+      names[Ci.calIFreeBusyInterval[name]] = name;
+    }
+    return new Promise((resolve) => {
+      cal.freeBusyService.getFreeBusyIntervals("mailto:" + mail, dav.day(from), dav.day(to),
+        Ci.calIFreeBusyInterval.BUSY_ALL, {
+          QueryInterface: ChromeUtils.generateQI(["calIGenericOperationListener"]),
+          onResult(operation, result) {
+            if (operation && operation.isPending) { return; }
+            resolve((result || []).map((i) => [names[i.freeBusyType], dav.date(i.interval.start),
+              dav.date(i.interval.end)].join("|")));
+          },
+        });
+    });
+  };
+
   dav.tasks = async (url) => {
     const filter = Ci.calICalendar.ITEM_FILTER_TYPE_TODO | Ci.calICalendar.ITEM_FILTER_COMPLETED_ALL;
     const tasks = await dav.items(url, filter, null, null);
@@ -482,6 +503,8 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("setTransparency", *rest.split(" "))
     if command == "delete_occurrence":
         return thunderbird.call("removeOccurrence", *rest.split(" "))
+    if command == "freebusy":
+        return thunderbird.call("freebusy", *rest.split(" "))
     if command == "requests":
         return thunderbird.call("takeRequests")
     raise RuntimeError(f"unknown command {command}")

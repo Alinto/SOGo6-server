@@ -29,6 +29,7 @@ from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPer
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.CalendarSyncStatus import CalendarSyncStatus
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
+from app.module.calendar.model.CalFreeBusyRequest import CalFreeBusyRequest
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
 from app.module.calendar.serializer.CalCalendarDeserializerDict import CalCalendarDeserializerDict
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
@@ -48,7 +49,7 @@ from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.datetime.DateTimeUtils import add_months
 from app.utils.errors import ERROR_CALENDAR_JSON_PARSE_FAILED, ERROR_SHARE_TARGET_USER_NOT_FOUND
 from app.utils.exceptions import RequestException
-from app.utils.strings import get_domain_from_mail
+from app.utils.strings import get_domain_from_mail, lower_addresses
 from app.auth.User import User
 from app.utils.logger.logger import logger_api
 from app.utils import constants as cs
@@ -542,12 +543,25 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             timezone=self._user_timezone(target_uid),
         )
 
+    def _target_addresses(self, uid: str) -> frozenset[str]:
+        """Return the addresses of the account of uid in lowercase, found in the user sources, the user's own for its
+        uid: none for an account they do not know."""
+        target: User = self.user
+        if uid != self.user.uid:
+            target = User(uid=uid)
+            self._user_source_module.get_contact_info_for_user(self.user, target)
+            # source_id is only set by the user source when the uid was found
+            if not target.source_id:
+                return frozenset()
+        return lower_addresses(target.mail, *target.extra_mail)
+
     def _compute_freebusy(self, target_uids: list[str], start: datetime, end: datetime) -> dict:
         """Compute free/busy periods for each uid and return a dict keyed by uid."""
         periods_by_uid = {}
         for uid in target_uids:
-            prefs = self._load_freebusy_prefs(uid)
-            periods_by_uid[uid] = self.module.get_freebusy(uid, start, end, prefs)
+            periods_by_uid[uid] = self.module.get_freebusy(
+                uid, start=start, end=end, prefs=self._load_freebusy_prefs(uid), addresses=self._target_addresses(uid)
+            )
         return periods_by_uid
 
     def get_freebusy(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -555,13 +569,15 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
 
         :param body: Validated request body with ``target_uids`` (list of user UIDs), ``start`` and ``end`` datetimes.
         :type body: dict
-        :return: API envelope with free/busy periods keyed by UID, plus HTTP status code.
+        :return: API envelope with free/busy periods keyed by UID, plus HTTP status code: 400 with
+            ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES for more than MAX_FREEBUSY_ATTENDEES targets.
         :rtype: tuple[dict, int]
         """
         try:
             target_uids: list[str] = body["target_uids"]
             start: datetime = body["start"]
             end: datetime = body["end"]
+            CalFreeBusyRequest(start=start, end=end, attendees=target_uids).validate()
             periods_by_uid = self._compute_freebusy(target_uids, start, end)
             result = CalFreeBusyResult(periods_by_uid=periods_by_uid, start=start, end=end)
             return create_api_base_response(self._freebusy_serializer.serialize(result))

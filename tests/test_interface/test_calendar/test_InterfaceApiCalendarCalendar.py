@@ -1,8 +1,10 @@
 """Unit tests for InterfaceApiCalendarCalendar - calendar CRUD timezone defaulting and public subscription."""
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from app.auth.User import User
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
@@ -270,3 +272,67 @@ def test_public_url_prefers_configured_base_url(_url_for):
     inter.module.get_calendar.return_value = source
     response, _ = inter.get_calendar("cal-key")
     assert response["data"]["public_url"] == "https://cal.example.com/api/user/v1/public/calendars/tok123"
+
+
+# ========== Tests for get_freebusy ==========
+
+FB_BODY = {
+    "target_uids": ["bob"],
+    "start": datetime(2038, 3, 1, tzinfo=timezone.utc),
+    "end": datetime(2038, 3, 2, tzinfo=timezone.utc),
+}
+
+
+def _freebusy_interface(found=True):
+    inter = _build_interface()
+    inter.module.get_freebusy.return_value = []
+    inter._freebusy_serializer = MagicMock()
+    inter._user_source_module = MagicMock()
+
+    def _find(user, target):
+        if found:
+            target.source_id = "directory"
+            target.mail = "Bob@Example.org"
+            target.extra_mail = ["b.alias@example.org"]
+
+    inter._user_source_module.get_contact_info_for_user.side_effect = _find
+    return inter
+
+
+def test_get_freebusy_passes_target_addresses():
+    inter = _freebusy_interface()
+    inter.get_freebusy(FB_BODY)
+    assert inter.module.get_freebusy.call_args.kwargs["addresses"] == frozenset(
+        {"bob@example.org", "b.alias@example.org"}
+    )
+
+
+def test_get_freebusy_unknown_target_no_address():
+    inter = _freebusy_interface(found=False)
+    inter.get_freebusy(FB_BODY)
+    assert inter.module.get_freebusy.call_args.kwargs["addresses"] == frozenset()
+
+
+def test_get_freebusy_too_many_targets():
+    inter = _freebusy_interface()
+    targets = [f"user{index}" for index in range(MAX_FREEBUSY_ATTENDEES + 1)]
+    response, status = inter.get_freebusy({**FB_BODY, "target_uids": targets})
+    assert response["error_code"] == err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES.c
+    assert status == 400
+    inter.module.get_freebusy.assert_not_called()
+
+
+def test_get_freebusy_too_many_cases_of_one_target():
+    inter = _freebusy_interface()
+    targets = ["bob"] + ["Bob"] * MAX_FREEBUSY_ATTENDEES
+    response, status = inter.get_freebusy({**FB_BODY, "target_uids": targets})
+    assert response["error_code"] == err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES.c
+    inter.module.get_freebusy.assert_not_called()
+
+
+def test_get_freebusy_self_addresses():
+    inter = _freebusy_interface()
+    inter.get_freebusy({**FB_BODY, "target_uids": ["alice@example.com"]})
+    assert inter.module.get_freebusy.call_args.kwargs["addresses"] == frozenset({"alice@example.com"})
+    inter._user_source_module.get_contact_info_for_user.assert_not_called()
+

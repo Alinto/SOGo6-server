@@ -344,3 +344,36 @@ def test_overlaps_as_rfc_4791(date_start, date_end, component_type, overlaps):
 def test_overlaps_open_range(start, end):
     event = _make_event(date_start=_dt(2026, 11, 10, 9), date_end=_dt(2026, 11, 10, 10))
     assert event.overlaps(start=start, end=end)
+
+
+# ========== Tests for participation_for ==========
+
+BOB = frozenset({"bob@example.org", "b.alias@example.org"})
+
+
+def test_participation_for_organizer():
+    event = _make_event(organizer=CalOrganizer(email="Bob@Example.org"))
+    assert event.participation_for(BOB) == AttendeeStatus.ACCEPTED
+
+
+def test_participation_for_attendee():
+    event = _make_event(attendees=[CalAttendee(email="bob@example.org", status=AttendeeStatus.TENTATIVE)])
+    assert event.participation_for(BOB) == AttendeeStatus.TENTATIVE
+
+
+def test_participation_for_alias():
+    event = _make_event(attendees=[CalAttendee(email="B.Alias@example.org", status=AttendeeStatus.DECLINED)])
+    assert event.participation_for(BOB) == AttendeeStatus.DECLINED
+
+
+def test_participation_for_stranger():
+    event = _make_event(
+        organizer=CalOrganizer(email="alice@example.org"),
+        attendees=[CalAttendee(email="carol@example.org", status=AttendeeStatus.ACCEPTED)],
+    )
+    assert event.participation_for(BOB) is None
+
+
+def test_participation_for_no_address():
+    event = _make_event(organizer=CalOrganizer(email="bob@example.org"))
+    assert event.participation_for(frozenset()) is None

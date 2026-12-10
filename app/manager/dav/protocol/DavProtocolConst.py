@@ -110,6 +110,26 @@ DAV_BIND: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_DAV, name="bind"
 DAV_UNBIND: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_DAV, name="unbind"))
 DAV_WRITE_ACL: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_DAV, name="write-acl"))
 CALDAV_READ_FREE_BUSY: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_CALDAV, name="read-free-busy"))
+# Privileges of sending scheduling messages from the scheduling outbox: the aggregate and the ones it holds, sending
+# invitations, sending replies and asking the busy time of calendar users by a POST (RFC 6638 sections 6.2 and 6.3)
+CALDAV_SCHEDULE_SEND: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_CALDAV, name="schedule-send"))
+CALDAV_SCHEDULE_SEND_INVITE: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_CALDAV, name="schedule-send-invite"))
+CALDAV_SCHEDULE_SEND_REPLY: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_CALDAV, name="schedule-send-reply"))
+CALDAV_SCHEDULE_SEND_FREEBUSY: DavPrivilege = DavPrivilege(
+    name=DavName(namespace=NS_CALDAV, name="schedule-send-freebusy")
+)
+# Privileges of delivering scheduling messages to the scheduling inbox: the aggregate and the ones it holds,
+# invitations, replies and busy time requests (RFC 6638 sections 6.1 and 6.3)
+CALDAV_SCHEDULE_DELIVER: DavPrivilege = DavPrivilege(name=DavName(namespace=NS_CALDAV, name="schedule-deliver"))
+CALDAV_SCHEDULE_DELIVER_INVITE: DavPrivilege = DavPrivilege(
+    name=DavName(namespace=NS_CALDAV, name="schedule-deliver-invite")
+)
+CALDAV_SCHEDULE_DELIVER_REPLY: DavPrivilege = DavPrivilege(
+    name=DavName(namespace=NS_CALDAV, name="schedule-deliver-reply")
+)
+CALDAV_SCHEDULE_QUERY_FREEBUSY: DavPrivilege = DavPrivilege(
+    name=DavName(namespace=NS_CALDAV, name="schedule-query-freebusy")
+)
 
 # Language attribute of the descriptions (XML 1.0 section 2.12).
 XML_LANG: str = "{http://www.w3.org/XML/1998/namespace}lang"
@@ -122,6 +142,8 @@ DAV_DESCRIPTION_LANGUAGE: str = "en"
 DAV_COLLECTION: DavName = DavName(namespace=NS_DAV, name="collection")
 DAV_PRINCIPAL: DavName = DavName(namespace=NS_DAV, name="principal")
 CALDAV_CALENDAR: DavName = DavName(namespace=NS_CALDAV, name="calendar")
+CALDAV_SCHEDULE_OUTBOX: DavName = DavName(namespace=NS_CALDAV, name="schedule-outbox")
+CALDAV_SCHEDULE_INBOX: DavName = DavName(namespace=NS_CALDAV, name="schedule-inbox")
 
 # Body of an error response and the conditions it names (RFC 4918 sections 14.5 and 16, RFC 3253 section 3.6,
 # RFC 4791 sections 5.3.2.1 and 7.8).
@@ -141,8 +163,13 @@ CALDAV_ALLOWED_ATTENDEE_CHANGE: DavName = DavName(namespace=NS_CALDAV, name="all
 # The organizer of a scheduling object is an address of the owner of its calendar (RFC 6638 sections 3.1 and 5.2.2,
 # the condition being defined there for a POST to an outbox)
 CALDAV_VALID_ORGANIZER: DavName = DavName(namespace=NS_CALDAV, name="valid-organizer")
+# The busy time request posted to an outbox is a VFREEBUSY REQUEST (RFC 6638 section 5.2.1, RFC 5546 section 3.3.2)
+CALDAV_VALID_SCHEDULING_MESSAGE: DavName = DavName(namespace=NS_CALDAV, name="valid-scheduling-message")
 # A property of the calendars as well (RFC 4791 section 5.2.5)
 CALDAV_MAX_RESOURCE_SIZE: DavName = DavName(namespace=NS_CALDAV, name="max-resource-size")
+# Maximum number of attendees of a busy time request posted to the scheduling outbox, a property of the outbox and
+# the condition of a request over it (RFC 4791 sections 5.2.9 and 5.3.2.1, RFC 6638 sections 2.1 and 11.1)
+CALDAV_MAX_ATTENDEES_PER_INSTANCE: DavName = DavName(namespace=NS_CALDAV, name="max-attendees-per-instance")
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never
 # answered by a PROPFIND (RFC 4791 sections 7.9 and 9.6).
@@ -185,3 +212,18 @@ ICAL_CHARSETS: frozenset[str] = frozenset({ICAL_DEFAULT_CHARSET, "us-ascii"})
 # Reports served on a resource (RFC 3253 section 3.1.5), each one named in a supported-report element.
 DAV_SUPPORTED_REPORT_SET: DavName = DavName(namespace=NS_DAV, name="supported-report-set")
 DAV_REPORT: str = "{DAV:}report"
+
+# Scheduling collections of a principal (RFC 6638 sections 2.1.1 and 2.2.1).
+CALDAV_SCHEDULE_OUTBOX_URL: DavName = DavName(namespace=NS_CALDAV, name="schedule-outbox-URL")
+CALDAV_SCHEDULE_INBOX_URL: DavName = DavName(namespace=NS_CALDAV, name="schedule-inbox-URL")
+
+# Body of the answer to a busy time request: one response per calendar user asked (RFC 6638 section 10).
+CALDAV_SCHEDULE_RESPONSE: str = "{urn:ietf:params:xml:ns:caldav}schedule-response"
+CALDAV_RESPONSE: str = "{urn:ietf:params:xml:ns:caldav}response"
+CALDAV_RECIPIENT: str = "{urn:ietf:params:xml:ns:caldav}recipient"
+CALDAV_REQUEST_STATUS: str = "{urn:ietf:params:xml:ns:caldav}request-status"
+
+# Scheduling status of a calendar user in the answer to a busy time request (RFC 5546 section 3.6).
+SCHEDULE_STATUS_SUCCESS: str = "2.0;Success"
+SCHEDULE_STATUS_INVALID_USER: str = "3.7;Invalid calendar user"
+SCHEDULE_STATUS_UNAVAILABLE: str = "5.1;Service unavailable"

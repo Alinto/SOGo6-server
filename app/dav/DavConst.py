@@ -31,6 +31,11 @@ WELL_KNOWN_CARDDAV_PATH: str = "/.well-known/carddav"
 DAV_CALENDAR_HOME: str = "Calendar"
 DAV_ADDRESSBOOK_HOME: str = "Contacts"
 
+# Names of the scheduling outbox and inbox in the home of the calendars (RFC 6638 sections 2.1 and 2.2), resolved
+# before the calendars: no calendar has these names (keys, "personal", "<owner>_<key>").
+DAV_SCHEDULE_OUTBOX: str = "outbox"
+DAV_SCHEDULE_INBOX: str = "inbox"
+
 # Name of the default calendar and of the default address book in the paths, as SOGo 5 named them: the clients of
 # an account set up on SOGo 5 keep their URLs.
 DAV_DEFAULT_COLLECTION: str = "personal"
@@ -44,7 +49,7 @@ DAV_CALENDAR_CONTENT_TYPE: str = f"{CALDAV_CALENDAR_MEDIA_TYPE}; charset={ICAL_D
 
 # Methods served by the DAV server, each one by its own handler.
 DAV_SERVED_METHODS: frozenset[str] = frozenset(
-    {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
+    {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
 )
 
 # Methods of HTTP, WebDAV and its extensions that a DAV client may send, all routed to the dispatcher. One served on
@@ -58,7 +63,6 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
         "MKCOL",
         "MOVE",
         "PATCH",
-        "POST",
         "SEARCH",
         "UNLOCK",
     }
@@ -69,6 +73,8 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
 # PROPPATCH as well, which every resource serves (RFC 4918 section 9.2), refusing the properties it does not write,
 # and REPORT with the reports of the resource.
 DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"ACL", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT"})
+# The scheduling outbox also receives the busy time requests (RFC 6638 section 5).
+DAV_OUTBOX_METHODS: frozenset[str] = DAV_COLLECTION_METHODS | frozenset({"POST"})
 DAV_OBJECT_METHODS: frozenset[str] = frozenset(
     {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
 )
@@ -96,8 +102,8 @@ DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access")
 
 # Compliance class announced by the calendar resources when the server sends the iMIP messages of the writes of the
 # user (RFC 6638 section 2), unless the user lets its client send them: a client then leaves the scheduling to the
-# server. There is no scheduling inbox nor outbox, no Schedule-Tag, and no SCHEDULE-STATUS on the attendees (RFC 6638
-# sections 2, 3.2.10 and 7.3).
+# server. The scheduling outbox answers only the busy time requests, the scheduling inbox stays empty; there is no
+# Schedule-Tag and no SCHEDULE-STATUS on the attendees (RFC 6638 sections 2, 3.2.10 and 7.3).
 DAV_AUTO_SCHEDULE_CLASS: str = "calendar-auto-schedule"
 
 # Protection space announced in the Basic challenge (RFC 7617 section 2).

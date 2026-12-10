@@ -267,6 +267,17 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         attendee: CalAttendee | None = self.attendee_for(email)
         return attendee.status if attendee else None
 
+    def participation_for(self, addresses: frozenset[str]) -> AttendeeStatus | None:
+        """Return how a person takes part in the event, from its addresses in lowercase: ACCEPTED when it organizes
+        the event, else the status of its attendee line, else None (None as well without address). The addresses are
+        compared without their case."""
+        if self.organizer is not None and self.organizer.email.lower() in addresses:
+            return AttendeeStatus.ACCEPTED
+        for attendee in self.attendees:
+            if attendee.email.lower() in addresses:
+                return attendee.status
+        return None
+
     def set_attendance(
         self, email: str, status: AttendeeStatus,
         reply_sequence: int | None = None, reply_dtstamp: datetime | None = None,

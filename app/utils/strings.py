@@ -98,6 +98,12 @@ def lower_login_domain(login: str) -> str:
     local_part, separator, domain = login.partition("@")
     return local_part + separator + domain.lower()
 
+
+def lower_addresses(*mails: str | None) -> frozenset[str]:
+    """Return the mail addresses of a person in lowercase, the empty ones left out, to compare them without their
+    case."""
+    return frozenset(mail.lower() for mail in mails if mail)
+
 def get_domain_from_contact(string_input: str) -> str|None:
     """
     A contact is either directly a mail "foo@bar.nu" or a full name

@@ -163,6 +163,11 @@ class DavResource(ABC):
         """
         raise RequestException(error=err.ERROR_DAV_PARENT_NOT_FOUND)
 
+    def post(self, body: bytes, media_type: str, charset: str | None) -> bytes:
+        """Return the answer to a body posted to the resource, for a resource whose methods() hold POST: the
+        scheduling outbox. The body has the type and charset of the request (see DavRequest)."""
+        raise BugException(f"POST to {self.path}, which does not serve it")
+
     def delete(self, reply: bool = True) -> None:
         """Delete the resource, for a resource whose methods() hold DELETE. ``reply`` False asks an attendee removing
         an invitation not to reply to its organizer (RFC 6638 section 8.1, Schedule-Reply)."""

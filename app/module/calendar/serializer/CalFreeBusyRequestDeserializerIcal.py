@@ -32,17 +32,21 @@ class CalFreeBusyRequestDeserializerIcal(CalFreeBusyRequestDeserializer[str]):
 
     @staticmethod
     def _strip_mailto(value: str) -> str:
-        return value.removeprefix("mailto:")
+        """Return a calendar address without its mailto scheme, whatever its case (RFC 3986 section 3.1); an address
+        of another scheme is kept whole."""
+        return value[len("mailto:") :] if value[: len("mailto:")].lower() == "mailto:" else value
 
     def deserialize(self, data: str) -> CalFreeBusyRequest:
         """Parse a VFREEBUSY METHOD:REQUEST (RFC 5546 §3.3) and return a CalFreeBusyRequest.
 
-        Raises RequestException if the iCal body is malformed or missing required fields.
+        Raises RequestException if the iCal body is malformed, is not a REQUEST or misses required fields.
         """
         try:
             cal: Calendar = ParserIcal.parse(data)
         except Exception as exc:
             raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST) from exc
+        if str(cal.get("method", "")).upper() != "REQUEST":
+            raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST)
 
         for component in cal.walk("VFREEBUSY"):
             dtstart = component.get("dtstart")

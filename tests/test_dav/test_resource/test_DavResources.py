@@ -14,6 +14,8 @@ from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
+from app.dav.resource.DavScheduleInboxResource import DavScheduleInboxResource
+from app.dav.resource.DavScheduleOutboxResource import DavScheduleOutboxResource
 from app.dav.serializer.UserSerializerDavProps import UserSerializerDavProps
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
@@ -27,6 +29,8 @@ from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
 from app.manager.dav.protocol.model.DavReportSet import DavReportSet
+from app.manager.dav.protocol.model.DavScheduleRecipient import DavScheduleRecipient
+from app.manager.dav.protocol.model.DavScheduleResponse import DavScheduleResponse
 from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
@@ -35,6 +39,7 @@ from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupported
 from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.manager.dav.protocol.model.enums.PropfindKind import PropfindKind
+from app.module.calendar.CalendarConst import MAX_EVENT_ICS_BYTES
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 
@@ -85,6 +90,19 @@ class FakeCalendarInterface:
         self.read = []
         self.deleted = []
         self.written = []
+        # Whether the server sends the invitations of the user, which gives it its scheduling collections
+        self.scheduling = False
+
+    def schedules(self):
+        return self.scheduling
+
+    def get_busy_times(self, text):
+        self.read.append(text)
+        return DavScheduleResponse(
+            recipients=(
+                DavScheduleRecipient(address="mailto:bob@example.org", status="2.0;Success", calendar_data="FB"),
+            )
+        )
 
     def get_all_calendars(self):
         return self.calendars
@@ -175,6 +193,181 @@ def test_principal():
         **UserSerializerDavProps().serialize(USER).values,
     }
     assert [child.path for child in principal.children()] == [PRINCIPAL + "Calendar/", PRINCIPAL + "Contacts/"]
+
+
+def test_principal_schedule_urls():
+    interface = FakeCalendarInterface()
+    interface.scheduling = True
+    properties = DavPrincipalResource(account=ACCOUNT, calendar_interface=interface).properties()
+    assert properties[DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-outbox-URL")] == DavHrefs(
+        hrefs=(DavHref(path=PRINCIPAL + "Calendar/outbox/"),)
+    )
+    assert properties[DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-inbox-URL")] == DavHrefs(
+        hrefs=(DavHref(path=PRINCIPAL + "Calendar/inbox/"),)
+    )
+
+
+def test_principal_without_scheduling_no_urls():
+    properties = DavPrincipalResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface()).properties()
+    assert DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-outbox-URL") not in properties
+    assert DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-inbox-URL") not in properties
+
+
+# ========== Tests for the scheduling collections ==========
+
+
+def test_outbox_properties():
+    outbox = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert outbox.path == PRINCIPAL + "Calendar/outbox/"
+    properties = outbox.properties()
+    assert properties[DavName(namespace="DAV:", name="resourcetype")] == DavResourceType(
+        types=(COLLECTION, DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-outbox"))
+    )
+    assert properties[DavName(namespace="DAV:", name="current-user-privilege-set")] == DavPrivilegeSet(
+        privileges=(
+            DavPrivilege(name=DavName(namespace="DAV:", name="read")),
+            DavPrivilege(name=DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-send-freebusy")),
+        )
+    )
+    assert not outbox.children()
+    assert not outbox.has_content()
+
+
+def test_outbox_max_attendees():
+    properties = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface()).properties()
+    assert properties[DavName(namespace="urn:ietf:params:xml:ns:caldav", name="max-attendees-per-instance")] == (
+        DavText(value="100")
+    )
+
+
+def test_outbox_methods_hold_post():
+    outbox = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert outbox.methods() == frozenset({"ACL", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT", "POST"})
+
+
+def test_outbox_post_answers_busy_times():
+    interface = FakeCalendarInterface()
+    outbox = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=interface)
+    body = outbox.post(body="BEGIN:VCALENDAR\r\n".encode(), media_type="text/calendar", charset=None)
+    assert interface.read == ["BEGIN:VCALENDAR\r\n"]
+    assert b"<C:request-status>2.0;Success</C:request-status>" in body
+    assert b"<C:calendar-data>FB</C:calendar-data>" in body
+
+
+@pytest.mark.parametrize(
+    "body, media_type, charset, error",
+    [
+        (b"{}", "application/json", None, err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (b"BEGIN:VCALENDAR", "text/calendar", "iso-8859-1", err.ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED),
+        (b"X" * (MAX_EVENT_ICS_BYTES + 1), "text/calendar", None, err.ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE),
+        (b"\xff\xfe", "text/calendar", "utf-8", err.ERROR_DAV_CALENDAR_DATA_INVALID),
+    ],
+)
+def test_outbox_post_body_refused(body, media_type, charset, error):
+    interface = FakeCalendarInterface()
+    outbox = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=interface)
+    with pytest.raises(RequestException) as ex:
+        outbox.post(body=body, media_type=media_type, charset=charset)
+    assert ex.value.error is error
+    assert not interface.read
+
+
+def test_inbox_properties():
+    inbox = DavScheduleInboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert inbox.path == PRINCIPAL + "Calendar/inbox/"
+    properties = inbox.properties()
+    assert properties[DavName(namespace="DAV:", name="resourcetype")] == DavResourceType(
+        types=(COLLECTION, DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-inbox"))
+    )
+    assert properties[DavName(namespace="DAV:", name="current-user-privilege-set")] == DavPrivilegeSet(
+        privileges=(DavPrivilege(name=DavName(namespace="DAV:", name="read")),)
+    )
+    assert "POST" not in inbox.methods()
+    assert not inbox.children()
+
+
+def _caldav_privilege(name):
+    return DavPrivilege(name=DavName(namespace="urn:ietf:params:xml:ns:caldav", name=name))
+
+
+def test_outbox_supported_privileges():
+    properties = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface()).properties()
+    assert properties[DavName(namespace="DAV:", name="supported-privilege-set")] == DavSupportedPrivilegeSet(
+        privileges=(
+            DavSupportedPrivilege(
+                privilege=DavPrivilege(name=DavName(namespace="DAV:", name="read")), description="Read the outbox"
+            ),
+            DavSupportedPrivilege(
+                privilege=_caldav_privilege("schedule-send"),
+                description="Send scheduling messages",
+                contained=(
+                    DavSupportedPrivilege(
+                        privilege=_caldav_privilege("schedule-send-invite"),
+                        description="Send the scheduling messages of an organizer",
+                    ),
+                    DavSupportedPrivilege(
+                        privilege=_caldav_privilege("schedule-send-reply"),
+                        description="Send the replies of an attendee",
+                    ),
+                    DavSupportedPrivilege(
+                        privilege=_caldav_privilege("schedule-send-freebusy"),
+                        description="Ask the busy time of calendar users",
+                    ),
+                ),
+            ),
+        )
+    )
+
+
+def test_inbox_supported_privileges():
+    inbox = DavScheduleInboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert inbox.properties()[DavName(namespace="DAV:", name="supported-privilege-set")] == DavSupportedPrivilegeSet(
+        privileges=(
+            DavSupportedPrivilege(
+                privilege=DavPrivilege(name=DavName(namespace="DAV:", name="read")), description="Read the inbox"
+            ),
+            DavSupportedPrivilege(
+                privilege=_caldav_privilege("schedule-deliver"),
+                description="Receive scheduling messages",
+                contained=(
+                    DavSupportedPrivilege(
+                        privilege=_caldav_privilege("schedule-deliver-invite"),
+                        description="Receive the scheduling messages of an organizer",
+                    ),
+                    DavSupportedPrivilege(
+                        privilege=_caldav_privilege("schedule-deliver-reply"),
+                        description="Receive the replies of an attendee",
+                    ),
+                    DavSupportedPrivilege(
+                        privilege=_caldav_privilege("schedule-query-freebusy"),
+                        description="Be asked for busy time",
+                    ),
+                ),
+            ),
+        )
+    )
+
+
+@pytest.mark.parametrize("scheduling", [True, False])
+def test_boxes_schedule_like_the_user(scheduling):
+    interface = FakeCalendarInterface()
+    interface.scheduling = scheduling
+    assert DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=interface).schedules() is scheduling
+    assert DavScheduleInboxResource(account=ACCOUNT, calendar_interface=interface).schedules() is scheduling
+
+
+def test_inbox_object_reports_answer_nothing():
+    inbox = DavScheduleInboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert inbox.properties()[SUPPORTED_REPORT_SET] == OBJECT_REPORTS
+    assert inbox.resources_matching(QUERY) == []
+    assert inbox.resources_named((DavHref(path=PRINCIPAL + "Calendar/inbox/event.ics"),)) == {}
+
+
+def test_home_does_not_list_boxes():
+    interface = FakeCalendarInterface({"personal": DEFAULT_CALENDAR})
+    interface.scheduling = True
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=interface)
+    assert [child.path for child in home.children()] == [PRINCIPAL + "Calendar/personal/"]
 
 
 # ========== Tests for the homes ==========

@@ -256,6 +256,7 @@ ERROR_CALENDAR_CANNOT_SUBSCRIBE_OWN          = E("S000631", "Cannot Subscribe To
 ERROR_CALENDAR_EVENT_TYPE_CHANGED            = E("S000632", "An Event Cannot Be Replaced By A Task Or The Reverse", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_ICS_EVENTS_INVALID            = E("S000633", "ICS Must Hold One Event With Its Occurrences Or One Task", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED     = E("S000634", "These Occurrences Of An Event Cannot Be Written", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES   = E("S000635", "Too Many Attendees In The Free/Busy Request", HTTPStatus.BAD_REQUEST)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -333,6 +334,7 @@ ERROR_DAV_PROPERTY_NOT_WRITABLE   = E("S001218", "DAV Property Cannot Be Written
 ERROR_DAV_PROPERTY_VALUE_INVALID  = E("S001219", "Value Of The DAV Property Not Valid", HTTPStatus.CONFLICT)
 ERROR_DAV_CALDAV_DISABLED         = E("S001220", "CalDAV Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_DAV_ORGANIZER_NOT_OWNER     = E("S001221", "Organizer Is Not The Owner Of The Calendar", HTTPStatus.FORBIDDEN)
+ERROR_DAV_ORGANIZER_NOT_OUTBOX_OWNER = E("S001222", "Organizer Is Not The Owner Of The Outbox", HTTPStatus.FORBIDDEN)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

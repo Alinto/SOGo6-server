@@ -10,6 +10,7 @@ from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalReminder import CalReminder
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
@@ -285,6 +286,95 @@ def test_get_freebusy_events_merges_and_sorts_participating_calendars():
     events = sources.get_freebusy_events("u")
 
     assert [e.uid for e in events] == ["e8", "e14"]
+
+
+_BOB = frozenset({"bob@example.org"})
+
+
+def _shared_cal(include_in_freebusy=True):
+    cal = CalCalendar(key="team", user_uid="alice", name="Team", source_type=CalendarSourceType.LOCAL)
+    cal.include_in_freebusy = include_in_freebusy
+    return cal
+
+
+def _invitation(hour, status, mail="bob@example.org"):
+    return _event(
+        hour, organizer=CalOrganizer(email="alice@example.org"), attendees=[CalAttendee(email=mail, status=status)]
+    )
+
+
+def test_get_freebusy_events_shared_calendar_keeps_participations():
+    sources = _build_sources()
+    shared = MagicMock(calendar=_shared_cal())
+    shared.get_all_events.return_value = [
+        _invitation(8, AttendeeStatus.ACCEPTED),
+        _invitation(9, AttendeeStatus.TENTATIVE),
+        _invitation(10, AttendeeStatus.NEEDS_ACTION),
+        _invitation(11, AttendeeStatus.DECLINED),
+        _invitation(12, AttendeeStatus.ACCEPTED, mail="carol@example.org"),
+        _event(13, organizer=CalOrganizer(email="bob@example.org")),
+        _event(14),
+    ]
+    sources.get_all = MagicMock(return_value=[shared])
+
+    events = sources.get_freebusy_events("bob", addresses=_BOB)
+
+    assert [e.uid for e in events] == ["e8", "e9", "e13"]
+
+
+def test_get_freebusy_events_shared_calendar_without_addresses():
+    sources = _build_sources()
+    shared = MagicMock(calendar=_shared_cal())
+    shared.get_all_events.return_value = [_invitation(8, AttendeeStatus.ACCEPTED)]
+    sources.get_all = MagicMock(return_value=[shared])
+
+    assert sources.get_freebusy_events("bob") == []
+
+
+def test_get_freebusy_events_shared_flag_off():
+    sources = _build_sources()
+    shared = MagicMock(calendar=_shared_cal(include_in_freebusy=False))
+    sources.get_all = MagicMock(return_value=[shared])
+
+    assert sources.get_freebusy_events("bob", addresses=_BOB) == []
+    shared.get_all_events.assert_not_called()
+
+
+def test_get_freebusy_events_owned_keeps_declined():
+    sources = _build_sources()
+    owned = MagicMock(calendar=_cal())
+    owned.get_all_events.return_value = [_invitation(8, AttendeeStatus.DECLINED), _event(9)]
+    sources.get_all = MagicMock(return_value=[owned])
+
+    events = sources.get_freebusy_events("u", addresses=_BOB)
+
+    assert [e.uid for e in events] == ["e8", "e9"]
+
+
+def test_get_freebusy_events_shared_occurrence_declined():
+    sources = _build_sources()
+    shared = MagicMock(calendar=_shared_cal())
+    shared.get_all_events.return_value = [
+        _invitation(8, AttendeeStatus.ACCEPTED),
+        _invitation(9, AttendeeStatus.DECLINED),
+        _invitation(10, AttendeeStatus.ACCEPTED),
+    ]
+    sources.get_all = MagicMock(return_value=[shared])
+
+    events = sources.get_freebusy_events("bob", addresses=_BOB)
+
+    assert [e.uid for e in events] == ["e8", "e10"]
+
+
+def test_get_freebusy_events_attendee_case():
+    sources = _build_sources()
+    shared = MagicMock(calendar=_shared_cal())
+    shared.get_all_events.return_value = [_invitation(8, AttendeeStatus.ACCEPTED, mail="BOB@EXAMPLE.ORG")]
+    sources.get_all = MagicMock(return_value=[shared])
+
+    events = sources.get_freebusy_events("bob", addresses=_BOB)
+
+    assert [e.uid for e in events] == ["e8"]
 
 
 def test_get_freebusy_events_of_one_calendar():

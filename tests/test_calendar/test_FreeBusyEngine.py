@@ -4,8 +4,11 @@ from datetime import datetime, time, timedelta, timezone
 import pytest
 
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyEngine, FreeBusyPrefs
+from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
+from app.module.calendar.model.CalOrganizer import CalOrganizer
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
@@ -242,3 +245,65 @@ def test_private_title():
     event.title = "Secret"
     result = _ENGINE.compute([event], _dt(2026, 4, 22), _dt(2026, 4, 22, 23), _PREFS_NO_OOH)
     assert result[0].title is None
+
+
+# ========== Answer of the person ==========
+
+_BOB = frozenset({"bob@example.org"})
+
+
+def _invitation(status, show_as=ShowAs.BUSY):
+    event = _make_event(_dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11), show_as=show_as)
+    event.organizer = CalOrganizer(email="alice@example.org")
+    event.attendees = [CalAttendee(email="bob@example.org", status=status)]
+    return event
+
+
+def _types(events, addresses=_BOB):
+    result = _ENGINE.compute(events, _dt(2026, 4, 22), _dt(2026, 4, 23), _PREFS_NO_OOH, addresses=addresses)
+    return [(p.fb_type, p.date_start, p.date_end) for p in result]
+
+
+def test_declined_invitation_not_busy():
+    assert _types([_invitation(AttendeeStatus.DECLINED)]) == []
+
+
+def test_delegated_invitation_not_busy():
+    assert _types([_invitation(AttendeeStatus.DELEGATED)]) == []
+
+
+def test_unanswered_invitation_tentative():
+    assert _types([_invitation(AttendeeStatus.NEEDS_ACTION)]) == [
+        (FreeBusyType.TENTATIVE, _dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11))
+    ]
+
+
+def test_tentative_answer_tentative():
+    assert _types([_invitation(AttendeeStatus.TENTATIVE)]) == [
+        (FreeBusyType.TENTATIVE, _dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11))
+    ]
+
+
+def test_accepted_invitation_busy():
+    assert _types([_invitation(AttendeeStatus.ACCEPTED)]) == [
+        (FreeBusyType.BUSY, _dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11))
+    ]
+
+
+def test_organizer_busy():
+    event = _make_event(_dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11))
+    event.organizer = CalOrganizer(email="bob@example.org")
+    event.attendees = [CalAttendee(email="carol@example.org", status=AttendeeStatus.NEEDS_ACTION)]
+    assert _types([event]) == [(FreeBusyType.BUSY, _dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11))]
+
+
+def test_out_of_office_unanswered_stays_unavailable():
+    assert _types([_invitation(AttendeeStatus.NEEDS_ACTION, show_as=ShowAs.OUT_OF_OFFICE)]) == [
+        (FreeBusyType.UNAVAILABLE, _dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11))
+    ]
+
+
+def test_no_addresses_keeps_rule():
+    assert _types([_invitation(AttendeeStatus.DECLINED)], addresses=frozenset()) == [
+        (FreeBusyType.BUSY, _dt(2026, 4, 22, 10), _dt(2026, 4, 22, 11))
+    ]

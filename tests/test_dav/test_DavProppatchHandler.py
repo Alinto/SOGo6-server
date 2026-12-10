@@ -59,6 +59,9 @@ class FakeCalendarInterface:
     def __init__(self, **_):
         pass
 
+    def schedules(self):
+        return False
+
 
 class FakeResource:
     def __init__(self, refused=None):

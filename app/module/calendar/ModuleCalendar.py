@@ -1210,8 +1210,13 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         end: datetime,
         prefs: FreeBusyPrefs,
         calendar_key: str | None = None,
+        addresses: frozenset[str] = frozenset(),
     ) -> list[CalFreeBusyPeriod]:
         """Return merged free/busy periods for target_uid in [start, end], of the calendar_key calendar only if given.
+
+        addresses are the addresses of target_uid in lowercase, given by the caller: they find its events in the
+        calendars shared with it and its answers to its invitations (see CalendarSources.get_freebusy_events and
+        FreeBusyEngine.compute). Without them, only its own calendars count, its answers left out.
 
         prefs must be provided by the caller (loaded from user settings).
 
@@ -1224,8 +1229,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         if (end - start) > timedelta(days=MAX_FREEBUSY_DAYS):
             raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE)
         try:
-            events: list[CalEvent] = self._sources.get_freebusy_events(target_uid, start, end, calendar_key)
-            return FreeBusyEngine().compute(events, start, end, prefs)
+            events: list[CalEvent] = self._sources.get_freebusy_events(
+                target_uid, start, end, calendar_key, addresses=addresses
+            )
+            return FreeBusyEngine().compute(events, start, end, prefs, addresses=addresses)
         except RequestException:
             raise
         except Exception as exc:

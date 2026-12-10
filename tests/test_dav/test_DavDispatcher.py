@@ -174,6 +174,30 @@ def test_organizer_not_owner_named_in_body():
     assert b"<C:valid-organizer />" in response.body
 
 
+def test_scheduling_message_refused_named_in_body():
+    response = _dispatch(
+        FakePropfindHandler(error=err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST), DavRequest("PROPFIND", "")
+    )
+    assert response.status == HTTPStatus.BAD_REQUEST
+    assert b"<C:valid-scheduling-message />" in response.body
+
+
+def test_outbox_organizer_refused_named_in_body():
+    response = _dispatch(
+        FakePropfindHandler(error=err.ERROR_DAV_ORGANIZER_NOT_OUTBOX_OWNER), DavRequest("PROPFIND", "")
+    )
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert b"<C:valid-organizer />" in response.body
+
+
+def test_too_many_attendees_named_in_body():
+    response = _dispatch(
+        FakePropfindHandler(error=err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES), DavRequest("PROPFIND", "")
+    )
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert b"<C:max-attendees-per-instance />" in response.body
+
+
 def test_privilege_lacking_named_in_body():
     exception = DavPrivilegeException(
         error=err.ERROR_CALENDAR_ACCESS_DENIED,

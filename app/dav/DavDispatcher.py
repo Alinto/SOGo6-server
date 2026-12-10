@@ -10,6 +10,7 @@ from app.manager.dav.protocol.DavFilterException import DavFilterException
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_ALLOWED_ATTENDEE_CHANGE,
+    CALDAV_MAX_ATTENDEES_PER_INSTANCE,
     CALDAV_MAX_RESOURCE_SIZE,
     CALDAV_NO_UID_CONFLICT,
     CALDAV_SUPPORTED_CALENDAR_DATA,
@@ -18,6 +19,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_VALID_CALENDAR_OBJECT_RESOURCE,
     CALDAV_VALID_FILTER,
     CALDAV_VALID_ORGANIZER,
+    CALDAV_VALID_SCHEDULING_MESSAGE,
     DAV_NEED_PRIVILEGES,
     DAV_PROPFIND_FINITE_DEPTH,
     DAV_SUPPORTED_REPORT,
@@ -66,10 +68,13 @@ class DavDispatcher:
         err.ERROR_CALENDAR_NOT_ORGANIZER: CALDAV_ALLOWED_ATTENDEE_CHANGE,
         err.ERROR_CALENDAR_ACCESS_DENIED: DAV_NEED_PRIVILEGES,
         err.ERROR_DAV_ORGANIZER_NOT_OWNER: CALDAV_VALID_ORGANIZER,
+        err.ERROR_DAV_ORGANIZER_NOT_OUTBOX_OWNER: CALDAV_VALID_ORGANIZER,
+        err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST: CALDAV_VALID_SCHEDULING_MESSAGE,
+        err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES: CALDAV_MAX_ATTENDEES_PER_INSTANCE,
     }
-    # Errors of the calendar module refusing the data of a client, the end of an event before its start or a text
-    # over its limit included: a failed precondition, answered with 403 rather than their own 400 or 422 (RFC 4791
-    # section 1.3)
+    # Errors of the calendar module refusing the data of a client, the end of an event before its start, a text over
+    # its limit or a busy time request over its attendees included: a failed precondition, answered with 403 rather
+    # than their own 400 or 422 (RFC 4791 section 1.3)
     _PRECONDITIONS_FAILED: frozenset[err.E] = frozenset(
         {
             err.ERROR_CALENDAR_ICS_PARSE_FAILED,
@@ -77,6 +82,7 @@ class DavDispatcher:
             err.ERROR_CALENDAR_EVENT_DURATION_TOO_LONG,
             err.ERROR_CALENDAR_JSON_PARSE_FAILED,
             err.ERROR_CALENDAR_ICS_EVENTS_INVALID,
+            err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES,
         }
     )
 

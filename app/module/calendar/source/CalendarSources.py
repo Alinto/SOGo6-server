@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalReminder import CalReminder
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, ScopeResult
@@ -24,6 +25,11 @@ if TYPE_CHECKING:
     from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
     from app.module.calendar.model.enums.ShowAs import ShowAs
     from app.module.calendar.source.CalendarSource import CalendarSource
+
+
+# How a person takes part in an event of a calendar shared with it for the event to make it busy: organizer (seen as
+# ACCEPTED), accepted or tentative
+_SHARED_PARTICIPATIONS: frozenset[AttendeeStatus] = frozenset({AttendeeStatus.ACCEPTED, AttendeeStatus.TENTATIVE})
 
 
 class CalendarSources:
@@ -219,12 +225,14 @@ class CalendarSources:
         start: datetime | None = None,
         end: datetime | None = None,
         calendar_key: str | None = None,
+        addresses: frozenset[str] = frozenset(),
     ) -> list[CalEvent]:
-        """Return events from every calendar that participates in free/busy, or from the calendar of calendar_key.
+        """Return the events that make user_uid busy, or the events of the calendar of calendar_key.
 
-        Calendars flagged include_in_freebusy=False are skipped entirely, so their events
-        never contribute to the owner's busy slots. A calendar given by its key is read whatever its flag: its own
-        busy time is asked.
+        Calendars flagged include_in_freebusy=False are skipped entirely. A calendar the user owns gives all its
+        events (its answers are counted by FreeBusyEngine); a calendar shared with the user gives only the events it
+        organizes or accepted or answered tentatively, found by its addresses in lowercase: none without addresses.
+        A calendar given by its key is read whatever its flag: its own busy time is asked.
         Raises ERROR_CALENDAR_NOT_FOUND if calendar_key is given but does not exist.
         """
         if calendar_key is not None:
@@ -236,7 +244,12 @@ class CalendarSources:
         for source in self.get_all(user_uid):
             if not source.calendar.include_in_freebusy:
                 continue
-            events.extend(source.get_all_events(start, end))
+            calendar_events: list[CalEvent] = source.get_all_events(start, end)
+            if source.calendar.user_uid != user_uid:
+                calendar_events = [
+                    event for event in calendar_events if event.participation_for(addresses) in _SHARED_PARTICIPATIONS
+                ]
+            events.extend(calendar_events)
         events.sort(key=lambda e: e.require_date_start)
         return events
 

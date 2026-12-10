@@ -8,6 +8,8 @@ from app.dav.resource.DavResource import DavResource
 from app.dav.serializer.UserSerializerDavProps import UserSerializerDavProps
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR_HOME_SET,
+    CALDAV_SCHEDULE_INBOX_URL,
+    CALDAV_SCHEDULE_OUTBOX_URL,
     CARDDAV_ADDRESSBOOK_HOME_SET,
     DAV_COLLECTION,
     DAV_PRINCIPAL,
@@ -59,6 +61,14 @@ class DavPrincipalResource(DavResource):
             CALDAV_CALENDAR_HOME_SET: DavHrefs(hrefs=(DavHref(path=calendar_home),)),
             CARDDAV_ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(DavHref(path=addressbook_home),)),
         }
+        if self.schedules():
+            # Only while the server sends the invitations of the user (see DavResourceResolver)
+            properties[CALDAV_SCHEDULE_OUTBOX_URL] = DavHrefs(
+                hrefs=(DavHref(path=DavPath.schedule_outbox(self._account)),)
+            )
+            properties[CALDAV_SCHEDULE_INBOX_URL] = DavHrefs(
+                hrefs=(DavHref(path=DavPath.schedule_inbox(self._account)),)
+            )
         properties.update(UserSerializerDavProps().serialize(self._account.user).values)
         return properties
 

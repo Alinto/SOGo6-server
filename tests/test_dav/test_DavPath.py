@@ -32,3 +32,26 @@ def test_calendar_object_name(object_name, name):
 )
 def test_calendar_object_name_of_another_path(path):
     assert DavPath.calendar_object_name(account=ACCOUNT, calendar_name="personal", path=path) is None
+
+
+# ========== Tests for the scheduling collections ==========
+
+
+@pytest.mark.parametrize(
+    "account, home",
+    [
+        (ACCOUNT, "/dav/alice@example.org/Calendar/"),
+        (
+            DavAccount(user=User("alice@example.org", "secret"), alias="Work", root="/dav/"),
+            "/dav/alice@example.org!Work/Calendar/",
+        ),
+        (
+            DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/SOGo/dav/"),
+            "/SOGo/dav/alice@example.org/Calendar/",
+        ),
+    ],
+)
+def test_schedule_paths(account, home):
+    assert DavPath.schedule_outbox(account) == home + "outbox/"
+    assert DavPath.schedule_inbox(account) == home + "inbox/"
+
