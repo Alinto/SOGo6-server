@@ -9,8 +9,11 @@ from cryptography.hazmat.primitives import padding
 from app.utils.errors import ERROR_INVALID_ENCRYPTED_DATA
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger
+from app.config.settings.ProcessSetting import process_config
 
-SOGO_AES_ENC_KEY = os.environ.get('SOGO_AES_ENC_KEY', None)
+# Read through process_config: process.conf is not exported to os.environ,
+# and environment variables still take precedence over the file.
+SOGO_AES_ENC_KEY: str | None = process_config.SOGO_AES_ENC_KEY
 
 def get_encryption_key() -> bytes:
     """

@@ -2,9 +2,11 @@
 Ces tests utilisent un fake ClientSQL pour tester la logique métier du module.
 """
 
+import base64
 from unittest import mock
 import pytest
 
+import app.utils.maths.crypto_utils as crypto_utils
 from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.utils.exceptions import BugException, RequestException, AggravatedException
 from app.config.db import tables as tbl
@@ -590,6 +592,7 @@ def test_create_external_account_success(monkeypatch):
     fake_client.select_result = [({},)]
     fake_client.update_result = 1
     patch_import_manager(monkeypatch, fake_client)
+    monkeypatch.setattr(crypto_utils, 'SOGO_AES_ENC_KEY', base64.b64encode(b'k' * 32).decode())
 
     process_settings = FakeProcessSettings()
     domain_settings = get_default_domain_settings()
