@@ -30,7 +30,7 @@ from app.utils.exceptions import RequestException, BugException
 from app.utils.maths.crypto_utils import decrypt_password
 from app.utils.module.importManager import import_and_instantiate_manager
 from app.utils.logger.logger import logger_mail_server
-from app.utils.strings import get_imap_config_from_url, get_domain_from_mail, get_domain_from_contact, encode_imap_tag, decode_imap_tag
+from app.utils.strings import get_imap_config_from_url, get_domain_from_mail, get_domain_from_contact, encode_imap_tag, decode_imap_tag, get_invitation_filename
 from app.utils.constants import DELETE_MAIL_BEHAVIOR_MAP
 
 if TYPE_CHECKING:
@@ -636,7 +636,7 @@ class ModuleMail:
 
         # Parse content, attachments, and encryption info
         contents = []
-        attachments = []
+        attachments: list[dict[str, Any]] = []
         named_parts = {
             id(part): (filename, content_id)
             for part, filename, content_id in iter_named_parts(email_msg)
@@ -646,6 +646,7 @@ class ModuleMail:
         mail_type = []
         mail_type_data: list[dict[str, Any]] = []
         has_walked = False
+        calendar_part: Message | None = None
 
         for part in email_msg.walk():
             #The first part will be the full email, skip it
@@ -708,8 +709,9 @@ class ModuleMail:
                 continue
 
             # Check for calendar events (ICS)
-            if content_type in ("text/calendar", "application/ics"):
+            if content_type in cs.MAIL_ICS_CONTENT_TYPES:
                 mail_type.append("event")
+                calendar_part = calendar_part or part
                 try:
                     payload = part.get_payload(decode=True)
                     if payload and isinstance(payload, bytes):
@@ -733,6 +735,17 @@ class ModuleMail:
                     logger_mail_server.warning("Error parsing vCard content for UID %s: %s", uid, e)
                 continue
 
+        # An invitation's calendar part is exposed as a downloadable .ics, unless the mail already attaches one by name
+        if calendar_part is not None and not any(
+                att["contentType"] in cs.MAIL_ICS_CONTENT_TYPES or att["extension"].lower() == "ics" for att in attachments):
+            calendar_payload: bytes = calendar_part.get_payload(decode=True) or b""  # type: ignore [assignment]
+            attachments.append({
+                "filename": get_invitation_filename(calendar_payload),
+                "contentType": calendar_part.get_content_type(),
+                "size": len(calendar_payload),
+                "extension": "ics"
+            })
+
         # Check if mail has extra info
         has_attachment = len(attachments) > 0
         if not has_walked:
@@ -740,6 +753,7 @@ class ModuleMail:
             is_signed = mail_dict["is_signed"] if mail_dict.get("is_signed", None) is not None else is_signed
             if mail_dict.get("has_event", False):
                 mail_type.append("event")
+                has_attachment = True
             if mail_dict.get("has_contact", False):
                 mail_type.append("contact")
 
@@ -772,7 +786,8 @@ class ModuleMail:
             "mail_type_data": mail_type_data
         }
 
-    def get_folder_mails(self, account_id: str, folder_name: str, collection_param: CollectionPaginateArgs, deleted: bool = False) -> tuple[list[dict[str, Any]], int]:
+    def get_folder_mails(self, account_id: str, folder_name: str, collection_param: CollectionPaginateArgs, deleted: bool = False,
+                         filters: list[str] | None = None) -> tuple[list[dict[str, Any]], int]:
         """Retrieve a list of mails in a specific folder with full details.
 
         Each mail holds ``rights``: the user's rights on the folder (only the granted ones,
@@ -789,6 +804,10 @@ class ModuleMail:
             deleted flag). Applied as an IMAP search criterion before pagination, so
             the returned page is never short because of it.
         :type deleted: bool
+        :param filters: Filters (keys of MAIL_LIST_FILTER_TO_SEARCH_PARAM, e.g. "unread", "attachments")
+            every returned mail must match. Like ``deleted``, applied as a mail-server search criterion
+            before pagination, so the returned page and the total count only hold matching mails.
+        :type filters: list[str] | None
         :raises RequestException: If fetching mails fails
         :return: A tuple of (list of mail dicts with full details, total mail count)
         :rtype: tuple[list[dict[str, Any]], int]
@@ -801,12 +820,17 @@ class ModuleMail:
         fields_params = client.parse_fields_param(collection_param.fields, collection_param.fields_action)
         without_content = not fields_params["with_content"]
 
+        # Same generic search_params as the advanced search, so the client turns them into server search criteria
+        search_params: dict[str, Any] = dict(cs.MAIL_LIST_FILTER_TO_SEARCH_PARAM[mail_filter] for mail_filter in filters or [])
+
         if without_content:
             mail_iter = client.fetch_all_mails_without_content(folder_name, number_of_mails=nb_mails, offset=offset, deleted=deleted,
-                                                               sort_by=collection_param.sort_by, sort_order=collection_param.sort_order)
+                                                               sort_by=collection_param.sort_by, sort_order=collection_param.sort_order,
+                                                               search_params=search_params)
         else:
             mail_iter = client.fetch_all_mails_with_content(folder_name, number_of_mails=nb_mails, offset=offset, deleted=deleted,
-                                                            sort_by=collection_param.sort_by, sort_order=collection_param.sort_order)
+                                                            sort_by=collection_param.sort_by, sort_order=collection_param.sort_order,
+                                                            search_params=search_params)
         total_count = next(mail_iter)["nb_mails"]
         mails = []
 

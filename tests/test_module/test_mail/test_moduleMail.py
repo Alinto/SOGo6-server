@@ -3,6 +3,8 @@ Tests unitaires pour ModuleMail (Module layer).
 Ces tests utilisent un fake ClientMailServer pour tester la logique mtier du module.
 """
 import pytest
+from email import message_from_bytes
+from email.policy import default as default_policy
 from io import BytesIO
 from unittest.mock import MagicMock
 from app.module.mail.ModuleMail import ModuleMail
@@ -195,7 +197,7 @@ class FakeClientMailServer:
             {'name': 'Sent', 'path': 'Sent'}
         ]
 
-    def fetch_all_mails_without_content(self, mailbox, number_of_mails, offset=0, deleted=False):
+    def fetch_all_mails_without_content(self, mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         """Fetch all mails from a mailbox without content (used by get_folder_mails)."""
         yield {'nb_mails': 0}
 
@@ -474,7 +476,7 @@ def test_get_folder_mails_success(monkeypatch):
     mail1 = _make_email_message(subject='Test1')
     mail2 = _make_email_message(subject='Test2')
 
-    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 100}
         yield {'uid': '1', 'mail': mail1, 'flags': {'seen': True, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': ['\\Seen']}, 'size': 120}
         yield {'uid': '2', 'mail': mail2, 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
@@ -493,7 +495,7 @@ def test_get_folder_mails_empty_folder(monkeypatch):
     """Test getting mails from empty folder."""
     module, fake_client = _make_module(monkeypatch)
 
-    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 0}
 
     fake_client.fetch_all_mails_with_content = fetch_all
@@ -508,7 +510,7 @@ def test_get_folder_mails_adds_folder_rights_fetched_once(monkeypatch):
     module, fake_client = _make_module(monkeypatch)
     fake_client.my_rights_by_folder = {'shared/user2@example.org': 'lrs'}
 
-    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 3}
         for uid in ('1', '2', '3'):
             yield {'uid': uid, 'mail': _make_email_message(), 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
@@ -1548,6 +1550,47 @@ def test_purge_all_folders_with_permanent_delete(monkeypatch):
     assert result['mails_deleted'] == 30
 
 
+def test_get_folder_mails_no_filter_passes_empty_search_params(monkeypatch):
+    """Without filter, no extra search criterion is sent to the mail server."""
+    module, fake_client = _make_module(monkeypatch)
+    captured = {}
+
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
+        captured["search_params"] = search_params
+        yield {'nb_mails': 0}
+
+    fake_client.fetch_all_mails_with_content = fetch_all
+
+    module.get_folder_mails(ACCOUNT_ID, "INBOX", CollectionPaginateArgs(page=1, page_size=10))
+    assert captured["search_params"] == {}
+
+
+def test_get_folder_mails_filters_are_sent_as_search_params(monkeypatch):
+    """Filters are translated into search_params given to the mail server (not post-fetch filtered),
+    so the page and the total count only hold matching mails."""
+    module, fake_client = _make_module(monkeypatch)
+    captured = {}
+
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
+        captured.update(number_of_mails=number_of_mails, offset=offset, deleted=deleted, search_params=search_params)
+        yield {'nb_mails': 42}
+        for uid in ('1', '2'):
+            yield {'uid': uid, 'mail': _make_email_message(), 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
+
+    fake_client.fetch_all_mails_with_content = fetch_all
+
+    result, total = module.get_folder_mails(ACCOUNT_ID, "INBOX", CollectionPaginateArgs(page=2, page_size=20),
+                                            deleted=True, filters=["unread", "attachments", "flagged"])
+    assert captured == {
+        "number_of_mails": 20,
+        "offset": 21,
+        "deleted": True,
+        "search_params": {"is_read": False, "has_attachment": True, "is_flagged": True},
+    }
+    assert total == 42
+    assert len(result) == 2
+
+
 # ========== Additional Tests for get_folder_mails with fields filtering ==========
 
 def test_get_folder_mails_without_content_include_filter(monkeypatch):
@@ -1556,7 +1599,7 @@ def test_get_folder_mails_without_content_include_filter(monkeypatch):
 
     mail1 = _make_email_message(subject='Test1')
 
-    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 50}
         yield {'uid': '1', 'mail': mail1, 'flags': {'seen': True, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': ['\\Seen']}, 'size': 120}
 
@@ -1583,7 +1626,7 @@ def test_get_folder_mails_without_content_exclude_filter(monkeypatch):
 
     mail1 = _make_email_message(subject='Test1')
 
-    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 25}
         yield {'uid': '1', 'mail': mail1, 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
 
@@ -2252,3 +2295,54 @@ def test_empty_folder_missing_type_in_response(monkeypatch):
     # Should raise because type defaults to empty string which is not TRASH or JUNK
     with pytest.raises(RequestException, match="cannot be emptied"):
         module.empty_folder(ACCOUNT_ID, "SomeFolder")
+
+
+# ===========================================================================
+# Tests: calendar invitations exposed as attachments
+# ===========================================================================
+
+ICS_BODY = b"BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:e34b3139-0bc6\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+TOP_LEVEL_INVITATION_HEADERS = b"Subject: Invitation\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n"
+
+
+def _parse_raw_mail(monkeypatch, raw_mail: bytes, **extra_info) -> dict:
+    module, _ = _make_module(monkeypatch)
+    return module._parse_mail({"uid": 148, "mail": message_from_bytes(raw_mail, policy=default_policy),
+                               "flags": {}, "size": len(raw_mail), **extra_info})
+
+
+def test_parse_mail_exposes_invitation_as_ics_attachment(monkeypatch):
+    parsed = _parse_raw_mail(monkeypatch, TOP_LEVEL_INVITATION_HEADERS + ICS_BODY)
+    assert parsed["has_attachment"] is True
+    assert parsed["attachments"] == [{"filename": "e34b3139-0bc6.ics", "contentType": "text/calendar",
+                                      "size": len(ICS_BODY), "extension": "ics"}]
+    assert parsed["mail_type"] == ["event"]
+
+
+def test_parse_mail_does_not_duplicate_named_ics_attachment(monkeypatch):
+    raw_mail = (b'Subject: Invitation\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
+                b'--b\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n' + ICS_BODY +
+                b'--b\r\nContent-Type: application/ics; name="invite.ics"\r\n'
+                b'Content-Disposition: attachment; filename="invite.ics"\r\n\r\n' + ICS_BODY +
+                b'--b--\r\n')
+    parsed = _parse_raw_mail(monkeypatch, raw_mail)
+    assert [att["filename"] for att in parsed["attachments"]] == ["invite.ics"]
+    assert parsed["has_attachment"] is True
+
+
+def test_parse_mail_without_content_top_level_invitation_has_attachment(monkeypatch):
+    parsed = _parse_raw_mail(monkeypatch, TOP_LEVEL_INVITATION_HEADERS, has_attachment=False, has_event=True)
+    assert parsed["has_attachment"] is True
+
+
+def test_parse_mail_without_content_nested_invitation_has_attachment(monkeypatch):
+    headers = b'Subject: Invitation\r\nContent-Type: multipart/alternative; boundary="b"\r\n\r\n'
+    parsed = _parse_raw_mail(monkeypatch, headers, has_attachment=False, has_event=True)
+    assert parsed["has_attachment"] is True
+    assert parsed["mail_type"] == ["event"]
+
+
+def test_parse_mail_plain_mail_has_no_attachment(monkeypatch):
+    parsed = _parse_raw_mail(monkeypatch, b"Subject: Hello\r\nContent-Type: text/plain\r\n\r\nHello\r\n")
+    assert parsed["has_attachment"] is False
+    assert parsed["attachments"] == []
