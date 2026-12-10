@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -244,7 +244,7 @@ class ModuleMfa:
     # ----- Helpers --------------------------------------------------------
 
     @contextmanager
-    def _cache(self) -> Iterator[ClientRedis]:
+    def _cache(self) -> Generator[ClientRedis]:
         #No client side cache: counters and MFA keys are written by several workers and read right away
         cache = sogo_cache(client_cache=False)
         try:
@@ -354,7 +354,6 @@ class ModuleMfa:
         logger_mfa.warning("event=%s uid=%s ip=%s", event, uid, ip)
         for counter, value in reserved:
             if counter.key.startswith(cs.MFA_RL_USER_DAY_PREFIX) and value >= counter.max:
-                #TODO send a mail to the user when the notification channel exists
                 logger_mfa.warning("event=daily_limit_reached uid=%s ip=%s failures=%s", uid, ip, value)
         if voucher_service is not None and mfa_session is not None and attempts >= max_attempts:
             voucher_service.delete(mfa_session)
@@ -500,7 +499,6 @@ class ModuleMfa:
             cache.delete(enroll_key)
             self._revoke_other_sessions(cache, ctx.uid, keep_session_key)
 
-        #TODO send a notification mail to the user when the notification channel exists
         logger_mfa.info("event=enrollment_confirmed uid=%s ip=%s provider=%s", ctx.uid, ip, method["provider"])
         return self._status(method)
 
@@ -526,7 +524,6 @@ class ModuleMfa:
             self._set_method(ctx.uid, None)
             self._revoke_other_sessions(cache, ctx.uid, keep_session_key)
 
-        #TODO send a notification mail to the user when the notification channel exists
         logger_mfa.info("event=disabled uid=%s ip=%s provider=%s", ctx.uid, ip, method["provider"])
 
     def admin_reset(self, uid: str) -> bool:
