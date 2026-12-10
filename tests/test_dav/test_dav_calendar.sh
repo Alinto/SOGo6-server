@@ -65,6 +65,8 @@ TEST COVERAGE:
   16  Alarms: added and dismissed by Thunderbird, on an event and on an invitation; the VALARM of other clients
   17  Transparency: an invitation shown as free or busy by its attendee over DAV, by Thunderbird and over REST
   18  Occurrences declined by an attendee: excluded over DAV, deleted by Thunderbird, detached or not
+  19  Calendars shared with the user: listed under their SOGo 5 name with the privileges of the share, read and
+      written by class for their owner, own name of the user, not subscribed, revoked
 EOF
     exit 0
 }
@@ -2134,9 +2136,150 @@ check_contains "no description" "$(prop_status "$CAL_PATH" calendar-description)
 check_contains "time zone back to UTC" "$(prop "$CAL_PATH" calendar-timezone)" "TZID:UTC"
 check_equal "opaque again" "$(prop_names "$CAL_PATH" schedule-calendar-transp)" "C:opaque"
 
+# -- 19. SHARED CALENDARS ------------------------------------------------------
+
+step "49. Shared calendars - listing and naming"
+info "$OTHER shares a calendar with the user over REST, subscribing it: the home of the user lists it under the name SOGo 5 gives a subscribed folder, <owner escaped>_<key>, with the privileges the share gives."
+
+SHARE_RUN="${CAL_KEY:0:8}"
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_OTHER" -d "{\"name\": \"Shared $SHARE_RUN\"}")
+check_code "POST /calendars of $OTHER" "$CODE" "201"
+SHARE_KEY=$(extract '.data.key')
+# The events of the owner, one per class shown: public modified by the user, private shown busy
+share_event() {
+    CODE=$(req -X POST "$BASE/calendars/$SHARE_KEY/events" -H "$H_JSON" -H "$H_OTHER" -d "{\"title\": \"$1 $SHARE_RUN\", \"description\": \"$1 notes\", \"location\": \"$1 room\", \"visibility\": \"$2\", \"date_start\": \"$3\", \"date_end\": \"$4\"}")
+    check_code "POST /events $1 of $OTHER" "$CODE" "201"
+}
+share_event "Shared public" "public" "2037-10-01T10:00:00Z" "2037-10-01T11:00:00Z"
+SHARE_PUBLIC_KEY=$(extract '.data.key'); SHARE_PUBLIC_UID=$(extract '.data.uid')
+share_event "Shared private" "private" "2037-10-02T10:00:00Z" "2037-10-02T11:00:00Z"
+SHARE_PRIVATE_UID=$(extract '.data.uid')
+CODE=$(req -X PUT "$BASE/calendars/$SHARE_KEY/share" -H "$H_JSON" -H "$H_OTHER" -d "[{\"c_email\": \"$USER\", \"uid\": \"$USER\", \"user_class\": \"user\", \"subscribe\": true, \"rights\": {\"public\": \"modify\", \"confidential\": \"none\", \"private\": \"view-date-time\", \"can_create_objects\": true, \"can_erase_objects\": true}}]")
+check_code "PUT /calendars/share by $OTHER, subscribing the user" "$CODE" "200"
+OTHER_ESCAPED=$(printf '%s' "$OTHER" | sed -e 's/_/_U_/g' -e 's/\./_D_/g' -e 's/@/_A_/g')
+SHARED_PATH="$HOME_PATH${OTHER_ESCAPED}_$SHARE_KEY/"
+CODE=$(propfind "$HOME_PATH" 1 D:displayname)
+check_code "PROPFIND of the home" "$CODE" "207"
+check_contains "home" "$(hrefs)" "$SHARED_PATH"
+check_equal "displayname of the shared calendar" "$(prop "$SHARED_PATH" displayname)" "Shared $SHARE_RUN"
+CODE=$(propfind "$SHARED_PATH" 0 D:current-user-privilege-set)
+check_code "PROPFIND of the shared calendar" "$CODE" "207"
+PRIVILEGES=$(prop_names "$SHARED_PATH" current-user-privilege-set | tr ' ' '\n' | grep -v '^D:privilege$' | tr '\n' ' ')
+check_equal "privileges given by the share" "$PRIVILEGES" "D:read C:read-free-busy D:write D:write-properties D:write-content D:bind D:unbind "
+
+
+step "50. Shared calendars - reading and writing, by class"
+info "The objects of the shared calendar are read and written for its owner: the private event shown busy is masked and never written over nor deleted; the public one is written; an event created is organized by the owner, and one the user would organize is refused."
+
+CODE=$(dav GET "$SHARED_PATH$SHARE_PUBLIC_UID.ics")
+check_code "GET of the public event" "$CODE" "200"
+check_contains "public event" "$(body)" "SUMMARY:Shared public $SHARE_RUN"
+check_contains "public event" "$(body)" "LOCATION:Shared public room"
+CODE=$(dav GET "$SHARED_PATH$SHARE_PRIVATE_UID.ics")
+check_code "GET of the private event" "$CODE" "200"
+check_contains "private event, masked" "$(body)" "SUMMARY:Busy"
+check_not_contains "private event, masked" "$(body)" "Shared private"
+CODE=$(put "$SHARED_PATH$SHARE_PUBLIC_UID.ics" "BEGIN:VEVENT
+UID:$SHARE_PUBLIC_UID
+DTSTAMP:20370601T000000Z
+SUMMARY:Written over DAV $SHARE_RUN
+CLASS:PUBLIC
+DTSTART:20371001T100000Z
+DTEND:20371001T110000Z
+END:VEVENT")
+check_code "PUT over the public event" "$CODE" "204"
+CODE=$(req "$BASE/events/$SHARE_PUBLIC_KEY" -H "$H_OTHER")
+check_equal "title read by the owner" "$(extract '.data.title')" "Written over DAV $SHARE_RUN"
+CODE=$(put "$SHARED_PATH$SHARE_PRIVATE_UID.ics" "BEGIN:VEVENT
+UID:$SHARE_PRIVATE_UID
+DTSTAMP:20370601T000000Z
+SUMMARY:Busy
+CLASS:PRIVATE
+DTSTART:20371002T100000Z
+DTEND:20371002T110000Z
+END:VEVENT")
+check_code "PUT over the private event shown busy" "$CODE" "403"
+check_contains "condition" "$(body)" "need-privileges"
+CODE=$(put "${SHARED_PATH}created-$SHARE_RUN.ics" "BEGIN:VEVENT
+UID:shared-created-$SHARE_RUN
+DTSTAMP:20370601T000000Z
+SUMMARY:Created over DAV $SHARE_RUN
+CLASS:PUBLIC
+DTSTART:20371003T100000Z
+DTEND:20371003T110000Z
+END:VEVENT")
+check_code "PUT of a new public event" "$CODE" "201"
+CODE=$(req "$BASE/calendars/$SHARE_KEY/events?start_date_time=2037-10-03T00:00:00Z&end_date_time=2037-10-03T23:59:59Z" -H "$H_OTHER")
+check_equal "organizer of the event created" "$(extract "[.data.events[] | select(.uid == \"shared-created-$SHARE_RUN\") | .organizer.email][0]")" "$OTHER"
+CODE=$(put "${SHARED_PATH}organized-$SHARE_RUN.ics" "BEGIN:VEVENT
+UID:shared-organized-$SHARE_RUN
+DTSTAMP:20370601T000000Z
+SUMMARY:Organized by the user $SHARE_RUN
+CLASS:PUBLIC
+DTSTART:20371004T100000Z
+DTEND:20371004T110000Z
+ORGANIZER:mailto:$USER
+ATTENDEE:mailto:guest@example.org
+END:VEVENT")
+check_code "PUT of an event the user organizes in the calendar of $OTHER" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-organizer"
+CODE=$(dav DELETE "$SHARED_PATH$SHARE_PRIVATE_UID.ics")
+check_code "DELETE of the private event shown busy" "$CODE" "403"
+CODE=$(dav DELETE "$SHARED_PATH$SHARE_PUBLIC_UID.ics")
+check_code "DELETE of the public event" "$CODE" "204"
+
+
+step "51. Shared calendars - own name, properties of the owner"
+info "The user names the shared calendar for itself; its other properties stay its owner's: a property changing one is refused, and the others of the request are not written (RFC 4918 section 9.2)."
+
+CODE=$(dav PROPPATCH "$SHARED_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Team of the other</D:displayname></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the name" "$CODE" "207"
+check_contains "displayname" "$(prop_status "$SHARED_PATH" displayname)" "200"
+CODE=$(propfind "$SHARED_PATH" 0 D:displayname)
+check_equal "own name of the user" "$(prop "$SHARED_PATH" displayname)" "Team of the other"
+CODE=$(req "$BASE/calendars/$SHARE_KEY" -H "$H_OTHER")
+check_equal "name kept by the owner" "$(extract '.data.name')" "Shared $SHARE_RUN"
+CODE=$(dav PROPPATCH "$SHARED_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><IC:calendar-color>#000000</IC:calendar-color></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the color of the owner" "$CODE" "207"
+check_contains "calendar-color, the owner's" "$(prop_status "$SHARED_PATH" calendar-color)" "403"
+CODE=$(dav PROPPATCH "$SHARED_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Not written</D:displayname><C:calendar-description>Taken</C:calendar-description></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the name and the description" "$CODE" "207"
+check_contains "calendar-description, the owner's" "$(prop_status "$SHARED_PATH" calendar-description)" "403"
+check_contains "displayname, not written" "$(prop_status "$SHARED_PATH" displayname)" "424"
+CODE=$(propfind "$SHARED_PATH" 0 D:displayname)
+check_equal "own name kept" "$(prop "$SHARED_PATH" displayname)" "Team of the other"
+
+
+step "52. Shared calendars - not subscribed, revocation"
+info "A calendar shared without subscription is not listed but found by its path; once its share is removed, the shared calendar is gone."
+
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_OTHER" -d "{\"name\": \"Unlisted $SHARE_RUN\"}")
+check_code "POST /calendars of $OTHER" "$CODE" "201"
+UNLISTED_KEY=$(extract '.data.key')
+CODE=$(req -X PUT "$BASE/calendars/$UNLISTED_KEY/share" -H "$H_JSON" -H "$H_OTHER" -d "[{\"c_email\": \"$USER\", \"uid\": \"$USER\", \"user_class\": \"user\", \"rights\": {\"public\": \"view-all\", \"confidential\": \"none\", \"private\": \"none\", \"can_create_objects\": false, \"can_erase_objects\": false}}]")
+check_code "PUT /calendars/share by $OTHER, without subscription" "$CODE" "200"
+UNLISTED_PATH="$HOME_PATH${OTHER_ESCAPED}_$UNLISTED_KEY/"
+CODE=$(propfind "$HOME_PATH" 1 D:displayname)
+check_not_contains "home" "$(hrefs)" "$UNLISTED_PATH"
+CODE=$(propfind "$UNLISTED_PATH" 0 D:displayname D:current-user-privilege-set)
+check_code "PROPFIND of the calendar not subscribed to" "$CODE" "207"
+check_equal "displayname" "$(prop "$UNLISTED_PATH" displayname)" "Unlisted $SHARE_RUN"
+PRIVILEGES=$(prop_names "$UNLISTED_PATH" current-user-privilege-set | tr ' ' '\n' | grep -v '^D:privilege$' | tr '\n' ' ')
+check_equal "privileges, read only" "$PRIVILEGES" "D:read C:read-free-busy "
+CODE=$(req -X PUT "$BASE/calendars/$SHARE_KEY/share" -H "$H_JSON" -H "$H_OTHER" -d "[]")
+check_code "PUT /calendars/share by $OTHER, removing the share" "$CODE" "200"
+CODE=$(propfind "$SHARED_PATH" 0 D:displayname)
+check_code "PROPFIND of the shared calendar once revoked" "$CODE" "404"
+CODE=$(propfind "$HOME_PATH" 1 D:displayname)
+check_not_contains "home" "$(hrefs)" "$SHARED_PATH"
+for SHARE_CAL in "$SHARE_KEY" "$UNLISTED_KEY"; do
+    CODE=$(req -X DELETE "$BASE/calendars/$SHARE_CAL" -H "$H_OTHER")
+    check_code "DELETE /calendars of $OTHER" "$CODE" "200"
+done
+
 # -- END -----------------------------------------------------------------------
 
-step "49. Delete - test calendar"
+step "53. Delete - test calendar"
 info "Skipped without -d."
 
 if $DO_DELETE; then

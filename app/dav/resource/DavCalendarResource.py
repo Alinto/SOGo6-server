@@ -149,9 +149,9 @@ class DavCalendarResource(DavResource):
     def update_properties(self, props: DavProps) -> None:
         """Write the properties of the calendar a PROPPATCH sets and removes, all of them or none (see
         InterfaceDavCalendar.update_calendar). The calendar module checks the rights; the request is refused before for
-        a user not granted DAV:write-properties among the privileges served (see
-        CalendarPermissionsSerializerDavProps), as a subscription. The removal of a property it does not have is left
-        out.
+        a user not granted DAV:write-properties among the privileges served (see CalCalendarSerializerDavProps), as on
+        a calendar shared read only; on one the user subscribed to and writes, only its own name changes. The removal of
+        a property it does not have is left out.
 
         :raises DavPrivilegeException: for a user not granted DAV:write-properties, or refused by the calendar module,
             naming this privilege on the calendar (RFC 3744 section 7.1.1)

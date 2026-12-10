@@ -26,7 +26,9 @@ class DavPath:
 
     <root> is the DAV root the request went through: "/dav/", or "/SOGo/dav/" for the clients set up on SOGo 5.
     <account> is the login of the user, followed by "!<alias>" for an account signed in with an alias. <name> is
-    "personal" for the default calendar, as on SOGo 5, and the key of the calendar for the other ones. <object> is the
+    "personal" for the default calendar, as on SOGo 5, and the key of the calendar for the other ones; a calendar
+    shared with the user is prefixed with its owner, as SOGo 5 names a subscribed folder (see
+    InterfaceDavCalendar._calendar_name), as "bob_A_example_D_org_personal". <object> is the
     name of the object kept by the calendar module, the one the client that created it gave it or its UID followed by
     ".ics", with "%" and "/" written "%25" and "%2F": a path reaches the server percent-decoded, and a "/" of a name
     would read as a new segment.

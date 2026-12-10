@@ -168,6 +168,12 @@ def test_calendar_object_refused_named_in_body(error, status, condition):
     assert condition in response.body
 
 
+def test_organizer_not_owner_named_in_body():
+    response = _dispatch(FakePropfindHandler(error=err.ERROR_DAV_ORGANIZER_NOT_OWNER), DavRequest("PROPFIND", ""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert b"<C:valid-organizer />" in response.body
+
+
 def test_privilege_lacking_named_in_body():
     exception = DavPrivilegeException(
         error=err.ERROR_CALENDAR_ACCESS_DENIED,

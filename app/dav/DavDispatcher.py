@@ -17,6 +17,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_VALID_CALENDAR_DATA,
     CALDAV_VALID_CALENDAR_OBJECT_RESOURCE,
     CALDAV_VALID_FILTER,
+    CALDAV_VALID_ORGANIZER,
     DAV_NEED_PRIVILEGES,
     DAV_PROPFIND_FINITE_DEPTH,
     DAV_SUPPORTED_REPORT,
@@ -64,6 +65,7 @@ class DavDispatcher:
         err.ERROR_CALENDAR_EVENT_DUPLICATE: CALDAV_NO_UID_CONFLICT,
         err.ERROR_CALENDAR_NOT_ORGANIZER: CALDAV_ALLOWED_ATTENDEE_CHANGE,
         err.ERROR_CALENDAR_ACCESS_DENIED: DAV_NEED_PRIVILEGES,
+        err.ERROR_DAV_ORGANIZER_NOT_OWNER: CALDAV_VALID_ORGANIZER,
     }
     # Errors of the calendar module refusing the data of a client, the end of an event before its start or a text
     # over its limit included: a failed precondition, answered with 403 rather than their own 400 or 422 (RFC 4791

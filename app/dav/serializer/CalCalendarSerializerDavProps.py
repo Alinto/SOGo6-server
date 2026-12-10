@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from app.dav.DavConst import DAV_CALENDAR_COMPONENTS
 from app.dav.DavTag import DavTag
 from app.dav.serializer.CalendarPermissionsSerializerDavProps import CalendarPermissionsSerializerDavProps
@@ -35,7 +37,9 @@ class CalCalendarSerializerDavProps(Serializer[CalCalendar, DavProps]):
     def serialize(self, data: CalCalendar) -> DavProps:
         """Return the name, the change tag and the components of the calendar, then its color and its
         description when it has them, its time zone written by the calendar module, whether its objects make its owner
-        busy, the size of its objects at most and the privileges of the user, read only without permissions."""
+        busy, the size of its objects at most and the privileges of the user, read only without permissions. On a
+        calendar shared with the user and subscribed to, the user writes the properties when it writes the content: the
+        name it gives the calendar for itself only (see InterfaceDavCalendar.update_calendar)."""
         properties: dict[DavName, DavPropValue] = {
             DAV_DISPLAYNAME: DavText(value=data.name),
             CALENDARSERVER_GETCTAG: DavText(value=DavTag.collection_tag(data.ctag)),
@@ -48,7 +52,9 @@ class CalCalendarSerializerDavProps(Serializer[CalCalendar, DavProps]):
         properties[CALDAV_CALENDAR_TIMEZONE] = DavText(value=self._timezone_serializer.serialize(data))
         properties[CALDAV_SCHEDULE_CALENDAR_TRANSP] = DavScheduleTransp(opaque=data.include_in_freebusy)
         properties[CALDAV_MAX_RESOURCE_SIZE] = DavText(value=str(MAX_EVENT_ICS_BYTES))
-        properties.update(
-            self._permissions_serializer.serialize(data.permissions or CalendarPermissions.denied()).values
-        )
+        permissions: CalendarPermissions = data.permissions or CalendarPermissions.denied()
+        if data.subscribed:
+            # The subscriber edits the calendar as far as its own name goes
+            permissions = replace(permissions, can_edit_calendar=True)
+        properties.update(self._permissions_serializer.serialize(permissions).values)
         return DavProps(values=properties)

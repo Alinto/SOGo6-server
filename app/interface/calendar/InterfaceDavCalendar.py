@@ -6,10 +6,14 @@ module goes up to the DAV dispatcher, which answers its HTTP status.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from app.auth.User import User
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
 from app.config.settings.UserSettings import UserCalendarGeneralSettings
+from app.manager.dav.protocol.DavPropertyException import DavPropertyException
+from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
@@ -33,15 +37,15 @@ from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
 from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
+from app.utils.strings import sogo5_identifier
 
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from app.auth.User import User
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
-    from app.manager.dav.protocol.model.DavProps import DavProps
+    from app.manager.dav.protocol.model.DavName import DavName
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.imip.ImipMessage import ImipMessage
@@ -92,7 +96,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         )
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._schedules: bool | None = None
-        self._calendar_user: CalendarUser = CalendarUser(user=user, owner=user)
+        # The acting user and the owner of the calendars, by owner: the user on its own calendars, and on the calendar
+        # of another user, that user, read once in the request (see _calendar_user_for)
+        self._calendar_users: dict[str, CalendarUser] = {user.uid: CalendarUser(user=user, owner=user)}
         self._calendar_serializer: Serializer[CalCalendar, DavProps] = calendar_serializer
         self._calendar_deserializer: Deserializer[DavProps, CalCalendar] = calendar_deserializer
         self._events_serializer: Serializer[list[CalEvent], DavProps] = events_serializer
@@ -105,7 +111,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             CalEventsSerializerIcal(CalEventSerializerIcal())
         )
         self._default_calendar_name: str = default_calendar_name
-        self._calendars: list[CalCalendar] | None = None
+        # The calendars the user owns, the ones of the home (see get_all_calendars), then the ones shared with the user
+        # it does not list, each read once and only when needed
+        self._owned_calendars: list[CalCalendar] | None = None
+        self._listed_calendars: list[CalCalendar] | None = None
+        self._unlisted_calendars: list[CalCalendar] | None = None
         # Components of each event found, by name of its calendar and name of the event in the path
         self._events_by_name: dict[tuple[str, str], list[CalEvent]] = {}
         # Instances read for an expand, by name of the calendar and time range, then by name of their event: each event
@@ -113,29 +123,50 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self._instances: dict[tuple[str, datetime, datetime], dict[str, list[CalEvent]]] = {}
 
     def get_all_calendars(self) -> dict[str, DavProps]:
-        """Return the properties of the calendars owned by the user, whatever their source, by name in the path.
-        The calendars shared with the user are not listed: a shared default calendar would take the name of the
-        default calendar of the user."""
+        """Return the properties of the calendars of the home, by name in the path: the ones the user owns, whatever
+        their source, then the ones shared with the user and subscribed to, under the name the user gave them (see
+        ModuleCalendar.get_all_calendars and _calendar_name)."""
         return {
-            self._calendar_name(calendar): self._calendar_serializer.serialize(calendar)
-            for calendar in self.module.get_all_owned_calendars(self.user)
+            self._calendar_name(calendar): self._calendar_serializer.serialize(calendar) for calendar in self._listed()
         }
 
     def get_calendar(self, name: str) -> DavProps:
-        """Return the properties of a calendar listed by get_all_calendars, from its name in the path (see
-        _require_calendar)."""
+        """Return the properties of a calendar from its name in the path (see _require_calendar)."""
         return self._calendar_serializer.serialize(self._require_calendar(name))
 
     def update_calendar(self, calendar_name: str, props: DavProps) -> None:
-        """Write the properties of a calendar listed by get_all_calendars, the ones a PROPPATCH sets and removes: all
-        of them, or none when one is refused (see ``calendar_deserializer``).
+        """Write the properties of a calendar, the ones a PROPPATCH sets and removes: all of them, or none when one is
+        refused (see ``calendar_deserializer``). On a calendar shared with the user and subscribed to, only its name
+        changes, the name the user gives it for itself, kept with its subscription as by the REST API
+        (InterfaceApiCalendarCalendar.update_calendar): a property changing anything else is its owner's, refused
+        alone, one sent unchanged is accepted (RFC 4918 section 9.2.1).
 
-        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, or the error of the writing
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, ERROR_CALENDAR_ACCESS_DENIED
+            for a shared calendar not subscribed to, or the error of the writing
         :raises DavPropertyException: naming each property refused, before anything is written
         """
         calendar: CalCalendar = self._require_calendar(calendar_name)
         updated: CalCalendar = self._calendar_deserializer.deserialize_with_update(calendar, props)
-        self.module.update_calendar(user=self.user, key=calendar.require_key, calendar=updated)
+        if calendar.user_uid == self.user.uid:
+            self.module.update_calendar(user=self.user, key=calendar.require_key, calendar=updated)
+            return
+        if not calendar.subscribed:
+            raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+        refused: dict[DavName, err.E] = {
+            name: err.ERROR_DAV_PROPERTY_NOT_WRITABLE
+            for name in [*props.values, *props.removed]
+            if self._changes_more_than_name(calendar=calendar, props=props, name=name)
+        }
+        if refused:
+            raise DavPropertyException(refused=refused)
+        if updated.name != calendar.name:
+            self._user_module.update_folder_name(
+                uid=self.user.uid,
+                resource="CALENDAR",
+                folder_id=calendar.require_key,
+                name=updated.name,
+                owner_key="SUBS",
+            )
 
     def get_all_events(self, calendar_name: str, object_names: list[str] | None = None) -> dict[str, DavProps]:
         """
@@ -150,10 +181,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :return: The properties of the events, by name
         :rtype: dict[str, DavProps]
         """
-        calendar_key: str = self._require_calendar(calendar_name).require_key
+        calendar: CalCalendar = self._require_calendar(calendar_name)
+        calendar_key: str = calendar.require_key
+        calendar_user: CalendarUser = self._calendar_user_for(calendar)
         names: list[str] | None = None if object_names is None else sorted(set(object_names))
         events: list[CalEvent] = self.module.get_all_events(
-            self._calendar_user,
+            calendar_user,
             start=None,
             end=None,
             search=None,
@@ -162,7 +195,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             object_names=names,
         )
         tasks: list[CalEvent] = self.module.get_all_tasks(
-            self._calendar_user,
+            calendar_user,
             start=None,
             end=None,
             search=None,
@@ -199,7 +232,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :return: The properties of the events, by name
         :rtype: dict[str, DavProps]
         """
-        calendar_key: str = self._require_calendar(calendar_name).require_key
+        calendar: CalCalendar = self._require_calendar(calendar_name)
+        calendar_key: str = calendar.require_key
+        calendar_user: CalendarUser = self._calendar_user_for(calendar)
         if timezone_ics is not None:
             self._timezone_deserializer.deserialize(timezone_ics)
         component_type: ComponentType | None = InterfaceDavCalendar._COMPONENTS.get(calendar_filter.component)
@@ -208,7 +243,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         tasks: list[CalEvent] = []
         if component_type != ComponentType.TASK:
             events = self.module.get_all_events_overlapping(
-                self._calendar_user,
+                calendar_user,
                 calendar_key=calendar_key,
                 start=calendar_filter.start,
                 end=calendar_filter.end,
@@ -217,7 +252,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             )
         if component_type != ComponentType.EVENT:
             tasks = self.module.get_all_tasks_overlapping(
-                self._calendar_user,
+                calendar_user,
                 calendar_key=calendar_key,
                 start=calendar_filter.start,
                 end=calendar_filter.end,
@@ -295,18 +330,20 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         first_event: CalEvent = self._found_events(calendar_name=calendar_name, object_name=object_name)[0]
         instances: dict[str, list[CalEvent]] | None = self._instances.get((calendar_name, start, end))
         if instances is None or object_name not in instances:
-            calendar_key: str = self._require_calendar(calendar_name).require_key
+            calendar: CalCalendar = self._require_calendar(calendar_name)
+            calendar_key: str = calendar.require_key
+            calendar_user: CalendarUser = self._calendar_user_for(calendar)
             names: list[str] = sorted(found_name for name, found_name in self._events_by_name if name == calendar_name)
             instances = {name: [] for name in names}
             for instance in self.module.get_all_events_overlapping(
-                self._calendar_user,
+                calendar_user,
                 calendar_key=calendar_key,
                 start=start,
                 end=end,
                 expand=True,
                 object_names=names,
             ) + self.module.get_all_tasks_overlapping(
-                self._calendar_user,
+                calendar_user,
                 calendar_key=calendar_key,
                 start=start,
                 end=end,
@@ -352,9 +389,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type body: str
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar,
             ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED for an invitation with occurrences, the errors of the
-            deserializer, of CalEvent.validate for an occurrence, before anything is written, or of the calendar module
+            deserializer, of CalEvent.validate for an occurrence or of _require_owner_organizer, before anything is
+            written, or of the calendar module
         """
         calendar: CalCalendar = self._require_calendar(calendar_name)
+        calendar_user: CalendarUser = self._calendar_user_for(calendar)
         deserializer: CalObjectDeserializerIcal = CalObjectDeserializerIcal(
             CalEventsDeserializerIcal(CalEventDeserializerIcal(default_timezone=calendar.timezone))
         )
@@ -364,28 +403,29 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         # The calendar module writes the series then each occurrence: they are checked before the first write
         for occurrence in occurrences:
             occurrence.validate()
+        InterfaceDavCalendar._require_owner_organizer(calendar_user=calendar_user, events=[series, *occurrences])
         series.object_name = object_name
         if series.component_type == ComponentType.TASK:
-            self.module.create_task(self._calendar_user, calendar.require_key, series)
+            self.module.create_task(calendar_user, calendar.require_key, series)
             return
         # The occurrences of an invitation are not written: refused before its series is
-        if occurrences and series.organizer is not None and not self._calendar_user.organizes(series):
+        if occurrences and series.organizer is not None and not calendar_user.organizes(series):
             raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
-        organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
+        organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
         created: CalEvent = self.module.create_event(
-            calendar_user=self._calendar_user, calendar_key=calendar.require_key, event=series, organizer=organizer
+            calendar_user=calendar_user, calendar_key=calendar.require_key, event=series, organizer=organizer
         )
-        self._send(ImipBuilder.build_request(created, self._calendar_user))
+        self._send(ImipBuilder.build_request(created, calendar_user))
         for occurrence in deserializer.deserialize_with_update([created], body)[1:]:
             written: CalEvent = self.module.update_event(
-                calendar_user=self._calendar_user,
+                calendar_user=calendar_user,
                 event_key=occurrence.require_key,
                 event_update=occurrence,
                 organizer=organizer,
             )
-            self._send(ImipBuilder.build_request(written, self._calendar_user))
+            self._send(ImipBuilder.build_request(written, calendar_user))
 
-    def update_event(self, calendar_name: str, object_name: str, body: str) -> None:
+    def update_event(self, calendar_name: str, object_name: str, body: str) -> None:  # pylint: disable=too-many-locals
         """
         Replace an event or a task found in the request (see get_event) by the VCALENDAR of a client, as the REST API
         does (see CalObjectDeserializerIcal.deserialize_with_update): the detached occurrences it no longer holds are
@@ -402,11 +442,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type object_name: str
         :param body: The VCALENDAR of the event
         :type body: str
-        :raises RequestException: the errors of the deserializer, of CalEvent.validate, before anything is written, or
-            of the calendar module
+        :raises RequestException: the errors of the deserializer, of CalEvent.validate or of _require_owner_organizer,
+            before anything is written, or of the calendar module
         :raises BugException: for an event not found in the request
         """
         stored: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
+        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
         deserializer: CalObjectDeserializerIcal = CalObjectDeserializerIcal(
             CalEventsDeserializerIcal(CalEventDeserializerIcal(default_timezone=stored[0].timezone))
         )
@@ -414,8 +455,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         # The calendar module writes each component in turn: they are checked before the first write
         for event in events:
             event.validate()
+        InterfaceDavCalendar._require_owner_organizer(calendar_user=calendar_user, events=events)
         if events[0].component_type == ComponentType.TASK:
-            self.module.update_task(self._calendar_user, events[0].require_key, events[0])
+            self.module.update_task(calendar_user, events[0].require_key, events[0])
         else:
             slots: set[datetime | None] = {event.recurrence_id for event in events}
             for occurrence in stored:
@@ -427,31 +469,37 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                     events[0].recurrence_id is None
                     and occurrence.recurrence_id in events[0].recurrence_exceptions
                     and occurrence.organizer is not None
-                    and not self._calendar_user.organizes(occurrence)
+                    and not calendar_user.organizes(occurrence)
                 ):
                     declined: CalEvent = self.module.set_attendance_status(
-                        calendar_user=self._calendar_user,
+                        calendar_user=calendar_user,
                         event_key=occurrence.require_key,
                         status=AttendeeStatus.DECLINED,
                         sequence=occurrence.sequence,
                     )
-                    self._send(self._message(stored=occurrence, written=declined))
+                    self._send(
+                        InterfaceDavCalendar._message(calendar_user=calendar_user, stored=occurrence, written=declined)
+                    )
                     continue
                 cancelled: CalEvent | None = self.module.delete_event(
-                    calendar_user=self._calendar_user, event_key=occurrence.require_key
+                    calendar_user=calendar_user, event_key=occurrence.require_key
                 )
                 self._send(None if cancelled is None else ImipBuilder.build_cancel(cancelled))
             by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
-            organizer: CalOrganizer = CalOrganizer(email=self._calendar_user.owner.mail)
+            organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
             for event in events:
                 written: CalEvent = self.module.update_event(
-                    calendar_user=self._calendar_user,
+                    calendar_user=calendar_user,
                     event_key=event.require_key,
                     event_update=event,
                     organizer=organizer,
                 )
                 # A new occurrence is compared with its series
-                self._send(self._message(stored=by_slot.get(event.recurrence_id, stored[0]), written=written))
+                self._send(
+                    InterfaceDavCalendar._message(
+                        calendar_user=calendar_user, stored=by_slot.get(event.recurrence_id, stored[0]), written=written
+                    )
+                )
         del self._events_by_name[(calendar_name, object_name)]
 
     def delete_event(self, calendar_name: str, object_name: str, reply: bool = True) -> None:
@@ -473,30 +521,45 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :raises BugException: for an event not found in the request
         """
         events: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
+        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
         # The components of a task are all deleted with its first one; the master of an event comes first
         if events[0].component_type == ComponentType.TASK:
-            self.module.delete_task(self._calendar_user, events[0].require_key)
+            self.module.delete_task(calendar_user, events[0].require_key)
         else:
             for event in events[:1] if events[0].recurrence_id is None else events:
-                cancelled: CalEvent | None = self.module.delete_event(self._calendar_user, event.require_key)
+                cancelled: CalEvent | None = self.module.delete_event(calendar_user, event.require_key)
                 if cancelled is not None:
                     self._send(ImipBuilder.build_cancel(cancelled))
                 elif reply:
-                    self._send(ImipBuilder.build_decline(event, self._calendar_user))
+                    self._send(ImipBuilder.build_decline(event, calendar_user))
         del self._events_by_name[(calendar_name, object_name)]
 
-    def _message(self, stored: CalEvent, written: CalEvent) -> ImipMessage | None:
-        """Return the iMIP message of a component written, compared with the one it replaced: the REQUEST of a new
-        revision of an event the user organizes, a client sending its whole object back on any change, else the
-        REPLY of a new answer of the user."""
-        if self._calendar_user.organizes(written):
+    @staticmethod
+    def _require_owner_organizer(calendar_user: CalendarUser, events: list[CalEvent]) -> None:
+        """Refuse an object the user organizes in a calendar shared with it: only an address of the owner of a calendar
+        organizes a scheduling object of it (RFC 6638 section 3.1). A client of the user sets the user as organizer of
+        the invitations it sends, whatever the calendar.
+
+        :raises RequestException: ERROR_DAV_ORGANIZER_NOT_OWNER for a component organized by the user and not by the
+            owner of the calendar
+        """
+        for event in events:
+            if event.is_organized_by(calendar_user.user.mail) and not event.is_organized_by(calendar_user.owner.mail):
+                raise RequestException(error=err.ERROR_DAV_ORGANIZER_NOT_OWNER)
+
+    @staticmethod
+    def _message(calendar_user: CalendarUser, stored: CalEvent, written: CalEvent) -> ImipMessage | None:
+        """Return the iMIP message of a component written in a calendar, compared with the one it replaced: the REQUEST
+        of a new revision of an event the user organizes, a client sending its whole object back on any change, else
+        the REPLY of a new answer of the user."""
+        if calendar_user.organizes(written):
             if written.sequence <= stored.sequence:
                 return None
-            return ImipBuilder.build_request(written, self._calendar_user)
-        mail: str = self._calendar_user.owner.mail
+            return ImipBuilder.build_request(written, calendar_user)
+        mail: str = calendar_user.owner.mail
         if written.attendance_status_for(mail) == stored.attendance_status_for(mail):
             return None
-        return ImipBuilder.build_reply(written, self._calendar_user)
+        return ImipBuilder.build_reply(written, calendar_user)
 
     def _send(self, message: ImipMessage | None) -> None:
         """Send the iMIP message of a write, when the server schedules (see schedules)."""
@@ -504,23 +567,70 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             ImipSender.send(self._mail_outgoing, message)
 
     def _require_calendar(self, name: str) -> CalCalendar:
-        """Return the owned calendar named in a path: by its name, or the default calendar by its key. The name is
-        case-sensitive. The calendars are read once.
+        """Return the calendar named in a path: one the user owns by its name or its key, else one shared with the user
+        by its name, subscribed to, or not and found while the user sees it (ModuleCalendar.get_shared_calendars): the
+        rights give the access, the subscription only the listing. The name is case-sensitive. The calendars shared
+        with the user are read only for a name no owned calendar has.
 
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar
         """
-        if self._calendars is None:
-            self._calendars = self.module.get_all_owned_calendars(self.user)
-        for calendar in self._calendars:
+        if self._owned_calendars is None:
+            self._owned_calendars = self.module.get_all_owned_calendars(self.user)
+        for calendar in self._owned_calendars:
             if name in (self._calendar_name(calendar), calendar.key):
+                return calendar
+        for calendar in self._listed():
+            if calendar.user_uid != self.user.uid and name == self._calendar_name(calendar):
+                return calendar
+        if self._unlisted_calendars is None:
+            self._unlisted_calendars = [
+                calendar for calendar in self.module.get_shared_calendars(self.user) if not calendar.subscribed
+            ]
+        for calendar in self._unlisted_calendars:
+            if name == self._calendar_name(calendar):
                 return calendar
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
 
+    def _listed(self) -> list[CalCalendar]:
+        """Return the calendars of the home, read once: the shared ones are the ones the user subscribed to, marked
+        so (the calendar module only marks the shared calendars it offers, see get_shared_calendars)."""
+        if self._listed_calendars is None:
+            self._listed_calendars = [
+                calendar if calendar.user_uid == self.user.uid else replace(calendar, subscribed=True)
+                for calendar in self.module.get_all_calendars(self.user)
+            ]
+        return self._listed_calendars
+
+    def _changes_more_than_name(self, calendar: CalCalendar, props: DavProps, name: DavName) -> bool:
+        """True when a property of a PROPPATCH, applied alone, changes a calendar shared with the user beyond its
+        name (see update_calendar)."""
+        single: DavProps = (
+            DavProps(values={name: props.values[name]}) if name in props.values else DavProps(removed=frozenset({name}))
+        )
+        changed: CalCalendar = self._calendar_deserializer.deserialize_with_update(calendar, single)
+        return replace(changed, name=calendar.name) != calendar
+
     def _calendar_name(self, calendar: CalCalendar) -> str:
-        """Return the name of a calendar in its path: the default name for the default calendar, its key otherwise."""
-        if calendar.is_default:
-            return self._default_calendar_name
-        return calendar.require_key
+        """Return the name of a calendar in its path: the default name for the default calendar, its key otherwise. The
+        name of a calendar shared with the user starts with its owner, as SOGo 5 names a subscribed folder: a client
+        set up on SOGo 5 finds its subscriptions again."""
+        name: str = self._default_calendar_name if calendar.is_default else calendar.require_key
+        if calendar.user_uid == self.user.uid:
+            return name
+        return f"{sogo5_identifier(calendar.user_uid)}_{name}"
+
+    def _calendar_user_for(self, calendar: CalCalendar) -> CalendarUser:
+        """Return the acting user and the owner of a calendar: the calendar module reads a calendar shared with the
+        user for its owner, masks the events the rights of the user do not show whole and checks each write, and an
+        event created there is organized by the owner, as by the REST API (InterfaceApiCalendarCalendar
+        ._calendar_user_for). The owner needs its mail, from its profile, read once in the request."""
+        owner_uid: str = calendar.user_uid
+        if owner_uid not in self._calendar_users:
+            owner: User = User(uid=owner_uid)
+            owner.mail = owner_uid
+            self._user_module.get_user_profile(owner)
+            self._calendar_users[owner_uid] = CalendarUser(user=self.user, owner=owner)
+        return self._calendar_users[owner_uid]
 
     def _keep_found(self, calendar_name: str, events: list[CalEvent]) -> dict[str, DavProps]:
         """Keep the components of the events of a calendar read for the request, by name of their event, the master

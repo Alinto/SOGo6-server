@@ -1,6 +1,14 @@
 import pytest
 
-from app.utils.strings import get_domain_from_mail, lower_login_domain, strip_accents, parse_url_str, quote, unquote
+from app.utils.strings import (
+    get_domain_from_mail,
+    lower_login_domain,
+    parse_url_str,
+    quote,
+    sogo5_identifier,
+    strip_accents,
+    unquote,
+)
 
 def test_get_domain_from_mail():
     with pytest.raises(TypeError):
@@ -55,3 +63,21 @@ def test_unquote():
     assert unquote('"') == '"'
     for value in ("My Folder", 'With "quotes"', "Back\\slash"):
         assert unquote(quote(value)) == value
+
+
+@pytest.mark.parametrize(
+    "value, escaped",
+    [
+        ("bob@example.org", "bob_A_example_D_org"),
+        ("first_last@example.org", "first_U_last_A_example_D_org"),
+        ("4me@example.org", "_4me_A_example_D_org"),
+        ("plain", "plain"),
+        ("", ""),
+        (
+            "a b+c#d*e:f;g,h'i\"j(k)l[m]n{o}p&q$r",
+            "a_SP_b_P_c_H_d_S_e_C_f_SC_g_CO_h_SQ_i_DQ_j_LP_k_RP_l_LS_m_RS_n_LC_o_RC_p_AM_q_DS_r",
+        ),
+    ],
+)
+def test_sogo5_identifier(value, escaped):
+    assert sogo5_identifier(value) == escaped

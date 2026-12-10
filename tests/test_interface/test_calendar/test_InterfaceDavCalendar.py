@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -89,10 +90,28 @@ class FakeModuleCalendar:
         self.free_busy = []
         self.deleted = []
         self.written = []
+        # The calendars shared with the user: the subscribed ones, every one the user sees, and their own names
+        self.subscribed = []
+        self.shared = []
+        self.personal_names = {}
+        # The calendar the events are read in, and the owner of the calendar of each deletion
+        self.event_calendar = "k-default"
+        self.deleted_owners = []
 
     def get_all_owned_calendars(self, user):
         self.users.append(user)
         return self.calendars
+
+    def get_all_calendars(self, user):
+        self.users.append(user)
+        return self.calendars + [self.with_personal_name(user, calendar) for calendar in self.subscribed]
+
+    def get_shared_calendars(self, user):
+        return [replace(calendar, subscribed=calendar in self.subscribed) for calendar in self.shared]
+
+    def with_personal_name(self, user, calendar):
+        name = self.personal_names.get(calendar.key)
+        return replace(calendar, name=name) if name else calendar
 
     def get_freebusy(self, target_uid, start, end, prefs, calendar_key=None):
         self.free_busy.append((target_uid, start, end, prefs.busy_off_hours, calendar_key))
@@ -116,6 +135,7 @@ class FakeModuleCalendar:
 
     def delete_event(self, calendar_user, event_key):
         self.deleted.append(("event", calendar_user.user, event_key))
+        self.deleted_owners.append(calendar_user.owner.uid)
 
     def delete_task(self, calendar_user, task_key):
         self.deleted.append(("task", calendar_user.user, task_key))
@@ -143,7 +163,7 @@ class FakeModuleCalendar:
         events = [
             event
             for event in self.events or EVENTS
-            if calendar_key == "k-default"
+            if calendar_key == self.event_calendar
             and event.component_type == component_type
             and (object_names is None or event.object_name in object_names)
         ]
@@ -185,6 +205,15 @@ class FakeEventsSerializer:
 class FakeUserProfile:
     def __init__(self):
         self.calendar_preferences = {}
+        # The uids of the profiles read
+        self.profiles = []
+
+    def get_user_profile(self, user):
+        self.profiles.append(user.uid)
+
+    def update_folder_name(self, uid, resource, folder_id, name, owner_key="SUBS"):
+        self.renamed = (uid, resource, folder_id, name, owner_key)
+        return {}
 
     def get_partial_user_preferences(self, uid, part):
         return {part.upper(): self.calendar_preferences}
@@ -888,3 +917,180 @@ def test_delete_invitation_without_reply(interface, monkeypatch):
     interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
     interface.delete_event(calendar_name="personal", object_name="single@example.org.ics", reply=False)
     assert _sent(interface) == []
+
+
+# ========== Calendars shared with the user ==========
+
+BOB_DEFAULT = CalCalendar(
+    user_uid="bob@example.org", name="Bob", key="k-bob", is_default=True, source_type=CalendarSourceType.LOCAL
+)
+BOB_TEAM = CalCalendar(
+    user_uid="bob@example.org", name="Team", key="k-team", timezone="Europe/Paris", source_type=CalendarSourceType.LOCAL
+)
+SHARED_TEAM = "bob_A_example_D_org_k-team"
+
+
+def test_shared_calendars_subscribed_listed_after_their_owner(interface):
+    interface.module.subscribed = [BOB_DEFAULT, BOB_TEAM]
+    assert list(interface.get_all_calendars()) == ["personal", "k-ics", "bob_A_example_D_org_personal", SHARED_TEAM]
+
+
+def test_shared_calendar_listed_with_the_own_name_of_the_user(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface.module.personal_names = {"k-team": "Team of Bob"}
+    assert interface.get_all_calendars()[SHARED_TEAM].values[DISPLAYNAME].value == "Team of Bob"
+
+
+def test_shared_calendars_listed_are_subscribed(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface.get_all_calendars()
+    assert [calendar.subscribed for calendar in interface._calendar_serializer.calendars] == [None, None, True]
+
+
+def test_shared_calendar_not_subscribed_found_by_its_name(interface):
+    interface.module.shared = [BOB_TEAM]
+    assert interface.get_calendar(SHARED_TEAM).values[DISPLAYNAME].value == "Team"
+    assert interface._calendar_serializer.calendars[-1].subscribed is False
+
+
+@pytest.mark.parametrize("name", ["k-team", "team", "alice_A_example_D_org_k-team", "bob@example.org_k-team"])
+def test_shared_calendar_found_by_its_name_only(interface, name):
+    interface.module.shared = [BOB_TEAM]
+    with pytest.raises(RequestException) as ex:
+        interface.get_calendar(name)
+    assert ex.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+def test_shared_calendar_read_as_its_owner(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface.module.event_calendar = "k-team"
+    interface.get_all_events(SHARED_TEAM)
+    interface.get_all_events(SHARED_TEAM)
+    calendar_user = interface.module.reads[-1][2]
+    assert (calendar_user.user, calendar_user.owner.uid, calendar_user.owner.mail) == (
+        USER,
+        "bob@example.org",
+        "bob@example.org",
+    )
+    assert interface.module.reads[-1][3] == "k-team"
+    # The profile of the owner is read once in the request, for its mail
+    assert interface._user_module.profiles == ["bob@example.org"]
+
+
+def test_owned_calendar_read_as_the_user(interface):
+    interface.get_all_events("personal")
+    calendar_user = interface.module.reads[-1][2]
+    assert (calendar_user.user, calendar_user.owner) == (USER, USER)
+    assert interface._user_module.profiles == []
+
+
+def test_event_created_in_shared_calendar_organized_by_its_owner(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface.create_event(calendar_name=SHARED_TEAM, object_name="client.ics", body=_event_ics("new", "SUMMARY:New"))
+    ((written, calendar_key, _, organizer),) = interface.module.written
+    assert (written, calendar_key, organizer.email) == ("create event", "k-team", "bob@example.org")
+
+
+def test_event_updated_in_shared_calendar_as_its_owner(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface.module.event_calendar = "k-team"
+    interface.get_event(calendar_name=SHARED_TEAM, object_name="single@example.org.ics")
+    interface.update_event(
+        calendar_name=SHARED_TEAM,
+        object_name="single@example.org.ics",
+        body=_event_ics("single@example.org", "SUMMARY:Moved"),
+    )
+    ((written, key, event, organizer),) = interface.module.written
+    assert (written, key, event.title, organizer.email) == ("update event", "k-single", "Moved", "bob@example.org")
+
+
+def test_event_deleted_in_shared_calendar_as_its_owner(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface.module.event_calendar = "k-team"
+    interface.get_event(calendar_name=SHARED_TEAM, object_name="single@example.org.ics")
+    interface.delete_event(calendar_name=SHARED_TEAM, object_name="single@example.org.ics")
+    assert interface.module.deleted == [("event", USER, "k-single")]
+    assert interface.module.deleted_owners == ["bob@example.org"]
+
+
+def test_event_organized_by_the_user_refused_in_shared_calendar(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.module.subscribed = [BOB_TEAM]
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(
+            calendar_name=SHARED_TEAM,
+            object_name="client.ics",
+            body=_event_ics("new", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:carol@example.org"),
+        )
+    assert ex.value.error == err.ERROR_DAV_ORGANIZER_NOT_OWNER
+    assert interface.module.written == []
+
+
+def test_event_organized_by_the_user_not_written_over_in_shared_calendar(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.module.subscribed = [BOB_TEAM]
+    interface.module.event_calendar = "k-team"
+    interface.get_event(calendar_name=SHARED_TEAM, object_name="single@example.org.ics")
+    with pytest.raises(RequestException) as ex:
+        interface.update_event(
+            calendar_name=SHARED_TEAM,
+            object_name="single@example.org.ics",
+            body=_event_ics("single@example.org", "ORGANIZER:mailto:alice@example.org"),
+        )
+    assert ex.value.error == err.ERROR_DAV_ORGANIZER_NOT_OWNER
+    assert interface.module.written == []
+
+
+def test_event_organized_by_the_user_written_in_its_own_calendar(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.create_event(
+        calendar_name="personal",
+        object_name="client.ics",
+        body=_event_ics("new", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:carol@example.org"),
+    )
+    assert [written[0] for written in interface.module.written] == ["create event"]
+
+
+def test_shared_calendar_renamed_for_the_user_only(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface.update_calendar(calendar_name=SHARED_TEAM, props=DavProps(values={DISPLAYNAME: DavText(value="My team")}))
+    assert interface._user_module.renamed == ("alice@example.org", "CALENDAR", "k-team", "My team", "SUBS")
+    assert interface.module.written == []
+
+
+COLOR = DavName(namespace="http://apple.com/ns/ical/", name="calendar-color")
+
+
+def _name_and_color(origin, update):
+    """Applies the name and the color a PROPPATCH sets."""
+    values = {DISPLAYNAME: "name", COLOR: "color"}
+    return replace(origin, **{values[name]: value.value for name, value in update.values.items()})
+
+
+def test_shared_calendar_property_of_its_owner_refused(interface):
+    interface.module.subscribed = [BOB_TEAM]
+    interface._calendar_deserializer = MagicMock(deserialize_with_update=_name_and_color)
+    props = DavProps(values={DISPLAYNAME: DavText(value="My team"), COLOR: DavText(value="#000000")})
+    with pytest.raises(DavPropertyException) as ex:
+        interface.update_calendar(calendar_name=SHARED_TEAM, props=props)
+    assert ex.value.refused == {COLOR: err.ERROR_DAV_PROPERTY_NOT_WRITABLE}
+    assert not hasattr(interface._user_module, "renamed")
+    assert interface.module.written == []
+
+
+def test_shared_calendar_property_sent_unchanged_accepted(interface):
+    interface.module.subscribed = [replace(BOB_TEAM, color="#3B82F6")]
+    interface._calendar_deserializer = MagicMock(deserialize_with_update=_name_and_color)
+    props = DavProps(values={DISPLAYNAME: DavText(value="My team"), COLOR: DavText(value="#3B82F6")})
+    interface.update_calendar(calendar_name=SHARED_TEAM, props=props)
+    assert interface._user_module.renamed[3] == "My team"
+
+
+def test_shared_calendar_not_subscribed_not_renamed(interface):
+    interface.module.shared = [BOB_TEAM]
+    with pytest.raises(RequestException) as ex:
+        interface.update_calendar(
+            calendar_name=SHARED_TEAM, props=DavProps(values={DISPLAYNAME: DavText(value="My team")})
+        )
+    assert ex.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
+    assert not hasattr(interface._user_module, "renamed")

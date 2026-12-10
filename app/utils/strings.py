@@ -60,6 +60,39 @@ def get_domain_from_mail(string_input: str) -> str|None:
             return tmp[1]
     return None
 
+# Code of each special character of a value in the name SOGo 5 gives a subscribed folder (asCSSIdentifier,
+# SoObjects/SOGo/NSString+Utilities.m): "bob@example.org" is written "bob_A_example_D_org"
+_SOGO5_IDENTIFIER_ESCAPES: dict[str, str] = {
+    "_": "_U_",
+    ".": "_D_",
+    "#": "_H_",
+    "@": "_A_",
+    "*": "_S_",
+    ":": "_C_",
+    ";": "_SC_",
+    ",": "_CO_",
+    " ": "_SP_",
+    "'": "_SQ_",
+    '"': "_DQ_",
+    "(": "_LP_",
+    ")": "_RP_",
+    "[": "_LS_",
+    "]": "_RS_",
+    "{": "_LC_",
+    "}": "_RC_",
+    "&": "_AM_",
+    "+": "_P_",
+    "$": "_DS_",
+}
+
+
+def sogo5_identifier(value: str) -> str:
+    """Write a value as SOGo 5 does in the name of a subscribed folder (asCSSIdentifier): each special character is
+    replaced by its code, and a value starting with a digit is prefixed with "_"."""
+    escaped: str = "".join(_SOGO5_IDENTIFIER_ESCAPES.get(char, char) for char in value)
+    return "_" + escaped if value[:1].isdecimal() else escaped
+
+
 def lower_login_domain(login: str) -> str:
     """Lower the case of the domain of a login (RFC 4343), keeping the local part as is."""
     local_part, separator, domain = login.partition("@")

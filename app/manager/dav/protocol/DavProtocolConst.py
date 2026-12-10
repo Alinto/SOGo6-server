@@ -138,6 +138,9 @@ CALDAV_VALID_CALENDAR_DATA: DavName = DavName(namespace=NS_CALDAV, name="valid-c
 CALDAV_VALID_CALENDAR_OBJECT_RESOURCE: DavName = DavName(namespace=NS_CALDAV, name="valid-calendar-object-resource")
 CALDAV_NO_UID_CONFLICT: DavName = DavName(namespace=NS_CALDAV, name="no-uid-conflict")
 CALDAV_ALLOWED_ATTENDEE_CHANGE: DavName = DavName(namespace=NS_CALDAV, name="allowed-attendee-scheduling-object-change")
+# The organizer of a scheduling object is an address of the owner of its calendar (RFC 6638 sections 3.1 and 5.2.2,
+# the condition being defined there for a POST to an outbox)
+CALDAV_VALID_ORGANIZER: DavName = DavName(namespace=NS_CALDAV, name="valid-organizer")
 # A property of the calendars as well (RFC 4791 section 5.2.5)
 CALDAV_MAX_RESOURCE_SIZE: DavName = DavName(namespace=NS_CALDAV, name="max-resource-size")
 
