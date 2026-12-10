@@ -4,7 +4,7 @@ from typing import Any
 from marshmallow import Schema, fields, validate, validates_schema, ValidationError
 
 from app.api.v1.calendar.schemas.components import CalendarRightsSchema
-from app.api.v1.calendar.schemas.event import DateTimeEndUtcField, DateTimeUtcField
+from app.api.v1.calendar.schemas.event import _SEARCH_MAX_LENGTH, _validate_search, DateTimeEndUtcField, DateTimeUtcField
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
 
@@ -103,6 +103,40 @@ class SharedCalendarSchema(CalendarSchema):
 
     subscribed = fields.Boolean(dump_only=True,
                                 metadata={"description": "True when the calendar is in the user's subscriptions (shown in GET /calendars)."})
+    username   = fields.String(dump_only=True,
+                               metadata={"description": "Complete name of the owner, read from the user source (US_FIELD_CN). "
+                                                        "Empty when no user source knows the owner.", "example": "John Doe"})
+
+
+class SharedCalendarQueryArgsSchema(Schema):
+    """Query string for GET /shared-calendars/users."""
+
+    search = fields.String(load_default=None, allow_none=True,
+                           validate=[validate.Length(max=_SEARCH_MAX_LENGTH), _validate_search],
+                           metadata={"description": "Case-insensitive substring matched against the owner mail and the owner "
+                                                    "username (min 2 non-whitespace characters). Omit to list everything.",
+                                     "example": "doe"})
+
+
+class SharedCalendarUserSchema(Schema):
+    """A user sharing at least one calendar with the current user."""
+
+    mail     = fields.String(dump_only=True, metadata={"description": "Mail of the owner.", "example": "john.doe@example.com"})
+    username = fields.String(dump_only=True,
+                             metadata={"description": "Complete name of the owner, read from the user source (US_FIELD_CN). "
+                                                      "Empty when no user source knows the owner.", "example": "John Doe"})
+
+
+class SharedCalendarUserListDataSchema(Schema):
+    """Data payload for the shared calendar owners list. The total count is in the X-Pagination header."""
+
+    users = fields.List(fields.Nested(SharedCalendarUserSchema))
+
+
+class SharedCalendarUserListResponseSchema(ApiBaseResponse):
+    """Response schema for GET /shared-calendars/users."""
+
+    data = fields.Nested(SharedCalendarUserListDataSchema, allow_none=True)
 
 
 class SharedCalendarSubscribeSchema(Schema):
@@ -121,14 +155,13 @@ class SharedCalendarSubscribeSchema(Schema):
 
 
 class SharedCalendarListDataSchema(Schema):
-    """Data payload for the shared calendar list response."""
+    """Data payload for GET /shared-calendars/{account_id}: every calendar a given user shares with the current user."""
 
     calendars   = fields.List(fields.Nested(SharedCalendarSchema))
-    total_count = fields.Integer()
 
 
 class SharedCalendarListResponseSchema(ApiBaseResponse):
-    """Response schema for the shared calendar discovery endpoint."""
+    """Response schema for GET /shared-calendars/{account_id}."""
 
     data = fields.Nested(SharedCalendarListDataSchema, allow_none=True)
 
