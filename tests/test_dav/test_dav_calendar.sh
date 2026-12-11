@@ -40,9 +40,11 @@ POSITIONAL ARGUMENTS:
   password    Password      (default: sogo)
   other_username  A second account, with the same password, which invites the user and is invited by it
                   (default: sogo-tests2@example.org)
-  directory_only  An account of the user sources that never signed in, without calendar (free/busy; skipped
-                  when omitted)
-  other_alias     A secondary address of other_username (free/busy; skipped when omitted)
+  directory_only  An account of the user sources that never signed in, without calendar, which no test signs in
+                  (free/busy; default: sogo-tests-super@example.org, of the LDAP of the devcontainer)
+  other_alias     A secondary address of other_username, another value of the first mail field of US_MAIL
+                  (free/busy; default: dude2@example.org, its second mail in the LDAP of the devcontainer, added by
+                  ldapmodify through docker exec)
 
 Thunderbird is started headless on a temporary profile, removed at the end. Its checks are skipped when it is
 not installed; THUNDERBIRD names its binary when it is not in a usual place.
@@ -113,8 +115,8 @@ DAV="${2:-$DEFAULT_DAV_URL}"
 USER="${3:-$DEFAULT_LOGIN}"
 PASS="${4:-$DEFAULT_PASSWORD}"
 OTHER="${5:-$DEFAULT_OTHER_LOGIN}"
-DIRECTORY_ONLY="${6:-}"
-OTHER_ALIAS="${7:-}"
+DIRECTORY_ONLY="${6:-sogo-tests-super@example.org}"
+OTHER_ALIAS="${7:-dude2@example.org}"
 
 # Same fixed year as test_api_calendar.sh: June 1st is a Monday. A listing is limited to 45 days.
 FIXTURE_YEAR=2037
@@ -2545,8 +2547,8 @@ fi
 if [ -n "$OTHER_ALIAS" ]; then
     CODE=$(fb_post 20380310T080000Z 20380310T090000Z "mailto:$USER" "mailto:$OTHER_ALIAS")
     check_code "POST of an alias of $OTHER" "$CODE" "200"
-    info "KNOWN LIMIT: the user sources search the first mail field only"
-    check_equal "alias of $OTHER" "$(fb answers)" "mailto:$OTHER_ALIAS|3.7;Invalid calendar user|no data"
+    info "KNOWN LIMIT: an alias in another field of US_MAIL than the first is not found"
+    check_equal "alias of $OTHER" "$(fb answers)" "mailto:$OTHER_ALIAS|2.0;Success|data"
 else
     skip "alias of $OTHER (give one as 7th argument)"
 fi
