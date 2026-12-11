@@ -1,8 +1,9 @@
-from __future__ import annotations
+from __future__ import annotations  # pylint: disable=too-many-lines
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from app.utils.api.external_url import build_external_url
 
@@ -33,6 +34,7 @@ from app.module.calendar.model.CalFreeBusyRequest import CalFreeBusyRequest
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
 from app.module.calendar.serializer.CalCalendarDeserializerDict import CalCalendarDeserializerDict
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
+from app.module.calendar.serializer.CalEventFileSerializerDict import CalEventFileSerializerDict
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
 from app.module.calendar.serializer.CalEventsSerializerDict import CalEventsSerializerDict
 from app.module.calendar.serializer.CalTaskDeserializerDict import CalTaskDeserializerDict
@@ -58,6 +60,7 @@ if TYPE_CHECKING:
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.model.CalEventFile import CalEventFile
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
@@ -82,6 +85,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         self._events_serializer: CalEventsSerializerDict = CalEventsSerializerDict()
         self._event_serializer: CalEventSerializerDict = CalEventSerializerDict()
         self._event_deserializer: CalEventDeserializerDict = CalEventDeserializerDict()
+        self._file_serializer: CalEventFileSerializerDict = CalEventFileSerializerDict()
         self._task_serializer: CalTaskSerializerDict = CalTaskSerializerDict()
         self._task_deserializer: CalTaskDeserializerDict = CalTaskDeserializerDict()
         self._calendar_deserializer: CalCalendarDeserializerDict = CalCalendarDeserializerDict()
@@ -345,6 +349,94 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         except RequestException as ex:
             logger_api.error("delete_event failed for user %s event %s: %s", self.user.uid, event_key, ex)
             return create_api_base_response(None, ex.error)
+
+    def create_event_file(
+        self, event_key: str, data: bytes, filename: str, mime_type: str
+    ) -> tuple[dict[str, Any], int]:
+        """Add a file to an event its organizer writes; no iMIP, a change of files making no new revision."""
+        try:
+            stored: CalEventFile
+            _, stored = self.module.create_event_file(
+                calendar_user=self._event_user_for(event_key),
+                event_key=event_key,
+                data=data,
+                filename=filename,
+                mime_type=mime_type,
+            )
+            return create_api_base_response(self._file_serializer.serialize(stored), code=201)
+        except RequestException as ex:
+            logger_api.error("create_event_file failed for user %s event %s: %s", self.user.uid, event_key, ex)
+            return create_api_base_response(None, ex.error)
+
+    def update_event_file(
+        self, event_key: str, file_key: str, data: bytes, filename: str, mime_type: str
+    ) -> tuple[dict[str, Any], int]:
+        """Replace a file of an event by a new one, under a new key; no iMIP."""
+        try:
+            stored: CalEventFile
+            # The arguments of the module, which hands them on to its file processor the same way
+            # pylint: disable=duplicate-code
+            _, stored = self.module.update_event_file(
+                calendar_user=self._event_user_for(event_key),
+                event_key=event_key,
+                file_key=file_key,
+                data=data,
+                filename=filename,
+                mime_type=mime_type,
+            )
+            # pylint: enable=duplicate-code
+            return create_api_base_response(self._file_serializer.serialize(stored))
+        except RequestException as ex:
+            logger_api.error("update_event_file failed for user %s event %s: %s", self.user.uid, event_key, ex)
+            return create_api_base_response(None, ex.error)
+
+    def delete_event_file(self, event_key: str, file_key: str) -> tuple[dict[str, Any], int]:
+        """Remove a file from an event; no iMIP."""
+        try:
+            self.module.delete_event_file(
+                calendar_user=self._event_user_for(event_key), event_key=event_key, file_key=file_key
+            )
+            return create_api_base_response(None)
+        except RequestException as ex:
+            logger_api.error("delete_event_file failed for user %s event %s: %s", self.user.uid, event_key, ex)
+            return create_api_base_response(None, ex.error)
+
+    def get_event_file(
+        self, event_key: str, file_key: str
+    ) -> tuple[bytes, int, dict[str, str]] | tuple[dict[str, Any], int]:
+        """Serve the bytes of a file of an event the user sees, always as an attachment (see _download_headers).
+
+        :param event_key: Key of the event in the calendar of the user, the one of their copy for an attendee
+        :type event_key: str
+        :param file_key: Key of the file, one of the files of that event
+        :type file_key: str
+        :return: ``(bytes, 200, headers)``, or the standard error envelope: 404 for an event or a file the user does
+            not see, 410 for a file whose bytes are no longer stored
+        :rtype: tuple[bytes, int, dict[str, str]] | tuple[dict[str, Any], int]
+        """
+        try:
+            file: CalEventFile
+            data: bytes
+            file, data = self.module.get_event_file(
+                calendar_user=self._event_user_for(event_key), event_key=event_key, file_key=file_key
+            )
+            return data, 200, self._download_headers(file)
+        except RequestException as ex:
+            logger_api.error("get_event_file failed for user %s event %s: %s", self.user.uid, event_key, ex)
+            return create_api_base_response(None, ex.error)
+
+    @staticmethod
+    def _download_headers(file: CalEventFile) -> dict[str, str]:
+        """Return the headers of a file served: saved rather than shown, its name encoded (RFC 6266, RFC 5987), never
+        sniffed, run in a sandbox if a browser opens it anyway, and kept out of every cache: a file a user stored, of
+        any type, must never run in the origin of the webmail."""
+        return {
+            "Content-Type": file.mime_type,
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(file.filename, safe='')}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "private, no-store",
+        }
 
     def get_events(self, key: str | None, query_args: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """List events in a calendar, applying optional date range and search filters.

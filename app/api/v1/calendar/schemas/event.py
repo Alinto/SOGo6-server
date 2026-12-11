@@ -83,6 +83,15 @@ class CalendarEventQueryArgsSchema(Schema):
     )
 
 
+class EventFileSchema(Schema):
+    """File of an event, stored by the server (RFC 8607 managed attachment)."""
+
+    key = fields.String(metadata={"description": "Key of the file, in /events/<event_key>/files/<key>."})
+    filename = fields.String()
+    mime_type = fields.String()
+    size = fields.Integer(metadata={"description": "Size in bytes."})
+
+
 class CalendarEventSchema(Schema):
     """
     Representation of a single calendar event in API responses.
@@ -112,6 +121,14 @@ class CalendarEventSchema(Schema):
     conference_data = fields.Nested(ConferenceDataSchema, allow_none=True)
     related_to = fields.List(fields.Nested(EventRelationSchema))
     attachments = fields.List(fields.Nested(AttachmentCalendarSchema))
+    files = fields.List(
+        fields.Nested(EventFileSchema),
+        dump_only=True,
+        metadata={
+            "description": "Files stored by the server (RFC 8607 managed attachments), written through "
+            "/events/<event_key>/files."
+        },
+    )
     extra_properties = fields.Dict(keys=fields.String(), values=fields.String())
     created_at = fields.String(allow_none=True)
     updated_at = fields.String(allow_none=True)
@@ -221,6 +238,21 @@ class CalendarEventResponseSchema(ApiBaseResponse):
     """Response schema for a single calendar event."""
 
     data = fields.Nested(CalendarEventSchema, allow_none=True)
+
+
+class EventFileUploadSchema(Schema):
+    """Multipart upload of a file of an event: the ``file`` part, read by the view."""
+
+    file = fields.Raw(
+        required=True,
+        metadata={"type": "string", "format": "binary", "description": "The file to store."},
+    )
+
+
+class EventFileResponseSchema(ApiBaseResponse):
+    """Response schema for a file of an event."""
+
+    data = fields.Nested(EventFileSchema, allow_none=True)
 
 
 class CalendarEventListDataSchema(Schema):

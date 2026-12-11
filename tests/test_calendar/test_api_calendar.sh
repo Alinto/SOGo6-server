@@ -104,6 +104,13 @@ TEST COVERAGE:
         d. GET /reminders?lookahead=30 extends window
         e. Future event reminder not active
         f. Delete event -> reminders disappear
+  F   Event files (RFC 8607 managed attachments, REST):
+        a. Organizer upload, listing with the event, download as an attachment (name encoded, nosniff,
+           sandbox, no-store)
+        b. The attendee downloads through their copy, never adds, replaces nor removes (S000618)
+        c. Refusals change nothing: no access (404), key through another event or forged (404), JSON body
+           (400), no file part (422), beyond the request limit (413)
+        d. Replace (new key, former one gone) and remove (also from the copy of the attendee)
   S   Sharing and ACL (cross-account, LOGIN_1 shares with LOGIN_2, LOGIN_3 without share):
         a. Share management by the owner (PATCH, PUT, POST), refused to the others
         b. Discovery (/shared-calendars) and subscription (/calendars)
@@ -113,6 +120,8 @@ TEST COVERAGE:
         e. Answering the invitations of the owner (respond-to)
         f. The calendar itself: own name, color and deletion kept to the owner
         g. Anyone in the domain, revocation, deletion of a shared calendar
+        h. Files of the events (SF): shown and downloaded with an event shown whole, never with a masked or
+           hidden one; written with modify on the class, not with respond-to
 EOF
     exit 0
 }
@@ -3004,6 +3013,190 @@ fi
 # Deleting LOGIN_2 and LOGIN_3 calendars happens at the very end, next to step 68: later steps still
 # invite LOGIN_2, and an attendee with no calendar has nowhere to receive the propagated copy.
 
+# The files of the events (RFC 8607 managed attachments): stored by the server, written by their organizer only, read
+# by whoever sees the event, always downloaded as an attachment.
+FILE_HDRS=$(mktemp)
+F_FILE=$(mktemp)
+F_BIG=$(mktemp)
+printf 'hello' > "$F_FILE"
+# Every temporary file of the run so far: an EXIT trap replaces the previous one
+trap 'rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$FILE_HDRS" "$F_FILE" "$F_BIG"' EXIT
+
+# Checks a header of the last download made with -D "$FILE_HDRS": check_header <name> <value>
+check_header() {
+    local got; got=$(grep -i "^$1:" "$FILE_HDRS" | head -1 | cut -d' ' -f2- | tr -d '\r' || true)
+    [ "$got" = "$2" ] && ok "$1: $2" || fail "$1 - expected '$2', got '$got'"
+}
+
+# Checks the bytes of the last download: check_bytes <label> <content>
+check_bytes() {
+    [ "$(body)" = "$2" ] && ok "$1: '$2'" || fail "$1 - expected '$2', got '$(body)'"
+}
+
+
+step "F1. Event files - organizer upload, listing and download"
+info "LOGIN_1 adds a file to an event that invites LOGIN_2: it is listed with the event and downloaded as an attachment,
+  its name encoded, never sniffed, sandboxed and kept out of the caches."
+
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{
+        \"title\": \"Files\",
+        \"date_start\": \"2037-09-24T09:00:00Z\",
+        \"date_end\":   \"2037-09-24T10:00:00Z\",
+        \"attendees\": [{\"email\": \"$LOGIN_2\", \"name\": \"User Two\", \"status\": \"needs-action\"}]
+    }")
+check_code "POST event inviting LOGIN_2" "$CODE" "201"
+F_EVT=$(extract '.data.key')
+F_UID=$(extract '.data.uid')
+
+CODE=$(req -X POST "$BASE/events/$F_EVT/files" -H "$H_AUTH" -F "file=@$F_FILE;filename=résumé.txt;type=text/plain")
+check_code "POST /events/$F_EVT/files" "$CODE" "201"
+check_field ".data.filename" "résumé.txt"
+check_field ".data.mime_type" "text/plain"
+check_field ".data.size" "5"
+check_not_empty ".data.key"
+F_KEY=$(extract '.data.key')
+
+CODE=$(req "$BASE/events/$F_EVT" -H "$H_AUTH")
+check_code "GET /events/$F_EVT" "$CODE" "200"
+check_count "files of the event" ".data.files" "1"
+check_field ".data.files[0].key" "$F_KEY"
+
+CODE=$(req -D "$FILE_HDRS" "$BASE/events/$F_EVT/files/$F_KEY" -H "$H_AUTH")
+check_code "GET /events/$F_EVT/files/$F_KEY" "$CODE" "200"
+check_bytes "downloaded bytes" "hello"
+check_header "Content-Type" "text/plain"
+check_header "Content-Disposition" "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.txt"
+check_header "X-Content-Type-Options" "nosniff"
+check_header "Content-Security-Policy" "sandbox"
+check_header "Cache-Control" "private, no-store"
+
+
+step "F2. Event files - the attendee reads them through their copy, never writes them"
+info "LOGIN_2 finds the file on their copy, under the same key, and downloads it through the key of the copy. Adding,
+  replacing or removing a file is the organizer's (S000618)."
+
+CODE=$(req "$BASE/events?start_date_time=2037-09-24T00:00:00Z&end_date_time=2037-09-24T23:59:59Z" -H "$H_AUTH_2")
+F_EVT_2=$(body | jq -r --arg uid "$F_UID" '[.data.events[]? | select(.uid == $uid)][0].key // empty')
+if [ -n "$F_EVT_2" ]; then
+    CODE=$(req "$BASE/events/$F_EVT_2" -H "$H_AUTH_2")
+    check_count "files of the copy of LOGIN_2" ".data.files" "1"
+    check_field ".data.files[0].key" "$F_KEY"
+    CODE=$(req "$BASE/events/$F_EVT_2/files/$F_KEY" -H "$H_AUTH_2")
+    check_code "LOGIN_2 downloads through their copy" "$CODE" "200"
+    check_bytes "bytes downloaded by LOGIN_2" "hello"
+    CODE=$(req -X POST "$BASE/events/$F_EVT_2/files" -H "$H_AUTH_2" -F "file=@$F_FILE;filename=a.txt;type=text/plain")
+    check_code "LOGIN_2 adds a file" "$CODE" "403"
+    check_error_code "LOGIN_2 adds a file" "S000618"
+    CODE=$(req -X PUT "$BASE/events/$F_EVT_2/files/$F_KEY" -H "$H_AUTH_2" -F "file=@$F_FILE;filename=a.txt;type=text/plain")
+    check_code "LOGIN_2 replaces the file" "$CODE" "403"
+    check_error_code "LOGIN_2 replaces the file" "S000618"
+    CODE=$(req -X DELETE "$BASE/events/$F_EVT_2/files/$F_KEY" -H "$H_AUTH_2")
+    check_code "LOGIN_2 removes the file" "$CODE" "403"
+    check_error_code "LOGIN_2 removes the file" "S000618"
+else
+    fail "the copy of LOGIN_2 was not found"
+fi
+
+
+step "F3. Event files - refused requests change nothing"
+info "A user without access gets 404 on every method; the key of a file through another event, or a forged key, is not
+  found (S000636); a JSON body, a missing file part or a body beyond the request limit are refused before the module.
+  The file is still there afterwards, with the same bytes."
+
+CODE=$(req "$BASE/events/$F_EVT/files/$F_KEY" -H "$H_AUTH_3")
+check_code "LOGIN_3 (no access) downloads" "$CODE" "404"
+CODE=$(req -X PUT "$BASE/events/$F_EVT/files/$F_KEY" -H "$H_AUTH_3" -F "file=@$F_FILE;filename=a.txt;type=text/plain")
+check_code "LOGIN_3 (no access) replaces" "$CODE" "404"
+CODE=$(req -X DELETE "$BASE/events/$F_EVT/files/$F_KEY" -H "$H_AUTH_3")
+check_code "LOGIN_3 (no access) removes" "$CODE" "404"
+CODE=$(req -X POST "$BASE/events/$F_EVT/files" -H "$H_AUTH_3" -F "file=@$F_FILE;filename=a.txt;type=text/plain")
+check_code "LOGIN_3 (no access) adds" "$CODE" "404"
+
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"title": "Files other", "date_start": "2037-09-25T09:00:00Z", "date_end": "2037-09-25T10:00:00Z"}')
+check_code "POST another event" "$CODE" "201"
+F_OTHER=$(extract '.data.key')
+CODE=$(req "$BASE/events/$F_OTHER/files/$F_KEY" -H "$H_AUTH")
+check_code "download the file through another event" "$CODE" "404"
+check_error_code "download the file through another event" "S000636"
+CODE=$(req -X PUT "$BASE/events/$F_OTHER/files/$F_KEY" -H "$H_AUTH" -F "file=@$F_FILE;filename=a.txt;type=text/plain")
+check_code "replace the file through another event" "$CODE" "404"
+check_error_code "replace the file through another event" "S000636"
+CODE=$(req -X DELETE "$BASE/events/$F_OTHER/files/$F_KEY" -H "$H_AUTH")
+check_code "remove the file through another event" "$CODE" "404"
+check_error_code "remove the file through another event" "S000636"
+for F_FORGED in '..' '%2e%2e' '..%2F..%2Fetc%2Fpasswd'; do
+    CODE=$(req --path-as-is "$BASE/events/$F_EVT/files/$F_FORGED" -H "$H_AUTH")
+    check_code "download the forged key '$F_FORGED'" "$CODE" "404"
+done
+
+CODE=$(req -X POST "$BASE/events/$F_EVT/files" -H "$H_JSON" -H "$H_AUTH" -d '{"file": "aGVsbG8="}')
+check_code "POST a JSON body" "$CODE" "400"
+check_error_code "POST a JSON body" "S000205"
+CODE=$(req -X POST "$BASE/events/$F_EVT/files" -H "$H_AUTH" -F "other=x")
+check_code "POST without a file part" "$CODE" "422"
+head -c 10600000 /dev/zero > "$F_BIG"
+# The server may close the connection once it has answered: curl then fails, its code still read
+CODE=$(req -X POST "$BASE/events/$F_EVT/files" -H "$H_AUTH" -F "file=@$F_BIG;filename=big.bin" || true)
+check_code "POST beyond the request limit" "$CODE" "413"
+
+CODE=$(req "$BASE/events/$F_EVT" -H "$H_AUTH")
+check_count "files after the refusals" ".data.files" "1"
+check_field ".data.files[0].key" "$F_KEY"
+CODE=$(req "$BASE/events/$F_EVT/files/$F_KEY" -H "$H_AUTH")
+check_bytes "bytes after the refusals" "hello"
+
+
+step "F4. Event files - replace and remove"
+info "Replacing gives the file a new key, the former one is gone; removing empties the event and the copy of LOGIN_2, and
+  a second removal is not found."
+
+printf 'bye' > "$F_FILE"
+CODE=$(req -X PUT "$BASE/events/$F_EVT/files/$F_KEY" -H "$H_AUTH" -F "file=@$F_FILE;filename=bye.txt;type=text/plain")
+check_code "PUT /events/$F_EVT/files/$F_KEY" "$CODE" "200"
+check_field ".data.filename" "bye.txt"
+F_KEY_2=$(extract '.data.key')
+[ -n "$F_KEY_2" ] && [ "$F_KEY_2" != "$F_KEY" ] \
+    && ok "the new file has a new key" \
+    || fail "new key '$F_KEY_2', former '$F_KEY'"
+CODE=$(req "$BASE/events/$F_EVT/files/$F_KEY" -H "$H_AUTH")
+check_code "the former key is gone" "$CODE" "404"
+check_error_code "the former key is gone" "S000636"
+CODE=$(req "$BASE/events/$F_EVT/files/$F_KEY_2" -H "$H_AUTH")
+check_code "download the new file" "$CODE" "200"
+check_bytes "bytes of the new file" "bye"
+
+CODE=$(req -X DELETE "$BASE/events/$F_EVT/files/$F_KEY_2" -H "$H_AUTH")
+check_code "DELETE /events/$F_EVT/files/$F_KEY_2" "$CODE" "200"
+check_error "DELETE /events/$F_EVT/files/$F_KEY_2 error_code"
+[ -z "$(extract '.data')" ] && ok "DELETE answers no data" || fail "DELETE answers data '$(extract '.data')'"
+CODE=$(req "$BASE/events/$F_EVT" -H "$H_AUTH")
+check_count "files after the removal" ".data.files" "0"
+if [ -n "$F_EVT_2" ]; then
+    CODE=$(req "$BASE/events/$F_EVT_2" -H "$H_AUTH_2")
+    check_count "files of the copy of LOGIN_2 after the removal" ".data.files" "0"
+fi
+CODE=$(req -X DELETE "$BASE/events/$F_EVT/files/$F_KEY_2" -H "$H_AUTH")
+check_code "DELETE the file again" "$CODE" "404"
+check_error_code "DELETE the file again" "S000636"
+
+
+step "F5. Event files - cleanup"
+info "Deletes the two events of the F steps. Skipped without -d."
+
+rm -f "$FILE_HDRS" "$F_FILE" "$F_BIG"
+if $DO_DELETE; then
+    CODE=$(req -X DELETE "$BASE/events/$F_EVT" -H "$H_AUTH")
+    check_code "DELETE /events/$F_EVT" "$CODE" "200"
+    CODE=$(req -X DELETE "$BASE/events/$F_OTHER" -H "$H_AUTH")
+    check_code "DELETE /events/$F_OTHER" "$CODE" "200"
+else
+    skip "DELETE the events of the F steps"
+    info "events: $F_EVT $F_OTHER"
+fi
+
+
 step "N1. Negative - authentication required (401)"
 info "A protected endpoint must reject a request that carries no bearer token."
 
@@ -3495,6 +3688,65 @@ acl_read "share C" hidden full masked
 CODE=$(acl_share "$ACL_CAL" respond-to modify none false false true)
 check_code "share D (public respond-to, confidential modify)" "$CODE" "200"
 acl_read "share D" full full hidden
+
+
+step "SF. Sharing - files of the events, by visibility class"
+info "A file follows its event: LOGIN_2 sees and downloads the file of an event shown whole, neither the one of an event
+  shown masked (not even in the listing) nor the one of a hidden event. respond-to writes no file; modify writes the
+  files of the events of the owner. LOGIN_1 removes them all at the end."
+
+SF_FILE=$(mktemp)
+printf 'shared' > "$SF_FILE"
+trap 'rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST" "$SF_FILE"' EXIT
+
+# Adds a file to an event as LOGIN_1 and prints its key: sf_add <event key>
+sf_add() {
+    req -X POST "$BASE/events/$1/files" -H "$H_AUTH" -F "file=@$SF_FILE;filename=shared.txt;type=text/plain" > /dev/null
+    extract '.data.key'
+}
+
+SF_PUB=$(sf_add "$ACL_PUB")
+SF_CONF=$(sf_add "$ACL_CONF")
+SF_PRIV=$(sf_add "$ACL_PRIV")
+[ -n "$SF_PUB" ] && [ -n "$SF_CONF" ] && [ -n "$SF_PRIV" ] \
+    && ok "LOGIN_1 adds a file to an event of each class" \
+    || fail "LOGIN_1 could not add a file to each class: '$SF_PUB' '$SF_CONF' '$SF_PRIV'"
+
+CODE=$(acl_share "$ACL_CAL" view-all view-date-time none false false true)
+check_code "share A (public view-all, confidential view-date-time, private none)" "$CODE" "200"
+CODE=$(req "$BASE/events/$ACL_PUB" -H "$H_AUTH_2")
+check_count "public view-all: files shown" ".data.files" "1"
+CODE=$(req "$BASE/events/$ACL_PUB/files/$SF_PUB" -H "$H_AUTH_2")
+check_code "public view-all: file downloaded" "$CODE" "200"
+[ "$(body)" = "shared" ] && ok "public view-all: bytes downloaded" || fail "public view-all: bytes '$(body)'"
+CODE=$(req "$BASE/events/$ACL_CONF" -H "$H_AUTH_2")
+check_count "confidential view-date-time: no file shown by key" ".data.files" "0"
+acl_list "list the events of the shared calendar" "calendars/$ACL_CAL/events?start_date_time=$ACL_FROM&end_date_time=$ACL_TO"
+SF_LISTED=$(jq -r --arg k "$ACL_CONF" '[.data.events[]? | select(.key == $k)][0].files | length' "$ACL_LIST")
+[ "$SF_LISTED" = "0" ] && ok "confidential view-date-time: no file listed" || fail "confidential view-date-time: $SF_LISTED file(s) listed"
+CODE=$(req "$BASE/events/$ACL_CONF/files/$SF_CONF" -H "$H_AUTH_2")
+check_code "confidential view-date-time: download refused" "$CODE" "404"
+check_error_code "confidential view-date-time: download refused" "S000636"
+CODE=$(req "$BASE/events/$ACL_PRIV/files/$SF_PRIV" -H "$H_AUTH_2")
+check_code "private none: download refused" "$CODE" "404"
+
+CODE=$(acl_share "$ACL_CAL" respond-to modify none false false true)
+check_code "share D (public respond-to, confidential modify)" "$CODE" "200"
+CODE=$(req -X POST "$BASE/events/$ACL_PUB/files" -H "$H_AUTH_2" -F "file=@$SF_FILE;filename=x.txt;type=text/plain")
+check_code "public respond-to: adding a file refused" "$CODE" "403"
+check_error_code "public respond-to: adding a file refused" "S000620"
+CODE=$(req -X DELETE "$BASE/events/$ACL_PUB/files/$SF_PUB" -H "$H_AUTH_2")
+check_code "public respond-to: removing a file refused" "$CODE" "403"
+check_error_code "public respond-to: removing a file refused" "S000620"
+CODE=$(req -X POST "$BASE/events/$ACL_CONF/files" -H "$H_AUTH_2" -F "file=@$SF_FILE;filename=x.txt;type=text/plain")
+check_code "confidential modify: LOGIN_2 adds a file to an event of the owner" "$CODE" "201"
+SF_CONF_2=$(extract '.data.key')
+
+for SF_PAIR in "$ACL_PUB/$SF_PUB" "$ACL_CONF/$SF_CONF" "$ACL_CONF/$SF_CONF_2" "$ACL_PRIV/$SF_PRIV"; do
+    CODE=$(req -X DELETE "$BASE/events/${SF_PAIR%%/*}/files/${SF_PAIR#*/}" -H "$H_AUTH")
+    check_code "LOGIN_1 removes the file $SF_PAIR" "$CODE" "200"
+done
+rm -f "$SF_FILE"
 
 
 step "S5. Sharing - reading tasks, by visibility class"

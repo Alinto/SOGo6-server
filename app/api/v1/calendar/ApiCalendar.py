@@ -40,6 +40,8 @@ from .schemas.event import (
     CalendarEventCreateSchema,
     CalendarEventPatchSchema,
     CalendarEventResponseSchema,
+    EventFileResponseSchema,
+    EventFileUploadSchema,
 )
 from .schemas.task import (
     CalendarTaskQueryArgsSchema,
@@ -371,6 +373,55 @@ class ApiEventAttendance(MethodView):
         logger_api.debug("POST /events/%s/attendance user=%s status=%s", event_key, g.user.uid, body.get("status"))
         interface: InterfaceApiCalendarCalendar = g.inter
         return interface.set_attendance_status(event_key, body)
+
+
+@blp.route("/events/<string:event_key>/files")
+class ApiEventFileList(MethodView):
+    """API to add a file to an event (RFC 8607 managed attachment), by its organizer."""
+
+    accepted_content_types: set[str] = {"multipart/form-data"}
+
+    @blp.arguments(EventFileUploadSchema, location="files")
+    @blp.response(201, EventFileResponseSchema)
+    def post(self, files: dict, event_key: str) -> ResponseReturnValue:
+        """Add the file of the ``file`` part to an event, named and typed after the part."""
+        logger_api.debug("POST /events/%s/files user=%s", event_key, g.user.uid)
+        interface: InterfaceApiCalendarCalendar = g.inter
+        upload: FileStorage = files["file"]
+        return interface.create_event_file(
+            event_key, data=upload.stream.read(), filename=upload.filename or "", mime_type=upload.mimetype
+        )
+
+
+@blp.route("/events/<string:event_key>/files/<string:file_key>")
+class ApiEventFileDetail(MethodView):
+    """API to download, replace and remove a file of an event."""
+
+    accepted_content_types: set[str] = {"multipart/form-data"}
+
+    def get(self, event_key: str, file_key: str) -> ResponseReturnValue:
+        """Download a file of an event, always as an attachment."""
+        logger_api.debug("GET /events/%s/files/%s user=%s", event_key, file_key, g.user.uid)
+        interface: InterfaceApiCalendarCalendar = g.inter
+        return interface.get_event_file(event_key, file_key)
+
+    @blp.arguments(EventFileUploadSchema, location="files")
+    @blp.response(200, EventFileResponseSchema)
+    def put(self, files: dict, event_key: str, file_key: str) -> ResponseReturnValue:
+        """Replace a file of an event by the file of the ``file`` part, under a new key."""
+        logger_api.debug("PUT /events/%s/files/%s user=%s", event_key, file_key, g.user.uid)
+        interface: InterfaceApiCalendarCalendar = g.inter
+        upload: FileStorage = files["file"]
+        return interface.update_event_file(
+            event_key, file_key, data=upload.stream.read(), filename=upload.filename or "", mime_type=upload.mimetype
+        )
+
+    @blp.response(200, EventFileResponseSchema)
+    def delete(self, event_key: str, file_key: str) -> ResponseReturnValue:
+        """Remove a file from an event."""
+        logger_api.debug("DELETE /events/%s/files/%s user=%s", event_key, file_key, g.user.uid)
+        interface: InterfaceApiCalendarCalendar = g.inter
+        return interface.delete_event_file(event_key, file_key)
 
 
 @blp.route("/freebusy")

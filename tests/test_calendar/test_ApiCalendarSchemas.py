@@ -12,7 +12,9 @@ from marshmallow import ValidationError
 from app.api.v1.calendar.schemas.calendar import (
     CalendarCreateSchema, CalendarSharePatchSchema, CalendarShareUserSchema, SharedCalendarSubscribeSchema,
 )
-from app.api.v1.calendar.schemas.event import CalendarEventQueryArgsSchema
+from app.api.v1.calendar.schemas.event import (
+    CalendarEventCreateSchema, CalendarEventQueryArgsSchema, CalendarEventSchema,
+)
 from app.api.v1.calendar.schemas.freebusy import FreeBusyRequestSchema
 
 _UTC = timezone.utc
@@ -112,3 +114,18 @@ def test_subscribe_accepts_int_and_bool(value, expected):
 def test_subscribe_is_required():
     with pytest.raises(ValidationError):
         SharedCalendarSubscribeSchema().load({})
+
+
+# ========== Event files ==========
+
+
+def test_event_dumps_its_files():
+    file = {"key": "k1", "filename": "a.pdf", "mime_type": "application/pdf", "size": 3}
+    assert CalendarEventSchema().dump({"title": "T", "files": [file]})["files"] == [file]
+
+
+def test_event_files_are_never_loaded():
+    with pytest.raises(ValidationError):
+        CalendarEventCreateSchema().load(
+            {"title": "T", "date_start": "2026-01-01T09:00:00Z", "date_end": "2026-01-01T10:00:00Z", "files": []}
+        )
