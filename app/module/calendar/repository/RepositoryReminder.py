@@ -99,7 +99,7 @@ class RepositoryReminder:
             ),
         )
         if user_uid is not None:
-            condition = AndCondition(condition, EqualCondition(f"{cal}.user_uid", user_uid))
+            condition = AndCondition(condition, EqualCondition(f"{cal}.{tbl.COL_CAL_USER_UID.name}", user_uid))
         if method is not None:
             condition = AndCondition(condition, EqualCondition(f"{rem}.{tbl.COL_REM_METHOD.name}", method.value))
 
@@ -110,7 +110,7 @@ class RepositoryReminder:
         })
         joins: list[JoinClause] = [
             JoinClause(table=evt, left_col=f"{rem}.{tbl.COL_REM_EVENT_KEY.name}", right_col=f"{evt}.{tbl.COL_EVT_KEY.name}"),
-            JoinClause(table=cal, left_col=f"{evt}.{tbl.COL_EVT_CALENDAR_KEY.name}", right_col=f"{cal}.key"),
+            JoinClause(table=cal, left_col=f"{evt}.{tbl.COL_EVT_CALENDAR_KEY.name}", right_col=f"{cal}.{tbl.COL_CAL_KEY.name}"),
         ]
         rows = self._db.select_from_several_table(
             table=tbl.TABLE_REMINDER,
