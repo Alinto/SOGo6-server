@@ -17,7 +17,35 @@ from app.utils.db.FullTextValue import FullTextValue
 from app.utils import errors as err
 from app.utils.exceptions import RequestException, BugException
 from app.utils.logger.logger import logger, logger_sql
+from app.utils import constants as cs
 from .ClientSQL import ClientSQL
+
+
+def get_ssl_config(db_ssl: bool, check_cert: str, ca_path: str) -> dict[str, str | bool]:
+    """
+    Return the mysql-connector TLS options for these settings.
+
+    * db_ssl False: no option, the connector default applies (TLS if the server offers it, not verified).
+    * db_ssl True: TLS is used. With trusted, the certificate and the hostname are verified against
+      the system CAs plus ca_path. Without verification the connector falls back to plain text if the
+      server has no TLS: ClientMySQL.connect refuses that case.
+
+    :param db_ssl: TLS is required
+    :type db_ssl: bool
+    :param check_cert: one of cs.CERT_OPTIONS
+    :type check_cert: str
+    :param ca_path: CA bundle used with trusted, added to the system CAs
+    :type ca_path: str
+    :return: options to add to the mysql.connector.connect configuration
+    :rtype: dict[str, str | bool]
+    """
+    if not db_ssl:
+        return {}
+    trusted = check_cert == cs.CERT_TRUSTED
+    config: dict[str, str | bool] = {"ssl_verify_cert": trusted, "ssl_verify_identity": trusted}
+    if trusted and ca_path:
+        config["ssl_ca"] = ca_path
+    return config
 
 
 def str_to_varchar(max_len: int = 0) -> str:
@@ -284,9 +312,11 @@ class ClientMySQL(ClientSQL):
     MySQL implementation of ClientSQL
     """
 
-    def __init__(self, db_user: str, db_pwd: str, db_host: str, db_port: int, db_ssl: bool, db_enc: str, db_name: str = "sogo"):
+    def __init__(self, db_user: str, db_pwd: str, db_host: str, db_port: int, db_ssl: bool, db_enc: str, db_name: str = "sogo",
+                 db_check_cert: str = cs.CERT_TRUSTED, db_ca_path: str = ""):
         """
         Init the MySQL client.
+        TLS options: see get_ssl_config.
         """
         self.safe_conn_string: str = f"mysql://SOGO_P_DB_USER:SOGO_P_DB_PWD@{db_host}:{db_port}/{db_name}?charset={db_enc}"
         self.conn_config = {
@@ -298,7 +328,9 @@ class ClientMySQL(ClientSQL):
             "connection_timeout": 5,
             "use_pure": True,
             "charset": db_enc,
+            **get_ssl_config(db_ssl, db_check_cert, db_ca_path),
         }
+        self.require_tls = db_ssl
         self.db_conn: Any = None
 
     def connect(self) -> None:
@@ -310,6 +342,14 @@ class ClientMySQL(ClientSQL):
         except Error as e:
             logger.error("Cannot connect to %s reason: %s", self.safe_conn_string, repr(e))
             raise RequestException("MySQL database connection error") from e
+
+        # Without ssl_verify_cert the connector silently falls back to a plain connection
+        # when the server has no TLS: refuse it when TLS is required.
+        if self.require_tls and not self.db_conn.is_secure:
+            self.db_conn.close()
+            self.db_conn = None
+            logger.error("Cannot connect to %s reason: TLS is required but the server does not support it", self.safe_conn_string)
+            raise RequestException("MySQL database connection error: TLS is required but the server does not support it")
 
     def is_connected(self) -> bool:
         """

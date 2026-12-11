@@ -62,6 +62,7 @@ class FakeSystemSettings:
         self.SOGO_S_DOMAINLESS_LOGIN = False
         self.SOGO_S_KNOWN_DOMAIN = ["example.com", "test.com"]
         self.SOGO_S_REJECT_UNKNOWN_DOMAIN = True
+        self.SOGO_S_LOGIN_DOMAINS = []
 
 
 class FakeAuthSettings:
@@ -72,6 +73,9 @@ class FakeAuthSettings:
         self.SOGO_D_PWD_RECOVERY = pwd_recovery
         self.SOGO_D_OPENID_REFRESH_ENABLE = refresh_enable
         self.SOGO_D_OPENID_ALLOW_REDIRECT = ["http://localhost:3001", "https://mail.example.com/"]
+        self.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT = 0
+        self.SOGO_D_LOGIN_CHECK_TIME_SPAN = 600
+        self.SOGO_D_LOGIN_CHECK_BLOCK_TIME = 300
 
 
 class FakeUserSourceSettings:
@@ -1331,6 +1335,184 @@ def test_build_ui_redirect_url(ui_redirect, expected):
     assert build_ui_redirect_url(ui_redirect, {"token": "a/b"}) == expected
 
 
+# ========== Domain picked on the login page (SOGO_S_LOGIN_DOMAINS) ==========
+
+def _login_domains_module(monkeypatch, domainless=False):
+    patch_import_manager(monkeypatch, FakeClientSQL())
+    system = FakeSystemSettings()
+    system.SOGO_S_DOMAINLESS_LOGIN = domainless
+    system.SOGO_S_LOGIN_DOMAINS = ["Acme.com", "coyote.com"]
+    return ModuleAuth(FakeProcessSettings(), system, get_default_auth_settings(), get_default_user_sources())
+
+
+def test_picked_domain_is_the_login_domain(monkeypatch):
+    """The login is checked as typed ("john"): no @domain needed, the picked domain gives the domain settings"""
+    module = _login_domains_module(monkeypatch)
+
+    user, _ = module.get_user_and_domain_user_sources("john", "password", login_domain="ACME.com")
+
+    assert (user.login, user.domain, user.login_domain) == ("john", "acme.com", "acme.com")
+
+
+def test_picked_domain_with_domainless_login(monkeypatch):
+    user, _ = _login_domains_module(monkeypatch, domainless=True).get_user_and_domain_user_sources(
+        "john", "password", login_domain="coyote.com")
+
+    assert (user.domain, user.login_domain) == ("coyote.com", "coyote.com")
+
+
+def test_picked_domain_not_listed_is_refused(monkeypatch):
+    module = _login_domains_module(monkeypatch)
+
+    with pytest.raises(RequestException) as error:
+        module.get_plain_login_user_sources("john", login_domain="example.com")
+    assert error.value.error == err.ERROR_LOGIN_DOMAIN_NOT_LISTED
+
+
+def test_no_picked_domain_keeps_the_typed_domain_rules(monkeypatch):
+    """Without a picked domain the login must carry its domain, as before"""
+    user, _ = _login_domains_module(monkeypatch).get_user_and_domain_user_sources("john@example.com", "password")
+
+    assert (user.domain, user.login_domain) == ("example.com", "")
+    with pytest.raises(RequestException):
+        _login_domains_module(monkeypatch).get_plain_login_user_sources("john")
+
+
+# ========== Failed logins limit (SOGO_D_LOGIN_CHECK_*) ==========
+
+class FakeLoginCache:
+    """Fake redis for the failed logins: sliding window of failure times, block keys, TTLs"""
+
+    def __init__(self):
+        self.store = {}
+        self.windows = {}
+        self.ttls = {}
+        self.calls = 0
+
+    def exists(self, key):
+        self.calls += 1
+        return key in self.store
+
+    def zset_add_in_window(self, key, now, window):
+        self.calls += 1
+        self.windows[key] = [t for t in self.windows.get(key, []) if t > now - window] + [now]
+        self.ttls[key] = window
+        return len(self.windows[key])
+
+    def set(self, key, value, ttl, nx=False):
+        self.calls += 1
+        self.store[key] = value
+        self.ttls[key] = ttl
+        return True
+
+    def delete(self, *keys):
+        self.calls += 1
+        for key in keys:
+            self.store.pop(key, None)
+            self.windows.pop(key, None)
+
+    def close(self):
+        pass
+
+
+def _login_check_module(monkeypatch, max_attempt=3, time_span=10, block_time=60):
+    patch_import_manager(monkeypatch, FakeClientSQL())
+    auth = get_default_auth_settings()
+    auth.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT = max_attempt
+    auth.SOGO_D_LOGIN_CHECK_TIME_SPAN = time_span
+    auth.SOGO_D_LOGIN_CHECK_BLOCK_TIME = block_time
+    cache = FakeLoginCache()
+    monkeypatch.setattr(ma, "sogo_cache", lambda: cache)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(ma.time, "time", lambda: clock["now"])
+    module = ModuleAuth(FakeProcessSettings(), FakeSystemSettings(), auth, get_default_user_sources())
+    return module, cache, clock
+
+
+def _fail(module, login="john@example.com"):
+    module.get_user_and_domain_user_sources(login, "wrong")
+    module.record_login_result(login, "", False)
+
+
+def test_login_blocked_after_max_failures(monkeypatch):
+    module, cache, _ = _login_check_module(monkeypatch)
+    for _ in range(3):
+        _fail(module)
+
+    with pytest.raises(RequestException) as exc:
+        module.get_user_and_domain_user_sources("john@example.com", "right")
+
+    assert exc.value.error == err.ERROR_LOGIN_BLOCKED
+    block_key = cs.LOGIN_BLOCK_KEY_PREFIX + ModuleAuth._login_check_key("john@example.com", "")
+    assert cache.ttls[block_key] == 60
+    assert cache.windows == {} #The failures are replaced by the block
+
+
+def test_sliding_window_counts_failures_of_the_last_time_span(monkeypatch):
+    """Failures at 0s, 5s, 11s with a 10s window: 2 in the window at 11s (not 1, not 3), so no block"""
+    module, cache, clock = _login_check_module(monkeypatch, max_attempt=3, time_span=10)
+    _fail(module)
+    clock["now"] += 5
+    _fail(module)
+    clock["now"] += 6
+    _fail(module)
+
+    fail_key = cs.LOGIN_FAIL_KEY_PREFIX + ModuleAuth._login_check_key("john@example.com", "")
+    assert len(cache.windows[fail_key]) == 2
+    assert cache.ttls[fail_key] == 10 #The set expires by itself if no new failure
+    module.get_user_and_domain_user_sources("john@example.com", "right") #Not blocked
+
+
+def test_success_forgets_the_failures(monkeypatch):
+    module, cache, _ = _login_check_module(monkeypatch)
+    _fail(module)
+    _fail(module)
+
+    module.get_user_and_domain_user_sources("john@example.com", "right")
+    module.record_login_result("john@example.com", "", True)
+    _fail(module)
+
+    assert list(map(len, cache.windows.values())) == [1]
+
+
+def test_login_case_does_not_give_new_attempts(monkeypatch):
+    module, _, _ = _login_check_module(monkeypatch, max_attempt=2)
+    _fail(module, "john@example.com")
+    _fail(module, "JOHN@Example.com")
+
+    with pytest.raises(RequestException):
+        module.get_user_and_domain_user_sources("John@example.com", "right")
+
+
+def test_picked_domain_is_part_of_the_login(monkeypatch):
+    assert ModuleAuth._login_check_key("john", "acme.com") != ModuleAuth._login_check_key("john", "coyote.com")
+    assert ModuleAuth._login_check_key("john", "ACME.com") == ModuleAuth._login_check_key("john", "acme.com")
+
+
+def test_disabled_does_not_touch_redis(monkeypatch):
+    module, cache, _ = _login_check_module(monkeypatch, max_attempt=0)
+    for _ in range(5):
+        _fail(module)
+
+    module.get_user_and_domain_user_sources("john@example.com", "right")
+    assert cache.calls == 0
+
+
+def test_redis_down_does_not_refuse_the_login(monkeypatch):
+    module, _, _ = _login_check_module(monkeypatch)
+
+    class DownCache(FakeLoginCache):
+        def exists(self, key):
+            raise ma.rexc.ConnectionError("down")
+
+        def zset_add_in_window(self, key, now, window):
+            raise ma.rexc.ConnectionError("down")
+
+    monkeypatch.setattr(ma, "sogo_cache", DownCache)
+    module.get_user_and_domain_user_sources("john@example.com", "right")
+    module.record_login_result("john@example.com", "", False) #Logged, never raises
+
+
 # ========== Domain settings merged on top of the default ones ==========
 
 DEFAULT_DOMAIN_RAW = {
@@ -1366,3 +1548,17 @@ def test_domain_diff_partial_override(monkeypatch):
     assert auth.SOGO_D_LOGIN_MFA_FORCE is True
     assert auth.SOGO_D_LOGIN_MFA_METHOD == ["totp"]
     assert auth.SOGO_D_AUTH_TYPE == "plain"
+
+
+def test_auth_settings_for_domain(monkeypatch):
+    """Settings of a known domain (e.g. kept in an MFA session): the login is not needed"""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({"AUTH_SETTINGS": {"SOGO_D_LOGIN_MFA_FORCE": True}},)]
+    patch_import_manager(monkeypatch, fake_client)
+    system = FakeSystemSettings()
+    system.SOGO_S_DOMAINLESS_LOGIN = False
+
+    module = ModuleAuth(FakeProcessSettings(), system, get_default_auth_settings(),
+                        get_default_user_sources(), DEFAULT_DOMAIN_RAW)
+
+    assert module.get_auth_settings_for_domain("Example.com").SOGO_D_LOGIN_MFA_FORCE is True

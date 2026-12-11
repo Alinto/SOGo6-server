@@ -51,21 +51,18 @@ class ModuleMail:
     Module to handle mail operations using different mail client implementations.
     """
 
-    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting | None = None):
+    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting):
         self.user = user
         self.mail_settings = mail_settings
         self.domain_mail_folder_name: dict = {}
-        self._process_setting: ProcessSetting | None = process_setting
+        self._process_setting: ProcessSetting = process_setting
         self._db: ClientSQL | None = None
 
     def _get_db(self) -> ClientSQL:
         """Return the DB client, lazily initialising it on first call.
 
-        :raises BugException: If the module was instantiated without a process_setting.
         :raises RequestException: If the DB connection fails.
         """
-        if self._process_setting is None:
-            raise BugException("ModuleMail was instantiated without a process_setting but a DB operation was requested")
         if self._db is None:
             self._db = get_sogo6_database(self._process_setting)
             self._db.connect()
@@ -108,13 +105,17 @@ class ModuleMail:
                 raise RequestException(err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND.m, error=err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND)
             ext_account_config: dict = self.user.profile.external_accounts[account_id]["mail_server"]
             user_mail_conf["username"] = ext_account_config["username"]
-            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], account_id=account_id)
+            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], self._process_setting.SOGO_AES_ENC_KEY, account_id=account_id)
             user_mail_conf["type"] = ext_account_config["type"]
             user_mail_conf["args"] = {
                 "server": ext_account_config["server"],
                 "port": ext_account_config["port"],
                 "encryption": ext_account_config["encryption"],
-                "auth_mech": ext_account_config["auth_mech"]
+                "auth_mech": ext_account_config["auth_mech"],
+                # External server chosen by the user: always verified against the system CAs
+                "check_cert": cs.CERT_TRUSTED,
+                "ca_path": "",
+                "timeout": self.mail_settings.SOGO_D_IMAP_TIMEOUT,
             }
             #TODO How to handle folder type for external account ?? By name?
             user_mail_conf["args"]["folders_map"] = self.mail_settings.get_mail_server_settings_for_type("imap")["folders_map"]
@@ -422,16 +423,21 @@ class ModuleMail:
 
         The "<default>" pseudo to_user (cs.ANYONE_TO_USER, the SOGo convention used by the API
         layer) maps to the real IMAP special identifier "anyone" (RFC 4314); any other to_user
-        is used as-is.
+        is used as-is: the caller gives the IMAP login of the target (its login_mail_server), not its SOGo uid.
         """
         return cs.USER_CLASS_ANY if to_user == cs.ANYONE_TO_USER else to_user
+
+    def _is_owner_identifier(self, identifier: str) -> bool:
+        """True if an IMAP ACL identifier is the folder owner: its IMAP login (login_mail_server), or its SOGo uid."""
+        lowered = identifier.lower()
+        return lowered == (self.user.login_mail_server or "").lower() or lowered == self.user.uid.lower()
 
     def _check_not_self_share(self, users: list[dict]) -> None:
         """Reject any share entry targeting the folder owner itself.
 
-        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself
+        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target is the owner itself
         """
-        if any(entry["uid"] == self.user.uid for entry in users):
+        if any(self._is_owner_identifier(entry["uid"]) for entry in users):
             raise RequestException(error=err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF)
 
     def get_folder_share(self, account_id: str, folder_path: str) -> list[AclEntry]:
@@ -453,7 +459,7 @@ class ModuleMail:
         entries: list[AclEntry] = []
         for identifier, imap_rights in client.get_acl_raw(folder_path):
             to_user = cs.ANYONE_TO_USER if identifier == cs.USER_CLASS_ANY else identifier
-            if to_user == self.user.uid:
+            if self._is_owner_identifier(identifier):
                 continue
             entries.append(AclEntry(
                 resource_type=FOLDER_RESOURCE_TYPE, key=folder_path, owner=self.user.uid, to_user=to_user,
@@ -500,9 +506,9 @@ class ModuleMail:
         """
         self._check_not_self_share(users)
         client = self._open_client_for(account_id)
-        new_uids = {entry["uid"] for entry in users}
+        new_uids = {entry["uid"].lower() for entry in users}
         for existing in self._read_folder_share(client, folder_path):
-            if existing.to_user not in new_uids:
+            if existing.to_user.lower() not in new_uids:
                 client.delete_acl(folder_path, self._imap_identifier(existing.to_user))
         for entry in users:
             client.set_acl_raw(folder_path, self._imap_identifier(entry["uid"]), rights_to_imap_permissions(entry["rights"]))

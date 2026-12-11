@@ -1,4 +1,5 @@
 import base64
+import functools
 import re
 import unicodedata
 
@@ -48,6 +49,28 @@ class SecretString(str):
         if hasattr(self, "_censored"):
             return self._censored
         return "SecretString('***')"
+
+@functools.lru_cache(maxsize=256)
+def _compile_like_pattern(pattern: str) -> re.Pattern[str]:
+    """Regex of a LIKE pattern: ``*`` any characters, ``?`` one character, the rest literal, case ignored."""
+    regex = "".join(".*" if char == "*" else "." if char == "?" else re.escape(char) for char in pattern)
+    return re.compile(regex, re.IGNORECASE | re.DOTALL)
+
+
+def like_match(value: str, pattern: str) -> bool:
+    """
+    Case insensitive LIKE match of the whole value: ``*`` matches any characters, ``?`` one character
+    (SOGo 5 ``caseInsensitiveMatches``, used by US_MODULE_ACCESS).
+
+    :param value: The value to check
+    :type value: str
+    :param pattern: The pattern, e.g. ``employees`` or ``*@sales.acme.org``
+    :type pattern: str
+    :return: True if the whole value matches the pattern
+    :rtype: bool
+    """
+    return _compile_like_pattern(pattern).fullmatch(value) is not None
+
 
 def get_domain_from_mail(string_input: str) -> str|None:
     """
@@ -161,6 +184,38 @@ def get_imap_config_from_url(imap_str: str) -> dict:
         ret["encryption"] = encryption
 
     return ret
+
+
+def get_sieve_config_from_url(sieve_str: str) -> dict:
+    """
+    Convert a per-user Sieve server (US_SIEVE_HOST_FIELDNAME, SOGo 5 SieveHostFieldName) to the
+    keys of the Sieve client configuration it overrides.
+
+    Accepted values, as in SOGo 5:
+    * ``host``: the server only
+    * ``sieve://host``, ``sieve://host:4190``, ``sieve://host:4190/?tls=YES`` (``tls=YES``: StartTLS)
+
+    Only the parts given are returned: a missing port or encryption keeps the domain value
+    (SOGO_D_SIEVE_PORT, SOGO_D_SIEVE_ENCRYPTION).
+
+    :param sieve_str: Sieve server URL or hostname
+    :type sieve_str: str
+    :return: Subset of {"server", "port", "encryption"}
+    :rtype: dict
+    """
+    if "://" not in sieve_str:
+        return {"server": sieve_str} if sieve_str else {}
+
+    ret: dict = {}
+    sieve_url = URL(sieve_str)
+    if (host := sieve_url.host_subcomponent):
+        ret["server"] = host
+    if (port := sieve_url.explicit_port):
+        ret["port"] = port
+    if (tls := sieve_url.query.get("tls")) and tls.lower() == "yes":
+        ret["encryption"] = cs.SOCKET_ENC_EXPLICIT_TLS
+    return ret
+
 
 def quote(input_str:str) -> str:
     """

@@ -19,6 +19,7 @@ from app.module.mail.mime_cid import find_named_part
 from app.utils import errors as err
 from app.utils import constants as cs
 from app.utils.strings import quote, unquote, imap_join_folders, escape_imap_string, encode_imap_tag, get_invitation_filename
+from app.utils.tls import create_ssl_context
 
 # System flags never returned by get_all_tags (lowercase: IMAP flags are case-insensitive)
 _EXCLUDED_SYSTEM_TAGS: frozenset[str] = frozenset(
@@ -479,17 +480,24 @@ class ClientImap(ClientMailServer):
     IMAP client implementation for Dovecot using imaplib.
     """
 
-    def __init__(self, server: str, port: int, encryption: str, auth_mech: str, folders_map: dict) -> None:
+    def __init__(self, server: str, port: int, encryption: str, auth_mech: str, folders_map: dict,
+                 check_cert: str = cs.CERT_TRUSTED, ca_path: str = "", timeout: int = 10) -> None:
         """
         Initialize the IMAP client.
 
         folders_map is a dict that map folder type (inbox, sent, ...) to the folder name
+        check_cert and ca_path set how the server certificate is checked with TLS (see app.utils.tls)
+        timeout is the number of seconds to wait for the server, when connecting and for each answer (SOGO_D_IMAP_TIMEOUT)
         """
         super().__init__()
         self.server = server
         self.port   = port
         self.encryption = encryption
-        self.auth_mech  = auth_mech
+        self.auth_mech  = auth_mech.lower() # case-insensitive setting (SOGO_D_IMAP_AUTH_MECH)
+        self.check_cert = check_cert
+        self.ca_path = ca_path
+        self.timeout = timeout
+        self.broken = False  # set when the socket was closed after a network error
         self.folders_map_type_to_name = folders_map
         self.folders_map_name_to_type = {v: k for k, v in folders_map.items()}
         if len(self.folders_map_type_to_name) != len(self.folders_map_name_to_type):
@@ -517,14 +525,15 @@ class ClientImap(ClientMailServer):
         """
         try:
             if self.encryption == cs.SOCKET_ENC_PLAIN:
-                self.connection = imaplib.IMAP4(self.server, self.port)
+                self.connection = imaplib.IMAP4(self.server, self.port, timeout=self.timeout)
 
             elif self.encryption == cs.SOCKET_ENC_EXPLICIT_TLS:
-                self.connection = imaplib.IMAP4(self.server, self.port)
-                self.connection.starttls()
+                self.connection = imaplib.IMAP4(self.server, self.port, timeout=self.timeout)
+                self.connection.starttls(ssl_context=create_ssl_context(self.check_cert, self.ca_path))
 
             elif self.encryption == cs.SOCKET_ENC_IMPLICIT_TLS:
-                self.connection = imaplib.IMAP4_SSL(self.server, self.port)
+                self.connection = imaplib.IMAP4_SSL(self.server, self.port, timeout=self.timeout,
+                                                    ssl_context=create_ssl_context(self.check_cert, self.ca_path))
             else:
                 raise BugException(f"Unknown encryption given {self.encryption}")
             self.connected = True
@@ -567,6 +576,24 @@ class ClientImap(ClientMailServer):
             # e.args is a tuple of bytes
             logger_imap.warning("IMAP command returns this error %s", e)
             return False, list(e.args)
+        except OSError as e:
+            # imaplib turns send errors into abort, but lets read errors through, among them
+            # the read timeout (TimeoutError). The answer is now out of step with the commands:
+            # close the socket so that the next commands fail at once instead of waiting again.
+            logger_imap.error("IMAP server %s:%d not answering: %s", self.server, self.port, e)
+            self._close_broken_connection()
+            raise RequestException(err.ERROR_IMAP_UNAIVALABLE.m, err.ERROR_IMAP_UNAIVALABLE) from e
+
+    def _close_broken_connection(self) -> None:
+        """Close the socket after a network error, keeping the imaplib object (its next commands raise abort)."""
+        self.broken = True
+        self.connected = False
+        self.authenticated = False
+        if self.connection is not None:
+            try:
+                self.connection.shutdown()
+            except OSError:
+                pass
 
     def login(self, username: str, password: str, authname: str = "") -> None:
         """Login to the IMAP server according to SOGO_D_IMAP_AUTH_MECH
@@ -3063,7 +3090,7 @@ class ClientImap(ClientMailServer):
         :raises RequestException: If the operation fails.
         """
         logger_imap.info("Logging out from IMAP server")
-        if self.connection is not None:
+        if self.connection is not None and not self.broken:
             self._exec_imap4_method(self.connection.logout)
             self.authenticated = False
             self.connected = False

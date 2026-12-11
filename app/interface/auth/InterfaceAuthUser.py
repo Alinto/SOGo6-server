@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Callable
 
-from app.auth.User import UserAnonymous
+from app.utils.strings import get_domain_from_mail
 from app.config.settings.SystemSettings import SystemSettingsObj, SystemSettings
 from app.config.settings.DomainSettings import AuthSettingsObj, AuthSettings, UserSourceSettings, UserSourceSettingsObj, MailSettings, MailSettingsObj
 from app.config.settings.UserSettings import UserGeneralSettings
@@ -48,7 +48,8 @@ class InterfaceAuthUser:
         self._module_calendar: ModuleCalendar = ModuleCalendar(process)
         self._module_contact: ModuleContact = ModuleContact(process)
 
-    def get_login_mech(self, user_uid:str, redirect:str, callback_url_builder:Callable[[str, str], str]) -> tuple[dict, int]:
+    def get_login_mech(self, user_uid:str, redirect:str, callback_url_builder:Callable[[str, str], str],
+                       login_domain:str = "") -> tuple[dict, int]:
         """
         Get the login mech from a uid
 
@@ -58,29 +59,33 @@ class InterfaceAuthUser:
         :type redirect: str
         :param callback_url_builder: Function (kind, domain) -> url of the API callback for SSO
         :type callback_url_builder: Callable[[str, str], str]
+        :param login_domain: Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if none
+        :type login_domain: str
         :return: Tuple containing the API response dict and HTTP status code
         :rtype: tuple[dict, int]
         """
         try:
-            ret = self.module_auth.get_login_mech(user_uid, redirect, callback_url_builder)
+            ret = self.module_auth.get_login_mech(user_uid, redirect, callback_url_builder, login_domain)
         except RequestException as e:
             return create_api_base_response(str(e), e.error)
         return create_api_base_response(ret)
 
-    def _check_login(self, uid:str, password:str) -> tuple[bool, User, ModuleUserSource]:
+    def _check_login(self, uid:str, password:str, login_domain:str = "") -> tuple[bool, User, ModuleUserSource]:
         """
         Check credentials uid/password of a user, only for a domain with plain authentication (SOGO_D_AUTH_TYPE)
 
-        :param uid: uid of the user
-        :type username: str
+        :param uid: login typed by the user
+        :type uid: str
         :param password: password
         :type password: str
+        :param login_domain: Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if none
+        :type login_domain: str
         :raises RequestException: If the domain is invalid or uses a SSO
         :return: True if success, instante of User, instande of Appropriate ModuleUserSource
         :rtype: tuple[bool, User, ModuleUserSource]
         """
         # Prepare the user object for authentication and get domain user sources
-        user, domain_user_sources = self.module_auth.get_user_and_domain_user_sources(uid, password)
+        user, domain_user_sources = self.module_auth.get_user_and_domain_user_sources(uid, password, login_domain)
 
         # Check login using the user source module
         module_us = ModuleUserSource(domain_user_sources)
@@ -96,7 +101,7 @@ class InterfaceAuthUser:
         (`mfa_token`) and either `mfa_required` (the user must call /auth/mfa/verify) or
         `enrollment_required` (MFA enforced, the user must set up a method with /mfa then /mfa/confirm).
 
-        :param data: Dictionary containing 'username' and 'password' keys
+        :param data: Dictionary containing 'username' and 'password' keys, and 'domain' if picked on the login page
         :type data: dict
         :param voucher_data: The raw JWT token from the Authorization header, if any
         :type voucher_data: str
@@ -107,13 +112,17 @@ class InterfaceAuthUser:
         """
         uid = data["username"]
         password = data["password"]
-        if voucher_data and self.user.authenticated and self.user.uid == uid:
+        login_domain = data.get("domain", "")
+        if (voucher_data and self.user.authenticated and self.user.login == uid
+                and self.user.login_domain == login_domain.lower()):
             return create_api_base_response({"jwt_token": voucher_data})
 
         try:
-            success, user, module_us = self._check_login(uid, password)
+            success, user, module_us = self._check_login(uid, password, login_domain)
         except RequestException as e:
             return create_api_base_response(str(e), e.error)
+        #Failed logins limit (SOGO_D_LOGIN_CHECK_*): count the failure, or forget the failures
+        self.module_auth.record_login_result(uid, login_domain, success)
 
         if not success:
             return create_api_base_response(None, err.ERROR_LOGIN_FAILED)
@@ -126,7 +135,7 @@ class InterfaceAuthUser:
 
         # Second factor, once the user is onboarded: no user session before it is checked
         try:
-            auth_settings = self.module_auth.get_auth_settings_for_user(uid)
+            auth_settings = self.module_auth.get_auth_settings_for_user(uid, login_domain)
             mfa_ret = ModuleMfa(self.process, auth_settings).start_login(user, ip)
         except RequestException as ex:
             logger_api.error("Request exception when starting MFA for user %s: %s", uid, str(ex))
@@ -157,7 +166,7 @@ class InterfaceAuthUser:
         if mfa_session is None or mfa_session.stage != cs.MFA_STAGE_VERIFY:
             return create_api_base_response(None, err.ERROR_MFA_SESSION_INVALID)
         try:
-            auth_settings = self.module_auth.get_auth_settings_for_user(mfa_session.uid)
+            auth_settings = self.module_auth.get_auth_settings_for_domain(mfa_session.domain)
             module_mfa = ModuleMfa(self.process, auth_settings)
             user = module_mfa.verify_login(mfa_session, code, ip)
             ret = module_mfa.issue_user_voucher(user)
@@ -226,12 +235,13 @@ class InterfaceAuthUser:
 
         return build_ui_redirect_url(self.module_auth.sso_ui_redirect, {"token": ret["jwt_token"]})
 
-    def check_user_and_fill_info(self, user:User) -> tuple[bool, User]:
+    def check_user_and_fill_info(self, user:User) -> bool:
         """
         Directly used by the before_request at init.
-        Check that the user credentials is still relevant and fill the user instance with infos needed
+        Check that the credentials of the user read from its session are still valid, and fill this same user
+        instance with the infos needed (user source info, profile...).
 
-        :param user: _description_
+        :param user: The user read from its session (voucher)
         :type user: User
         :return: True if the user credentials are ok
         :rtype: bool
@@ -243,18 +253,24 @@ class InterfaceAuthUser:
             module_us = ModuleUserSource.init_from_domain_settings(self.default_domain)
             success = (self.module_auth.check_sso_access_token(user, auth_settings)
                        and module_us.check_user_without_password(user))
-            user_found = user
         else:
             try:
-                success, user_found, module_us = self._check_login(user.uid, user.password)
+                domain, domain_user_sources = self.module_auth.get_plain_login_user_sources(user.login, user.login_domain)
             except RequestException as e:
                 #The domain is not valid anymore, or uses a SSO now: the password session must end
                 logger_api.info("Plain session of %s not valid anymore: %s", user.uid, str(e))
-                return False, UserAnonymous()
+                return False
+            #The user sources get the domain of the login, as at login (e.g. %d in US_LDAP_BASE_DN)
+            user.domain = domain or get_domain_from_mail(user.login) or ""
+            session_dn = user.ldap_dn
+            #The session gave the user source (only this one is checked) and the LDAP DN (no DN search)
+            success = ModuleUserSource(domain_user_sources).check_login(user)
+            if success and user.ldap_dn != session_dn:
+                #LDAP entry moved or renamed (or session older than the DN cache): keep the new DN for the next requests
+                self.module_auth.save_user_session(user)
         if success:
-            self.module_user_profile.get_user_profile(user_found)
-            return True, user_found
-        return False, UserAnonymous()
+            self.module_user_profile.get_user_profile(user)
+        return success
 
     def logout(self, voucher_data: str, redirect: str = "") -> tuple[dict, int]:
         """

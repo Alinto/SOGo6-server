@@ -254,6 +254,64 @@ files = [
 ]
 
 [[package]]
+name = "bcrypt"
+version = "5.1.0"
+description = "Modern password hashing for your software and your servers"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "bcrypt-5.1.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:1257143a8f62de7662780e24ff4a982f21ac7eda32e55c534d18ceecb5054a7d"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b33999b312607c3f6a2c3bc0433627ee2cc344963ae7cebc44b498a635179c27"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:47ce523a558766795d047deae0f217264620bd2a2ea267fad4253821dbfaf698"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:088f061aa74280dae264c12aa4cc15fce2fd68cc5ffc140bc236cfbfbaf77951"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:236b3d3bfd6dba1ad0caacca18742db57b855a6c56c791c28ffe72f412b4fa2a"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-manylinux_2_31_armv7l.whl", hash = "sha256:a8f74ea738f1a972397f3a073f8036f5ea8b1dc10f60feb1b9798576256bf7ae"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-manylinux_2_34_aarch64.whl", hash = "sha256:683440259772001f822fb7fe43c9f22a4ef40f044a018923dcd40b36a782f3af"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-manylinux_2_34_x86_64.whl", hash = "sha256:ce574cba34282a0df81c6310dcbf9cc6fe161f8b5620f6166590b15471bda4e4"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:f01707635525780669cd74d9e2dd0e0cd1c31c35bcf0bd6792852aad0da86ae2"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:fc53cd712d3146ad91d9977e279fc9c953f728b7945416e33f76df8a94d54910"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-win32.whl", hash = "sha256:6af0425b0053453aa8adce6de4ececdb4f7fd42bbc0952c31ffed4267667f364"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-win_amd64.whl", hash = "sha256:05bc6d3286cead22e7d7dbeecf92b9ba083d491fb11da7ea65a3bab7ce6f76fa"},
+    {file = "bcrypt-5.1.0-cp314-cp314t-win_arm64.whl", hash = "sha256:f304b0d2fb3aa7db7ca10c8703197668e3686c51ddfd6df3a5bbe2072c3cebe4"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-macosx_11_0_arm64.whl", hash = "sha256:4f6ab4e0925b89f90e17a23ac0db458b878672b571de6f174a6071421a6907e5"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:b19ba89098191de247dba905857c4cf7f1cbac85fe830aeb47d910b49d44a1a6"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3a6ec9d0f7252345a9eb48b6b635708171b26f20791d7ee7dc3ee958d3a3d3b0"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-manylinux_2_28_aarch64.whl", hash = "sha256:540cfbf562d7adfc01e4902994c253903d833bdad492e6e09994994f653019ed"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl", hash = "sha256:2cbd0443b01716ec6e4843a189cfad35de62d1085d199d34cc3b0edbe07a1fbb"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-manylinux_2_31_armv7l.whl", hash = "sha256:e81d3d5bf4609b108c6a47b4d0b673e009a3cb3d3262e2db3cf659ac26ed0fc5"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-manylinux_2_34_aarch64.whl", hash = "sha256:fb7b3401321344a9516bca01054cb21c053df695ddd1dfe966e77368cf758242"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-manylinux_2_34_x86_64.whl", hash = "sha256:fccf7eba8e03af36a77895b9e321aaadac745b5b265fd1a6c571ab1c584819fe"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-musllinux_1_2_aarch64.whl", hash = "sha256:94d3ea7f564708a9f8fe462efd4066c8373a111ee341f1a7ee292f37c7856fce"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-musllinux_1_2_x86_64.whl", hash = "sha256:d497c73675042f02e5efe964001a333f4a914a4dd5aede5917920d3bbfb9bfd9"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-win32.whl", hash = "sha256:ffa870f2f875386728501e8d3d3202c47bc99b8e6ce40f37adcb0e480db1cd37"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-win_amd64.whl", hash = "sha256:4342a19d6587c247ebb5a7f51d10aa55c0c629b8d7eb73cf818feb217c96d0ac"},
+    {file = "bcrypt-5.1.0-cp315-abi3.abi3t-win_arm64.whl", hash = "sha256:9bc45445e51acaf2805a2c71cc0ed49197f81ad7198a2313b41d097e0740613d"},
+    {file = "bcrypt-5.1.0-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:124a9bdaad305f845432112ed085e97ade92e37903b3e6e2ed5588290034eec9"},
+    {file = "bcrypt-5.1.0-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:43958e9c22d2a89d100aa9c9554e78976cea1e80fe6f08a6d14553523242e6d0"},
+    {file = "bcrypt-5.1.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ca3a9bbafb9481e6366c4e02f4614dfc9e2fc8fd05182c8f1c18fa0b7b54794a"},
+    {file = "bcrypt-5.1.0-cp39-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:6458880e768f574e4f19b54d45b748a2057060ec6133b2c766e01a1c0593a23c"},
+    {file = "bcrypt-5.1.0-cp39-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:516dda021fffcead050780c5cd1c80093b3ec8450f778bf897226238db444e97"},
+    {file = "bcrypt-5.1.0-cp39-abi3-manylinux_2_31_armv7l.whl", hash = "sha256:94536a823dcbd2656ff9f3b8453d4f393ac49e2634a4dade2c3e95e7bfc8cb79"},
+    {file = "bcrypt-5.1.0-cp39-abi3-manylinux_2_34_aarch64.whl", hash = "sha256:14a693a7c6923afb74ace3a41e248bc4df472e89bd84008cd5e8f97f2bfd0138"},
+    {file = "bcrypt-5.1.0-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:af2ca94022c194383f2ce348b865b263d9da264e410333126cb3967698f2b638"},
+    {file = "bcrypt-5.1.0-cp39-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:dad6c598951f44e0810aea4e858e220271dd86eed85f1835a39c6ed7214daa37"},
+    {file = "bcrypt-5.1.0-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:e19a36196219cd287af428f8ad7491314c52fae576587a67a990d9127751bfbd"},
+    {file = "bcrypt-5.1.0-cp39-abi3-win32.whl", hash = "sha256:d7501b1b5b95860bd457a7ece3d6fc2b4350d14d62f12ff5f93d12dc9dafca86"},
+    {file = "bcrypt-5.1.0-cp39-abi3-win_amd64.whl", hash = "sha256:d9e79c79748f58817e1b74dcf9b6d838b6079e4b6a5065bb8a2dd8dcc4e62629"},
+    {file = "bcrypt-5.1.0-cp39-abi3-win_arm64.whl", hash = "sha256:2c192e4c1e740bd145e2bdec244ea1dfba243405c361abcfd7eaf15b2442f226"},
+    {file = "bcrypt-5.1.0-pp312-pypy312_pp80-manylinux_2_28_aarch64.whl", hash = "sha256:352350dfe9ac4923f45fadc50c5fe5563e000b3206bca722b7351fc97aaf472f"},
+    {file = "bcrypt-5.1.0-pp312-pypy312_pp80-manylinux_2_28_x86_64.whl", hash = "sha256:9cedd8db85d3d03ff0445798da4d29d31af67eb8ec993c378d43dcae994aff11"},
+    {file = "bcrypt-5.1.0-pp312-pypy312_pp80-manylinux_2_34_aarch64.whl", hash = "sha256:081f9caee97adbb235767434b2cb810538c15787eb787cca2b359e886f033491"},
+    {file = "bcrypt-5.1.0-pp312-pypy312_pp80-manylinux_2_34_x86_64.whl", hash = "sha256:b9c6d814b1996a97af85871c844cc09d9ad6263d4cb0dc0236689a0a5a8a981c"},
+    {file = "bcrypt-5.1.0.tar.gz", hash = "sha256:2af663381d5f8846b05b05b375ec6f86f6d483990f4b902e95cf287ed86a8e77"},
+]
+
+[package.extras]
+tests = ["pytest (>=3.2.1,!=3.3.0)"]
+typecheck = ["mypy"]
+
+[[package]]
 name = "billiard"
 version = "4.3.1"
 description = "Python multiprocessing fork with improvements and bugfixes"
@@ -2154,21 +2212,23 @@ files = [
 
 [[package]]
 name = "passlib"
-version = "1.7.4"
-description = "comprehensive password hashing framework supporting over 30 schemes"
+version = "1.9.6"
+description = "Comprehensive password hashing framework supporting over 30 schemes"
 optional = false
-python-versions = "*"
+python-versions = ">=3.9"
 groups = ["main"]
 files = [
-    {file = "passlib-1.7.4-py2.py3-none-any.whl", hash = "sha256:aa6bca462b8d8bda89c70b382f0c298a20b5560af6cbfa2dce410c0a2fb669f1"},
-    {file = "passlib-1.7.4.tar.gz", hash = "sha256:defd50f72b65c5402ab2c573830a6978e5f202ad0d984793c8dde2c4152ebe04"},
+    {file = "passlib-1.9.6-py3-none-any.whl", hash = "sha256:6eb8d453f04020d45c0e3c8004e9a9d3ee3a95a20a4f228cd0ad4ef8f4f04084"},
+    {file = "passlib-1.9.6.tar.gz", hash = "sha256:f9d440ac69d82781df69bc231b1f48b09f8578766c3baed45d2eb734ae320b46"},
 ]
+
+[package.dependencies]
+bcrypt = {version = ">=3.1.0", optional = true, markers = "extra == \"bcrypt\""}
 
 [package.extras]
 argon2 = ["argon2-cffi (>=18.2.0)"]
 bcrypt = ["bcrypt (>=3.1.0)"]
-build-docs = ["cloud-sptheme (>=1.10.1)", "sphinx (>=1.6)", "sphinxcontrib-fulltoc (>=1.2.0)"]
-totp = ["cryptography"]
+totp = ["cryptography (>=43.0.1)"]
 
 [[package]]
 name = "pathspec"
@@ -3423,4 +3483,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<4.0"
-content-hash = "c3d15550b0cd30bc092747a9f21cff3b3a7123bb5a4c4d4f6dddd424a6d4a19f"
+content-hash = "352c0e55befe8bcdf62f6dbac7e61e0029c720c6eca6943184e12e56a6f601ea"

@@ -16,6 +16,10 @@ API_ADMIN = "admin" #Api for admin
 
 #LOGIN, USER SESSION, VOUCHER
 USER_UID    = "uid"
+USER_LOGIN  = "login" #What the user typed to log in (uid, mail...), used to check the password again. USER_UID is the identity (US_FIELD_UID)
+USER_LDAP_DN = "ldap_dn" #LDAP with US_LDAP_BIND_FIELDS: DN found at login, saves the DN search when the password is checked again
+USER_LOGIN_DOMAIN = "login_domain" #Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if the login carries it
+LOGIN_EXTRA_DN = "dn" #Key of the DN in the extra info returned by ClientUserSource.check_login
 USER_PWD    = "password"
 USER_DOMAIN = "domain"
 USER_EMAIL  = "email"
@@ -61,6 +65,10 @@ SSO_TOKEN_CHECK_KEY_PREFIX = "sso_token_check:"
 # the concurrent requests of the same session wait for it instead of refreshing too
 SSO_REFRESH_LOCK_KEY_PREFIX = "sso_refresh_lock:"
 SSO_REFRESH_LOCK_TTL = 30 #Max time to refresh, in seconds: discovery + token request, each with a timeout of 10s
+
+#Failed password logins (SOGO_D_LOGIN_CHECK_*): sorted set of the failure times of a login, and the block of a login
+LOGIN_FAIL_KEY_PREFIX = "login_fail:"
+LOGIN_BLOCK_KEY_PREFIX = "login_block:"
 SSO_REFRESH_LOCK_WAIT = 5 #Max time a concurrent request waits for the refresh, in seconds. Then it uses the current token if not expired
 SSO_REFRESH_MARGIN = 60 #The access token is refreshed when it expires in less than this, in seconds
 SSO_METADATA_TTL = 3600 #The metadata of the identity provider (openid discovery, jwks) is kept in memory for this time, in seconds
@@ -202,6 +210,11 @@ FILTER_SECTIONS: tuple[str, ...] = (
     FILTER_SECTION_NOTIFICATION,
 )
 
+# Admin Sieve scripts (SOGO_D_SIEVE_HEADER / _FOOTER) put first / last in every user's merged script.
+# Not user sections: not in FILTER_SECTIONS, never stored in the user profile.
+FILTER_SECTION_ADMIN_HEADER: str = "admin_header"
+FILTER_SECTION_ADMIN_FOOTER: str = "admin_footer"
+
 FILTER_FIELD_SUBJECT  = "subject"
 FILTER_FIELD_FROM     = "from"
 FILTER_FIELD_TO       = "to"
@@ -232,6 +245,12 @@ FILTER_ACTION_KEEP     = "keep"
 FILTER_ACTION_FLAG     = "addflag"
 FILTER_ACTION_NOTIFY   = "notify"
 FILTER_ACTION_STOP     = "stop"
+
+#Addresses a user can forward / notify to (SOGO_D_FORWARD_SCOPE, SOGO_D_NOTIFY_SCOPE)
+RECIPIENT_SCOPE_ALL          = "all"          #Anybody
+RECIPIENT_SCOPE_DOMAIN       = "domain"       #Users the user can see (address book user sources, visibility rules)
+RECIPIENT_SCOPE_USER_SOURCES = "user_sources" #Any user of the domain user sources, ignoring visibility
+RECIPIENT_SCOPES = (RECIPIENT_SCOPE_ALL, RECIPIENT_SCOPE_DOMAIN, RECIPIENT_SCOPE_USER_SOURCES)
 
 #LDAP
 LDAP_SCOPE_BASE = "BASE"

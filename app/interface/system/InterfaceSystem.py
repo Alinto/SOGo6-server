@@ -10,13 +10,14 @@ class InterfaceSystem:
 
     def get_ui_system_param(self) -> tuple[dict, int]:
         """
-        Return the two system parameters needed by the UI
+        Return the system parameters needed by the UI before the login
 
         :return: _description_
         :rtype: tuple[dict, int]
         """
         ret = {
-            "SOGO_S_DIRECT_LOGIN": self.system.SOGO_S_DIRECT_LOGIN
+            "SOGO_S_DIRECT_LOGIN": self.system.SOGO_S_DIRECT_LOGIN,
+            "SOGO_S_LOGIN_DOMAINS": self.system.SOGO_S_LOGIN_DOMAINS,
         }
 
         return create_api_base_response({"system": ret})

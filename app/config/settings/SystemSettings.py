@@ -26,7 +26,7 @@ class SystemSettings(SogoSchema):
     """
     subparent = "SYSTEM_SETTINGS"
 
-    is_needed_by_ui = {"SOGO_S_DIRECT_LOGIN",}
+    is_needed_by_ui = {"SOGO_S_DIRECT_LOGIN", "SOGO_S_LOGIN_DOMAINS"}
 
     #Admin
     SOGO_S_DO_DOMAIN    = fields.Boolean(load_default=False, dump_default=False) #Allowed to have different rules according to domains
@@ -37,6 +37,8 @@ class SystemSettings(SogoSchema):
     SOGO_S_REJECT_UNKNOWN_DOMAIN = fields.Boolean(load_default=False, dump_default=False) #Only allow login requets with mail domain known by sogo (SOGO_S_DOMAINS)
                                                                                           #or list in SOGO_S_KNOWN_DOMAIN
     SOGO_S_DOMAINLESS_LOGIN = fields.Boolean(load_default=False, dump_default=False) #Allow login with only the username/uid and not the full email.
+    SOGO_S_LOGIN_DOMAINS = fields.List(fields.String(), load_default=list, dump_default=list) #Domains the user can pick on the login page (SOGo 5 SOGoLoginDomains).
+                                                                                              #The login is then checked as typed (e.g. "john") in the user sources of the picked domain
     SOGO_S_DIRECT_LOGIN = fields.Boolean(load_default=False, dump_default=False) #Tell the UI to directly do the login mech configured (only one for all users/domains)
 
     #Binary
@@ -54,6 +56,7 @@ class SystemSettingsObj(SettingsObj):
     SOGO_S_KNOWN_DOMAIN: list[str] = []
     SOGO_S_REJECT_UNKNOWN_DOMAIN: bool = False
     SOGO_S_DOMAINLESS_LOGIN: bool = False
+    SOGO_S_LOGIN_DOMAINS: list[str] = []
     SOGO_S_DIRECT_LOGIN: bool = False
     SOGO_S_SENDMAIL: str = "/usr/lib/sendmail"
 

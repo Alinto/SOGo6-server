@@ -653,10 +653,10 @@ class ModuleUserProfile:
 
         # Encrypt passwords using AES-256
         if "password" in account["mail_server"] and account["mail_server"]["password"]:
-            account["mail_server"]["password"] = encrypt_password(account["mail_server"]["password"])
+            account["mail_server"]["password"] = encrypt_password(account["mail_server"]["password"], self.process_settings.SOGO_AES_ENC_KEY)
 
         if "password" in account["mail_outgoing"] and account["mail_outgoing"]["password"]:
-            account["mail_outgoing"]["password"] = encrypt_password(account["mail_outgoing"]["password"])
+            account["mail_outgoing"]["password"] = encrypt_password(account["mail_outgoing"]["password"], self.process_settings.SOGO_AES_ENC_KEY)
 
         external_accounts[account_id] = account
 
@@ -710,14 +710,14 @@ class ModuleUserProfile:
         if mail_server := account_data.get("mail_server", None):
             password = mail_server.get("password", None)
             if password and len(password) > 0:
-                mail_server["password"] = encrypt_password(password)
+                mail_server["password"] = encrypt_password(password, self.process_settings.SOGO_AES_ENC_KEY)
 
         # Encrypt password of mail_outgoing:
         mail_outgoing: dict
         if mail_outgoing := account_data.get("mail_outgoing", None):
             password = mail_outgoing.get("password", None)
             if password and len(password) > 0:
-                mail_outgoing["password"] = encrypt_password(password)
+                mail_outgoing["password"] = encrypt_password(password, self.process_settings.SOGO_AES_ENC_KEY)
 
         # Encrypt certificates
         #TODO

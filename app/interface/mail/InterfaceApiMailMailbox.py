@@ -41,7 +41,7 @@ class InterfaceApiMailMailbox:
         self.module_user_profile = ModuleUserProfile(process_setting, user_domain)
         self.mail_settings = MailSettingsObj(user_domain[MailSettings.subparent])
         self.mail_module = ModuleMail(user, self.mail_settings, process_setting)
-        self.mail_outgoing_module = ModuleMailOutgoing(user, self.mail_settings)
+        self.mail_outgoing_module = ModuleMailOutgoing(user, self.mail_settings, process_setting)
 
     def list_mailboxes(self) -> tuple[dict[str, Any], int]:
         """List all configured mailboxes.

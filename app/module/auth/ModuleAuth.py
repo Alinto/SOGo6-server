@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Callable, Type
 from copy import deepcopy
 from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
+from hashlib import sha256
 import time
 
 from redis import exceptions as rexc
@@ -139,6 +140,7 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         self.domainless     = system.SOGO_S_DOMAINLESS_LOGIN
         self.known_domains  = {domain.lower() for domain in system.SOGO_S_KNOWN_DOMAIN}
         self.reject_unknown = system.SOGO_S_REJECT_UNKNOWN_DOMAIN
+        self.login_domains  = {domain.lower() for domain in system.SOGO_S_LOGIN_DOMAINS}
 
         #UI url of the last SSO callback, known once the identity provider has read its state, even if the login failed
         self.sso_ui_redirect = ""
@@ -146,19 +148,32 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         self.default_auth = default_auth_settings
         self.default_us = default_us_source
         self.default_domain_settings = default_domain_settings
+        #Auth settings of the domain of the last plain login (get_user_and_domain_user_sources), for record_login_result
+        self.login_auth_settings: AuthSettingsObj | None = None
 
-    def _check_domain(self, uid:str) -> str:
+    def _check_domain(self, uid:str, login_domain:str = "") -> str:
         """
         Check if a domain is found and if it matches system settings rules.
         The domain is lower case: the settings of the domain and the SSO callback url do not depend on the case typed.
 
-        :param uid: The user unique ID
+        :param uid: The login typed by the user
         :type uid: str
+        :param login_domain: Domain picked on the login page, must be one of SOGO_S_LOGIN_DOMAINS.
+                             It is then the domain of the login, the login itself is not looked at.
+        :type login_domain: str
+        :raises RequestException: When the picked domain is not in SOGO_S_LOGIN_DOMAINS
         :raises RequestException: When no domain is given but domainless login is disabled
         :raises RequestException: When domain is not in known domains and unknown domains are rejected
         :return: empty string or the domain
         :rtype: str
         """
+        if login_domain:
+            picked = login_domain.lower()
+            if picked not in self.login_domains:
+                raise RequestException(f"Login domain {login_domain} is not in SOGO_S_LOGIN_DOMAINS",
+                                       error=err.ERROR_LOGIN_DOMAIN_NOT_LISTED)
+            return picked
+
         domain = ""
         if not self.domainless:
             tmp_domain = (get_domain_from_mail(uid) or "").lower()
@@ -276,20 +291,36 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
             return None
         return provider_class(auth_settings, callback_url)
 
-    def get_auth_settings_for_user(self, uid: str) -> AuthSettingsObj:
+    def get_auth_settings_for_user(self, uid: str, login_domain: str = "") -> AuthSettingsObj:
         """
         Return the effective authentication settings (default merged with the domain ones) for this uid
 
         :param uid: username/mail/uid of the user
         :type uid: str
+        :param login_domain: domain picked on the login page (SOGO_S_LOGIN_DOMAINS), if any
+        :type login_domain: str
         :return: The authentication settings of the user's domain
         :rtype: AuthSettingsObj
         """
-        domain = self._check_domain(uid)
+        domain = self._check_domain(uid, login_domain)
         auth_settings, _ = self._get_domain_auth_and_user_source_settings(domain)
         return auth_settings
 
-    def get_login_mech(self, uid:str, ui_redirect:str, callback_url_builder:Callable[[str, str], str]) -> dict:
+    def get_auth_settings_for_domain(self, domain: str) -> AuthSettingsObj:
+        """
+        Return the effective authentication settings (default merged with the domain ones) of a known domain,
+        e.g. the domain kept in an MFA session: the login may not carry it (SOGO_S_LOGIN_DOMAINS, domainless login)
+
+        :param domain: domain of the user, empty for the default settings
+        :type domain: str
+        :return: The authentication settings of this domain
+        :rtype: AuthSettingsObj
+        """
+        auth_settings, _ = self._get_domain_auth_and_user_source_settings(domain.lower())
+        return auth_settings
+
+    def get_login_mech(self, uid:str, ui_redirect:str, callback_url_builder:Callable[[str, str], str],
+                       login_domain:str = "") -> dict:
         """
         Get the login mechanism for this uid
 
@@ -299,11 +330,13 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         :type ui_redirect: str
         :param callback_url_builder: Function (kind, domain) -> url of the API callback for SSO
         :type callback_url_builder: Callable[[str, str], str]
+        :param login_domain: Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if none
+        :type login_domain: str
         :raises RequestException: If the domain is invalid or ui_redirect is not allowed for a SSO
         :return: Dictionary containing the authentication kind and location
         :rtype: dict
         """
-        domain = self._check_domain(uid)
+        domain = self._check_domain(uid, login_domain)
         domain_auth_settings, _ = self._get_domain_auth_and_user_source_settings(domain)
         kind = domain_auth_settings.SOGO_D_AUTH_TYPE
         location = ""
@@ -557,7 +590,110 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         logger_auth.info("SSO access token of %s refreshed", user.uid)
         return True
 
-    def get_user_and_domain_user_sources(self, username:str, password:str) -> tuple[User, dict[str, UserSourceSettingsObj]]:
+    def get_plain_login_user_sources(self, login:str, login_domain:str = "") -> tuple[str, dict[str, UserSourceSettingsObj]]:
+        """
+        Check the domain of a login for a plain (password) authentication and get the user sources of this domain.
+        Used at login, and on each request to check the credentials of the session again.
+
+        :param login: What the user typed to log in (uid, mail...)
+        :type login: str
+        :param login_domain: Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if none
+        :type login_domain: str
+        :raises RequestException: If the domain is invalid or does not use plain authentication (SOGO_D_AUTH_TYPE)
+        :return: Tuple of (domain of the login, empty with SOGO_S_DOMAINLESS_LOGIN; domain user sources settings)
+        :rtype: tuple[str, dict[str, UserSourceSettingsObj]]
+        """
+        domain, _, domain_user_sources = self._get_plain_login_settings(login, login_domain)
+        return domain, domain_user_sources
+
+    def _get_plain_login_settings(self, login:str, login_domain:str = "") -> tuple[str, AuthSettingsObj, dict[str, UserSourceSettingsObj]]:
+        """
+        Same as get_plain_login_user_sources, also returning the auth settings of the domain
+
+        :raises RequestException: If the domain is invalid or does not use plain authentication (SOGO_D_AUTH_TYPE)
+        :return: Tuple of (domain of the login, auth settings of the domain, domain user sources settings)
+        :rtype: tuple[str, AuthSettingsObj, dict[str, UserSourceSettingsObj]]
+        """
+        domain = self._check_domain(login, login_domain)
+        domain_auth_settings, domain_user_sources = self._get_domain_auth_and_user_source_settings(domain)
+        #A domain using a SSO must not accept the password of the user source: it would skip the identity provider (MFA, lockout...)
+        if domain_auth_settings.SOGO_D_AUTH_TYPE != cs.AUTH_KIND_PLAIN:
+            logger_auth.info("Login with password refused for %s, its domain uses %s", login, domain_auth_settings.SOGO_D_AUTH_TYPE)
+            raise RequestException(error=err.ERROR_PLAIN_LOGIN_NOT_ALLOWED)
+        return domain, domain_auth_settings, domain_user_sources
+
+    @staticmethod
+    def _login_check_key(login:str, login_domain:str) -> str:
+        """
+        Hash of a login, for the failed login keys: the case typed does not give new attempts
+
+        :param login: What the user typed to log in
+        :type login: str
+        :param login_domain: Domain picked on the login page, empty if none
+        :type login_domain: str
+        :rtype: str
+        """
+        return sha256(f"{login.lower()}|{login_domain.lower()}".encode()).hexdigest()
+
+    def _check_login_not_blocked(self, login:str, login_domain:str, auth_settings:AuthSettingsObj) -> None:
+        """
+        Refuse a login blocked after too many failed logins (SOGO_D_LOGIN_CHECK_*). Nothing is read when disabled.
+        If redis cannot be reached, the login is not refused (logged): the session cannot be created anyway.
+
+        :raises RequestException: ERROR_LOGIN_BLOCKED if the login is blocked
+        """
+        if auth_settings.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT <= 0:
+            return
+        cache = sogo_cache()
+        try:
+            blocked = cache.exists(cs.LOGIN_BLOCK_KEY_PREFIX + self._login_check_key(login, login_domain))
+        except (rexc.ConnectionError, rexc.TimeoutError) as e:
+            logger_auth.error("Cannot use redis to check the failed logins of %s: %s", login, repr(e))
+            return
+        finally:
+            cache.close()
+        if blocked:
+            logger_auth.warning("Login of %s refused: blocked after too many failed logins", login)
+            raise RequestException(error=err.ERROR_LOGIN_BLOCKED)
+
+    def record_login_result(self, login:str, login_domain:str, success:bool) -> None:
+        """
+        After a password check of a plain login (get_user_and_domain_user_sources then the user source check):
+        - failure: count it in a sliding window of SOGO_D_LOGIN_CHECK_TIME_SPAN seconds. At SOGO_D_LOGIN_CHECK_MAX_ATTEMPT
+          failures, the login is blocked for SOGO_D_LOGIN_CHECK_BLOCK_TIME seconds.
+        - success: forget the failures.
+        Every key expires by itself. Nothing is done when disabled. Never raises.
+
+        :param login: What the user typed to log in
+        :type login: str
+        :param login_domain: Domain picked on the login page, empty if none
+        :type login_domain: str
+        :param success: True if the password was right
+        :type success: bool
+        """
+        auth_settings = self.login_auth_settings
+        if auth_settings is None or auth_settings.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT <= 0:
+            return
+        key = self._login_check_key(login, login_domain)
+        fail_key = cs.LOGIN_FAIL_KEY_PREFIX + key
+        cache = sogo_cache()
+        try:
+            if success:
+                cache.delete(fail_key)
+                return
+            failures = cache.zset_add_in_window(fail_key, time.time(), auth_settings.SOGO_D_LOGIN_CHECK_TIME_SPAN)
+            if failures >= auth_settings.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT:
+                cache.set(cs.LOGIN_BLOCK_KEY_PREFIX + key, "1", auth_settings.SOGO_D_LOGIN_CHECK_BLOCK_TIME)
+                cache.delete(fail_key)
+                logger_auth.warning("Login of %s blocked for %ss: %d failed logins in %ss", login,
+                                    auth_settings.SOGO_D_LOGIN_CHECK_BLOCK_TIME, failures, auth_settings.SOGO_D_LOGIN_CHECK_TIME_SPAN)
+        except (rexc.ConnectionError, rexc.TimeoutError) as e:
+            logger_auth.error("Cannot use redis to record the failed logins of %s: %s", login, repr(e))
+        finally:
+            cache.close()
+
+    def get_user_and_domain_user_sources(self, username:str, password:str,
+                                         login_domain:str = "") -> tuple[User, dict[str, UserSourceSettingsObj]]:
         """
         Prepare a User object for plain login authentication and get the domain user sources
 
@@ -565,22 +701,23 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         :type username: str
         :param password: password
         :type password: str
-        :raises RequestException: If the domain is invalid or does not use plain authentication (SOGO_D_AUTH_TYPE)
+        :param login_domain: Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if none
+        :type login_domain: str
+        :raises RequestException: If the domain is invalid or does not use plain authentication (SOGO_D_AUTH_TYPE),
+                                  or if the login is blocked after too many failed logins (SOGO_D_LOGIN_CHECK_*)
         :return: Tuple of (User object ready for authentication, domain user sources settings)
         :rtype: tuple[User, dict[str, UserSourceSettingsObj]]
         """
+        domain, domain_auth_settings, domain_user_sources = self._get_plain_login_settings(username, login_domain)
+        self.login_auth_settings = domain_auth_settings
+        self._check_login_not_blocked(username, login_domain, domain_auth_settings)
 
-        domain = self._check_domain(username)
-        domain_auth_settings, domain_user_sources = self._get_domain_auth_and_user_source_settings(domain)
-        #A domain using a SSO must not accept the password of the user source: it would skip the identity provider (MFA, lockout...)
-        if domain_auth_settings.SOGO_D_AUTH_TYPE != cs.AUTH_KIND_PLAIN:
-            logger_auth.info("Login with password refused for %s, its domain uses %s", username, domain_auth_settings.SOGO_D_AUTH_TYPE)
-            raise RequestException(error=err.ERROR_PLAIN_LOGIN_NOT_ALLOWED)
-
-        if self.domainless:
+        if self.domainless and not domain:
             user = User(username, password, is_domainless=True)
         else:
             user = User(username, password, domain=domain)
+        #Kept in the session: the credentials checked again on each request use the same domain and user sources
+        user.login_domain = domain if login_domain else ""
 
         return user, domain_user_sources
 
@@ -596,6 +733,17 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         voucher_user_service = VoucherUserService(self.process_settings)
         voucher_data = voucher_user_service.generate_voucher_from_user(user)
         return {"jwt_token": voucher_data}
+
+    def save_user_session(self, user: User) -> bool:
+        """
+        Save again the user session (sensitive data) of a user read from a voucher, e.g. when its LDAP DN changed.
+
+        :param user: User read from a voucher (session_id and session_key are set)
+        :type user: User
+        :return: False if the user has no session or the session does not exist anymore
+        :rtype: bool
+        """
+        return VoucherUserService(self.process_settings).save_user_session(user)
 
     def logout_user(self, voucher_data: str) -> None:
         """

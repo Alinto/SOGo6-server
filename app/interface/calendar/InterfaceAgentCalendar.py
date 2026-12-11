@@ -142,7 +142,7 @@ class InterfaceAgentCalendar:
             try:
                 user, domain_settings = self._load_user_with_settings(self._process_setting, owner_uid)
                 mail_module: ModuleMailOutgoing = ModuleMailOutgoing(
-                    user, MailSettingsObj(domain_settings[MailSettings.subparent]),
+                    user, MailSettingsObj(domain_settings[MailSettings.subparent]), self._process_setting,
                 )
             except Exception:  # pylint: disable=broad-exception-caught
                 logger_agent.exception("Could not prepare outgoing mail for reminder owner %s", owner_uid)

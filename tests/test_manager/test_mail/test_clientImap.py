@@ -4,6 +4,7 @@ Ces tests utilisent des mock objects pour simuler les réponses IMAP.
 """
 import pytest
 import imaplib
+import ssl
 from unittest import mock
 from email.message import EmailMessage
 from app.manager.mail.ClientImap import (
@@ -402,6 +403,27 @@ class TestConnect:
             client.connect()
         assert client.connected is True
 
+    def test_connect_implicit_tls_verifies_by_default(self):
+        """Default check_cert is trusted: IMAP4_SSL gets a context that checks cert and hostname"""
+        client = make_client(encryption=cs.SOCKET_ENC_IMPLICIT_TLS)
+        mock_imap4_ssl = mock.MagicMock()
+        with mock.patch("app.manager.mail.ClientImap.imaplib.IMAP4_SSL", mock_imap4_ssl):
+            client.connect()
+        context = mock_imap4_ssl.call_args.kwargs["ssl_context"]
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname is True
+
+    def test_connect_explicit_tls_check_cert_none(self):
+        """check_cert none: STARTTLS gets a context that does not verify"""
+        client = ClientImap(server="imap.example.com", port=143, encryption=cs.SOCKET_ENC_EXPLICIT_TLS,
+                            auth_mech="login", folders_map=DEFAULT_FOLDERS_MAP, check_cert=cs.CERT_NONE)
+        mock_imap4 = mock.MagicMock()
+        with mock.patch("app.manager.mail.ClientImap.imaplib.IMAP4", mock_imap4):
+            client.connect()
+        context = mock_imap4.return_value.starttls.call_args.kwargs["ssl_context"]
+        assert context.verify_mode == ssl.CERT_NONE
+        assert context.check_hostname is False
+
     def test_connect_failure_raises_request_exception(self):
         from socket import gaierror
         client = make_client()
@@ -433,6 +455,20 @@ class TestLogin:
 
         assert fake_conn.logged_in is True
         assert client.authenticated is True
+
+    @pytest.mark.parametrize("auth_mech", ["LOGIN", "Login"])
+    def test_login_auth_mech_case_insensitive(self, auth_mech):
+        """A domain override can be stored with any case: LOGIN still uses the LOGIN command"""
+        fake_conn = FakeIMAPConnection()
+        fake_conn.state = "NONAUTH"
+        client = make_client(auth_mech=auth_mech)
+        client.connection = fake_conn
+
+        with mock.patch.object(client, "namespace"):
+            client.login("user@example.com", "password")
+
+        assert client.auth_mech == "login"
+        assert fake_conn.logged_in is True
 
     def test_login_reads_capabilities_from_login_response(self):
         fake_conn = FakeIMAPConnection()

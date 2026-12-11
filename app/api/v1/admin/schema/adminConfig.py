@@ -41,6 +41,7 @@ class AdminConfigSystemGetRetSchema(ApiBaseResponse):
             "data": {
                 "SYSTEM_SETTINGS": {
                     "SOGO_S_DOMAINLESS_LOGIN": False,
+                    "SOGO_S_LOGIN_DOMAINS": [],
                     "SOGO_S_DO_DOMAIN": True,
                     "SOGO_S_REJECT_UNKNOWN_DOMAIN": False,
                     "SOGO_S_SENDMAIL": "/usr/lib/sendmail"
@@ -71,6 +72,7 @@ class AdminConfigSystemPatchSchema(Schema):
                     "SOGO_S_KNOWN_DOMAIN": ["sogo.nu"],
                     "SOGO_S_REJECT_UNKNOWN_DOMAIN": False,
                     "SOGO_S_DOMAINLESS_LOGIN": False,
+                    "SOGO_S_LOGIN_DOMAINS": [],
                     "SOGO_S_SENDMAIL": "/usr/lib/sendmail"
                 }
             }
@@ -129,7 +131,7 @@ class AdminConfigDefaultDomainGetSchema(ApiBaseResponse):
                         "US_UID": "ldap_ex",
                         "US_NAME": "us_french",
                         "US_TYPE": "ldap",
-                        "US_LDAP_HOSTNAME": "ldap://openldap:390",
+                        "US_LDAP_HOSTNAME": "openldap",
                         "US_LDAP_BIND_DN": "cn=admin,dc=example,dc=org",
                         "US_LDAP_BIND_DN_PWD": "password",
                         "US_LDAP_BASE_DN": "ou=users,dc=example,dc=org",
@@ -180,17 +182,7 @@ class AdminConfigDefaultDomainGetSchema(ApiBaseResponse):
                     "SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED": True,
                     "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,
                     "SOGO_D_SIGNATURE_SIZE_LIMIT": 200,
-                    "SOGO_D_ALLOW_EXT_AVATAR": True,
-                    "SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED": [
-                        0,
-                        1,
-                        2,
-                        5,
-                        10,
-                        20,
-                        30,
-                        60
-                    ]
+                    "SOGO_D_ALLOW_EXT_AVATAR": True
                 },
                 "MAIL_SETTINGS": {
                     "SOGO_D_MAIL_SERVER_TYPE": "imap",
@@ -211,13 +203,9 @@ class AdminConfigDefaultDomainGetSchema(ApiBaseResponse):
                     "SOGO_D_VACATION_ENABLED": True,
                     "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS": False,
                     "SOGO_D_FORWARD_ENABLED": True,
-                    "SOGO_D_FORWARD_ALLOW_USER_DOMAIN": True,
-                    "SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN": True,
-                    "SOGO_D_FORWARD_ALLOW_EXT_DOMAIN": True,
+                    "SOGO_D_FORWARD_SCOPE": "all",
                     "SOGO_D_NOTIFY_ENABLED": True,
-                    "SOGO_D_NOTIFY_ALLOW_USER_DOMAIN": True,
-                    "SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN": True,
-                    "SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN": True,
+                    "SOGO_D_NOTIFY_SCOPE": "all",
                     "SOGO_D_MAIL_OUTGOING_TYPE": "smtp",
                     "SOGO_D_SMTP_SERVER": "postfix",
                     "SOGO_D_SMTP_PORT": 587,
@@ -285,7 +273,7 @@ class AdminConfigDefaultDomainPatchSchema(Schema):
                             "US_UID": "ldap_ex",
                             "US_NAME": "us_french",
                             "US_TYPE": "ldap",
-                            "US_LDAP_HOSTNAME": "ldap://openldap:390",
+                            "US_LDAP_HOSTNAME": "openldap",
                             "US_LDAP_BIND_DN": "cn=admin,dc=example,dc=org",
                             "US_LDAP_BIND_DN_PWD": "password",
                             "US_LDAP_BASE_DN": "ou=users,dc=example,dc=org",
@@ -336,17 +324,7 @@ class AdminConfigDefaultDomainPatchSchema(Schema):
                         "SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED": True,
                         "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,
                         "SOGO_D_SIGNATURE_SIZE_LIMIT": 200,
-                        "SOGO_D_ALLOW_EXT_AVATAR": True,
-                        "SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED": [
-                            0,
-                            1,
-                            2,
-                            5,
-                            10,
-                            20,
-                            30,
-                            60
-                        ]
+                        "SOGO_D_ALLOW_EXT_AVATAR": True
                     },
                     "MAIL_SETTINGS": {
                         "SOGO_D_MAIL_SERVER_TYPE": "imap",
@@ -367,13 +345,9 @@ class AdminConfigDefaultDomainPatchSchema(Schema):
                         "SOGO_D_VACATION_ENABLED": True,
                         "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS": False,
                         "SOGO_D_FORWARD_ENABLED": True,
-                        "SOGO_D_FORWARD_ALLOW_USER_DOMAIN": True,
-                        "SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN": True,
-                        "SOGO_D_FORWARD_ALLOW_EXT_DOMAIN": True,
+                        "SOGO_D_FORWARD_SCOPE": "all",
                         "SOGO_D_NOTIFY_ENABLED": True,
-                        "SOGO_D_NOTIFY_ALLOW_USER_DOMAIN": True,
-                        "SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN": True,
-                        "SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN": True,
+                        "SOGO_D_NOTIFY_SCOPE": "all",
                         "SOGO_D_MAIL_OUTGOING_TYPE": "smtp",
                         "SOGO_D_SMTP_SERVER": "postfix",
                         "SOGO_D_SMTP_PORT": 587,
@@ -480,7 +454,7 @@ class AdminConfigDomainGetSchema(ApiBaseResponse):
                             "US_UID": "ldap_ex",
                             "US_NAME": "us_french",
                             "US_TYPE": "ldap",
-                            "US_LDAP_HOSTNAME": "ldap://openldap:390",
+                            "US_LDAP_HOSTNAME": "openldap",
                             "US_LDAP_BIND_DN": "cn=admin,dc=example,dc=org",
                             "US_LDAP_BIND_DN_PWD": "password",
                             "US_LDAP_BASE_DN": "ou=users,dc=example,dc=org",
@@ -531,17 +505,7 @@ class AdminConfigDomainGetSchema(ApiBaseResponse):
                         "SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED": True,
                         "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,
                         "SOGO_D_SIGNATURE_SIZE_LIMIT": 200,
-                        "SOGO_D_ALLOW_EXT_AVATAR": True,
-                        "SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED": [
-                            0,
-                            1,
-                            2,
-                            5,
-                            10,
-                            20,
-                            30,
-                            60
-                        ]
+                        "SOGO_D_ALLOW_EXT_AVATAR": True
                     },
                     "MAIL_SETTINGS": {
                         "SOGO_D_MAIL_SERVER_TYPE": "imap",
@@ -562,13 +526,9 @@ class AdminConfigDomainGetSchema(ApiBaseResponse):
                         "SOGO_D_VACATION_ENABLED": True,
                         "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS": False,
                         "SOGO_D_FORWARD_ENABLED": True,
-                        "SOGO_D_FORWARD_ALLOW_USER_DOMAIN": True,
-                        "SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN": True,
-                        "SOGO_D_FORWARD_ALLOW_EXT_DOMAIN": True,
+                        "SOGO_D_FORWARD_SCOPE": "all",
                         "SOGO_D_NOTIFY_ENABLED": True,
-                        "SOGO_D_NOTIFY_ALLOW_USER_DOMAIN": True,
-                        "SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN": True,
-                        "SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN": True,
+                        "SOGO_D_NOTIFY_SCOPE": "all",
                         "SOGO_D_MAIL_OUTGOING_TYPE": "smtp",
                         "SOGO_D_SMTP_SERVER": "postfix",
                         "SOGO_D_SMTP_PORT": 587,
@@ -643,7 +603,7 @@ class AdminConfigDomainPostSchema(Schema):
                         "US_UID": "ldap_ex",
                         "US_NAME": "french",
                         "US_TYPE": "ldap",
-                        "US_LDAP_HOSTNAME": "ldap://openldap:390",
+                        "US_LDAP_HOSTNAME": "openldap",
                         "US_LDAP_BIND_DN": "cn=admin,dc=example,dc=org",
                         "US_LDAP_BIND_DN_PWD": "password",
                         "US_LDAP_BASE_DN": "ou=users,dc=example,dc=org",
@@ -694,17 +654,7 @@ class AdminConfigDomainPostSchema(Schema):
                     "SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED": True,
                     "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,
                     "SOGO_D_SIGNATURE_SIZE_LIMIT": 200,
-                    "SOGO_D_ALLOW_EXT_AVATAR": True,
-                    "SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED": [
-                        0,
-                        1,
-                        2,
-                        5,
-                        10,
-                        20,
-                        30,
-                        60
-                    ]
+                    "SOGO_D_ALLOW_EXT_AVATAR": True
                 },
                 "MAIL_SETTINGS": {
                     "SOGO_D_MAIL_SERVER_TYPE": "imap",
@@ -722,13 +672,9 @@ class AdminConfigDomainPostSchema(Schema):
                     "SOGO_D_VACATION_ENABLED": True,
                     "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS": False,
                     "SOGO_D_FORWARD_ENABLED": True,
-                    "SOGO_D_FORWARD_ALLOW_USER_DOMAIN": True,
-                    "SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN": True,
-                    "SOGO_D_FORWARD_ALLOW_EXT_DOMAIN": True,
+                    "SOGO_D_FORWARD_SCOPE": "all",
                     "SOGO_D_NOTIFY_ENABLED": True,
-                    "SOGO_D_NOTIFY_ALLOW_USER_DOMAIN": True,
-                    "SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN": True,
-                    "SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN": True,
+                    "SOGO_D_NOTIFY_SCOPE": "all",
                     "SOGO_D_MAIL_OUTGOING_TYPE": "smtp",
                     "SOGO_D_SMTP_SERVER": "postfix",
                     "SOGO_D_SMTP_PORT": 587,
@@ -801,7 +747,7 @@ class AdminConfigDomainPatchSchema(Schema):
                         "US_UID": "ldap_ex",
                         "US_NAME": "french",
                         "US_TYPE": "ldap",
-                        "US_LDAP_HOSTNAME": "ldap://openldap:390",
+                        "US_LDAP_HOSTNAME": "openldap",
                         "US_LDAP_BIND_DN": "cn=admin,dc=example,dc=org",
                         "US_LDAP_BIND_DN_PWD": "password",
                         "US_LDAP_BASE_DN": "ou=users,dc=example,dc=org",
@@ -852,17 +798,7 @@ class AdminConfigDomainPatchSchema(Schema):
                     "SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED": True,
                     "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,
                     "SOGO_D_SIGNATURE_SIZE_LIMIT": 200,
-                    "SOGO_D_ALLOW_EXT_AVATAR": True,
-                    "SOGO_D_MAIL_REFRESH_INTERVAL_ALLOWED": [
-                        0,
-                        1,
-                        2,
-                        5,
-                        10,
-                        20,
-                        30,
-                        60
-                    ]
+                    "SOGO_D_ALLOW_EXT_AVATAR": True
                 },
                 "MAIL_SETTINGS": {
                     "SOGO_D_MAIL_SERVER_TYPE": "imap",
@@ -880,13 +816,9 @@ class AdminConfigDomainPatchSchema(Schema):
                     "SOGO_D_VACATION_ENABLED": True,
                     "SOGO_D_VACATION_ALLOW_RESPONSE_ALWAYS": False,
                     "SOGO_D_FORWARD_ENABLED": True,
-                    "SOGO_D_FORWARD_ALLOW_USER_DOMAIN": True,
-                    "SOGO_D_FORWARD_ALLOW_SOGO_DOMAIN": True,
-                    "SOGO_D_FORWARD_ALLOW_EXT_DOMAIN": True,
+                    "SOGO_D_FORWARD_SCOPE": "all",
                     "SOGO_D_NOTIFY_ENABLED": True,
-                    "SOGO_D_NOTIFY_ALLOW_USER_DOMAIN": True,
-                    "SOGO_D_NOTIFY_ALLOW_SOGO_DOMAIN": True,
-                    "SOGO_D_NOTIFY_ALLOW_EXT_DOMAIN": True,
+                    "SOGO_D_NOTIFY_SCOPE": "all",
                     "SOGO_D_MAIL_OUTGOING_TYPE": "smtp",
                     "SOGO_D_SMTP_SERVER": "postfix",
                     "SOGO_D_SMTP_PORT": 587,

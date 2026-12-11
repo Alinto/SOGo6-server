@@ -369,7 +369,7 @@ def test_module_init_success():
     """Test ModuleMail initialization with valid mocked objects."""
     mock_user = MagicMock()
     mock_mail_settings = MagicMock()
-    module = ModuleMail(user=mock_user, mail_settings=mock_mail_settings)
+    module = ModuleMail(user=mock_user, mail_settings=mock_mail_settings, process_setting=MagicMock())
     assert module.user is mock_user
     assert module.mail_settings is mock_mail_settings
 
@@ -2295,6 +2295,42 @@ def test_empty_folder_missing_type_in_response(monkeypatch):
     # Should raise because type defaults to empty string which is not TRASH or JUNK
     with pytest.raises(RequestException, match="cannot be emptied"):
         module.empty_folder(ACCOUNT_ID, "SomeFolder")
+
+
+# ========== Mail folder shares use the IMAP login (login_mail_server), not the SOGo uid ==========
+
+def test_get_folder_share_skips_owner_by_imap_login(monkeypatch):
+    """The owner's IMAP ACL entry is its IMAP login (any case), which may differ from its SOGo uid."""
+    module, fake_client = _make_module(monkeypatch)
+    module.user.uid = "john"
+    module.user.login_mail_server = "john.doe@example.com"
+    fake_client.get_acl_raw_result = [("John.Doe@example.com", "lrswipkxtea"), ("user1@example.com", "lr")]
+
+    result = module.get_folder_share(ACCOUNT_ID, "INBOX")
+
+    assert [entry.to_user for entry in result] == ["user1@example.com"]
+
+
+def test_share_with_own_imap_login_raises(monkeypatch):
+    module, fake_client = _make_module(monkeypatch)
+    module.user.uid = "john"
+    module.user.login_mail_server = "john.doe@example.com"
+
+    with pytest.raises(RequestException) as exc_info:
+        module.patch_folder_share(ACCOUNT_ID, "INBOX", [{"uid": "john.doe@example.com", "rights": {"user_can_view_folder": 1}}])
+
+    assert exc_info.value.error == err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF
+    assert fake_client.set_acl_raw_calls == []
+
+
+def test_put_folder_share_keeps_entry_whatever_the_case(monkeypatch):
+    """An IMAP identifier read back in another case is the same target: not revoked"""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.get_acl_raw_result = [("Bob@Example.com", "l")]
+
+    module.put_folder_share(ACCOUNT_ID, "INBOX", [{"uid": "bob@example.com", "rights": {"user_can_view_folder": 1}}])
+
+    assert fake_client.delete_acl_calls == []
 
 
 # ===========================================================================

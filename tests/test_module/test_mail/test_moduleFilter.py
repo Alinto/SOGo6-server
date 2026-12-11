@@ -84,6 +84,7 @@ def _make_module(monkeypatch, fake_db=None, fake_filter_client=None):
     mock_user = MagicMock()
     mock_user.uid = 'test_user_123'
     mock_user.login_mail_filtering = 'user@example.com'
+    mock_user.sieve_host = ''
     mock_user.password = 'secret'
 
     mock_mail_settings = MagicMock()
@@ -493,3 +494,26 @@ def test_set_section_connects_db(monkeypatch):
     assert not fake_db.connected
     module.set_section("filters", [{"enabled": 1}])
     assert fake_db.connected
+
+
+DOMAIN_SIEVE_ARGS = {"server": "sieve.example.org", "port": 4190, "encryption": "None", "auth_mech": "plain"}
+
+
+def test_filtering_conf_uses_domain_sieve_server_by_default(monkeypatch):
+    module, _, _ = _make_module(monkeypatch)
+    module.mail_settings.get_mail_filtering_settings_for_type.return_value = dict(DOMAIN_SIEVE_ARGS)
+
+    assert module._get_filtering_conf() == {"type": "sieve", "args": DOMAIN_SIEVE_ARGS}
+
+
+def test_filtering_conf_per_user_sieve_host_overrides_only_given_parts(monkeypatch):
+    module, _, _ = _make_module(monkeypatch)
+    module.mail_settings.get_mail_filtering_settings_for_type.return_value = dict(DOMAIN_SIEVE_ARGS)
+    module.user.sieve_host = "sieve://user-sieve.example.org:2000"
+
+    args = module._get_filtering_conf()["args"]
+
+    assert args["server"] == "user-sieve.example.org"
+    assert args["port"] == 2000
+    assert args["encryption"] == "None"  # not in the URL: domain value kept
+    assert args["auth_mech"] == "plain"

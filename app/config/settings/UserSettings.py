@@ -3,6 +3,7 @@
 """
 Defines all users parameters
 """
+from copy import deepcopy
 from typing import Type
 from marshmallow import fields, validate
 from app.config.settings.SogoSchema import SogoSchema
@@ -14,6 +15,39 @@ import zoneinfo
 from marshmallow import Schema, fields, validate, validates_schema, ValidationError
 
 TIMEZONES = zoneinfo.available_timezones()
+
+# Built-in calendar categories (SOGo 5 defaults). The name is a UI translation key (labels.<name>),
+# uppercase with the CAL_ prefix so it cannot be mistaken for a user category or another translation key.
+DEFAULT_CALENDAR_CATEGORIES: list[dict] = [
+    {"name": name, "color": color, "is_default": True} for name, color in (
+        ("CAL_CUSTOMER", "#f8d800"), ("CAL_CALLS", "#0396ff"), ("CAL_FAVORITES", "#ea5455"), ("CAL_MEETING", "#7367f0"),
+        ("CAL_IDEAS", "#32ccbc"), ("CAL_MISCELLANEOUS", "#f6416c"), ("CAL_BIRTHDAY", "#28c76f"), ("CAL_ANNIVERSARY", "#9f44d3"),
+        ("CAL_VACATION", "#623aa2"), ("CAL_TRAVEL", "#f55555"), ("CAL_PROJECTS", "#8c1bab"), ("CAL_SUPPLIERS", "#9708cc"),
+        ("CAL_GIFTS", "#736efe"), ("CAL_CLIENTS", "#e96d71"), ("CAL_ISSUES", "#3677ff"), ("CAL_BUSINESS", "#fa016d"),
+        ("CAL_HOLIDAYS", "#0e197d"), ("CAL_PERSONAL", "#de4313"), ("CAL_STATUS", "#002661"), ("CAL_COMPETITION", "#6018dc"),
+        ("CAL_FOLLOW_UP", "#d939cd"), ("CAL_PUBLIC_HOLIDAY", "#e80505"),
+    )
+]
+
+# Built-in contact categories (SOGo 5 contacts_category_labels; SOGo 5 had no colors: UI palette colors).
+# Same key rule as the calendar ones, with the CONTACT_ prefix.
+DEFAULT_CONTACT_CATEGORIES: list[dict] = [
+    {"name": name, "color": color, "is_default": True} for name, color in (
+        ("CONTACT_COLLEAGUE", "#3b82f6"), ("CONTACT_COMPETITOR", "#ef4444"), ("CONTACT_CUSTOMER", "#22c55e"),
+        ("CONTACT_FRIEND", "#eab308"), ("CONTACT_FAMILY", "#8b5cf6"), ("CONTACT_BUSINESS_PARTNER", "#14b8a6"),
+        ("CONTACT_PROVIDER", "#f97316"), ("CONTACT_PRESS", "#6366f1"), ("CONTACT_VIP", "#ec4899"),
+    )
+]
+
+# Built-in mail labels (SOGo 5 defaults). Unlike the other categories, the name is the IMAP keyword set on
+# the mails: the standard $label1-5 (also used by Thunderbird), so mails already labelled keep their label.
+# The UI translates them (labels.$label1 -> "Important"). $forwarded / $mdnsent are IMAP flags, not labels.
+DEFAULT_MAIL_CATEGORIES: list[dict] = [
+    {"name": name, "color": color, "is_default": True, "label": ""} for name, color in (
+        ("$label1", "#ff0000"), ("$label2", "#ff9900"), ("$label3", "#009900"), ("$label4", "#3333ff"),
+        ("$label5", "#993399"),
+    )
+]
 
 
 class UserGeneralSettings(SogoSchema):
@@ -73,18 +107,18 @@ class UserCalendarGeneralSettings(SogoSchema):
     SOGO_U_CALENDAR_DAYS_SHOWED = fields.List(fields.Integer(validate=validate.Range(min=0, max=6)),
                                               load_default=[0,1,2,3,4,5,6],
                                               dump_default=[0,1,2,3,4,5,6]) #Days to show in calendar view; 0 Sunday, 6 Saturday
-    SOGO_U_CALENDAR_WEEK_NUMBER_FORMAT = fields.String(load_default="%U",
-                                                       dump_default="%U",
-                                                       validate=validate.OneOf(('%U', '%W', '%V'))) #How the week number is evaluated
-                                                                                                    #'First4DayWeek' -> '%V' in datetime format
-                                                                                                    #'FirstFullWeek' -> either %U (first sunday) or %W (first monday)
+    # Week numbering, as date-fns firstWeekContainsDate: the day of January always in week 1 (weeks start on SOGO_U_CALENDAR_VIEW_FIRST_DAY).
+    # 1: week of January 1st, 4: first week with 4 days in the year (ISO 8601 when weeks start on Monday), 7: first full week.
+    SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE = fields.Integer(load_default=1, dump_default=1, validate=validate.OneOf((1, 4, 7)))
     SOGO_U_CALENDAR_DEFAULT = fields.String(load_default="SOGO_DEFAULT_CALENDAR", dump_default="SOGO_DEFAULT_CALENDAR") #Default Calendar chosen when creating a new event
     SOGO_U_EVENT_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))
     SOGO_U_TASK_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))
     SOGO_U_JOURNAL_DEFAULT_CLASS = fields.String(load_default="PUBLIC", dump_default="PUBLIC", validate=validate.OneOf(('PUBLIC', 'CONFIDENTIAL', 'PRIVATE')))
-    SOGO_U_EVENT_DEFAULT_REMINDER = fields.String(load_default="15", dump_default="15") #TODO was fixed choices of values in SOGO in icalendar format like '-PT5M' or '-PT1W'
-    SOGO_U_TASK_DEFAULT_REMINDER = fields.String(load_default="15", dump_default="15") #TODO same as above
-    SOGO_U_JOURNAL_DEFAULT_REMINDER = fields.String(load_default="15", dump_default="15") #TODO don't know if journal can have reminder?
+    # Default reminder of new items, in minutes before the start like the stored reminders (CalReminder.minutes_before).
+    # None: no reminder.
+    SOGO_U_EVENT_DEFAULT_REMINDER = fields.Integer(load_default=15, dump_default=15, allow_none=True, validate=validate.Range(min=0))
+    SOGO_U_TASK_DEFAULT_REMINDER = fields.Integer(load_default=15, dump_default=15, allow_none=True, validate=validate.Range(min=0))
+    SOGO_U_JOURNAL_DEFAULT_REMINDER = fields.Integer(load_default=15, dump_default=15, allow_none=True, validate=validate.Range(min=0))
 
     #Invitation
     SOGO_U_NO_INVITATION = fields.Boolean(load_default=False, dump_default=False) #Prevent user to be add as attendees by others users
@@ -93,7 +127,7 @@ class UserCalendarGeneralSettings(SogoSchema):
                                                                                                #(Because the dav client already does it)
     
     #DAV
-    SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT  = fields.Boolean(load_default=False, dump_default=False) #If events from the client are more recent, force the sync anyway.
+    SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT  = fields.Boolean(load_default=False, dump_default=False) #Accept an attendee CalDAV update of an invitation even if the event no longer exists in the organizer calendar (SOGo 5 SOGoDisableOrganizerEventCheck). False: the update is refused (412). Not implemented yet
 
 class CalendarCategorySchema(Schema):
     """
@@ -110,8 +144,11 @@ class UserCalendarCategorySettings(SogoSchema):
 
     subparent = "USER_CALENDAR_CATEGORY"
 
-    #TODO tuple(name, color, is_default) color will HSL
-    SOGO_U_CALENDAR_CATEGORIES = fields.List(fields.Nested(CalendarCategorySchema))
+    # Built-in categories (is_default: their name is a translation key of the UI, labels.<name>) + the user's own.
+    # Color: CSS hex "#rrggbb", lowercase (the UI color picker compares it with its palette).
+    SOGO_U_CALENDAR_CATEGORIES = fields.List(fields.Nested(CalendarCategorySchema),
+                                             load_default=lambda: deepcopy(DEFAULT_CALENDAR_CATEGORIES),
+                                             dump_default=lambda: deepcopy(DEFAULT_CALENDAR_CATEGORIES))
 
 class UserContactGeneralSettings(SogoSchema):
     """
@@ -138,7 +175,10 @@ class UserContactCategorySettings(SogoSchema):
 
     subparent = "USER_CONTACT_CATEGORY"
 
-    SOGO_U_CONTACT_CATEGORIES = fields.List(fields.Nested(ContactCategorySchema))
+    # Built-in categories (is_default: name = UI translation key) + the user's own. Color: lowercase "#rrggbb".
+    SOGO_U_CONTACT_CATEGORIES = fields.List(fields.Nested(ContactCategorySchema),
+                                            load_default=lambda: deepcopy(DEFAULT_CONTACT_CATEGORIES),
+                                            dump_default=lambda: deepcopy(DEFAULT_CONTACT_CATEGORIES))
 
 
 class UserMailViewSettings(SogoSchema):
@@ -153,7 +193,7 @@ class UserMailViewSettings(SogoSchema):
     SOGO_U_SENT_FOLDER_NAME  = fields.String() #idem
     SOGO_U_TRASH_FOLDER_NAME = fields.String() #idem
     SOGO_U_JUNK_FOLDER_NAME  = fields.String() #idem
-    SOGO_U_TEMPLATE_FOLDER_NAME = fields.String(load_default="Templates", dump_default="Templates") #Name of the template folder
+    SOGO_U_TEMPLATE_FOLDER_NAME = fields.String() #idem
 
 class UserMailViewSettingsObj(SettingsObj):
     """
@@ -164,7 +204,7 @@ class UserMailViewSettingsObj(SettingsObj):
     SOGO_U_SENT_FOLDER_NAME: str  = ""
     SOGO_U_TRASH_FOLDER_NAME: str = ""
     SOGO_U_JUNK_FOLDER_NAME: str  = ""
-    SOGO_U_TEMPLATE_FOLDER_NAME: str = "Templates"
+    SOGO_U_TEMPLATE_FOLDER_NAME: str = ""
 
     #Folder types the user can override, and the preference holding the folder name for each
     #(INBOX is fixed by domain settings, NORMAL/PLANNED have no folder name)
@@ -196,7 +236,7 @@ class UserMailGeneralSettings(SogoSchema):
     subparent = "USER_MAIL_GENERAL_SETTINGS"
 
     #General
-    SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE = fields.Boolean(load_default=False, dump_default=False) #Allow or not the user to subscribe to dome folder only
+    SOGO_U_ALLOW_MAILFOLDER_SUBSCRIBE = fields.Boolean(load_default=False, dump_default=False) #Show only the mail folders the user subscribed to (IMAP LSUB). Same as SOGo 5 SOGoMailShowSubscribedFoldersOnly
     SOGO_U_SHOW_ALL_UNSEEN_COUNT = fields.Boolean(load_default=False, dump_default=False) #Detch the unseen counts for all folders and not only the selected one.
     SOGO_U_SORT_BY_THREAD = fields.Boolean(load_default=False, dump_default=False) #TODO check headers for mail id
     SOGO_U_MAIL_FORWARDING_FORMAT = fields.String(load_default="inline", dump_default="inline", validate=validate.OneOf(('inline', 'attachment')))
@@ -234,11 +274,12 @@ class UserMailGeneralSettings(SogoSchema):
 
 class MailCategorySchema(Schema):
     """
-    Schema for a single contact category
+    Schema for a single mail category
     """
     name = fields.String(required=True)
     color = fields.String(required=True)
     is_default = fields.Boolean(required=True)
+    label = fields.String(load_default="", dump_default="") #Text shown instead of name (the IMAP keyword) for a custom category, e.g. migrated from SOGo 5; empty: name is shown
 
 
 class UserMailCategorySettings(SogoSchema):
@@ -248,8 +289,11 @@ class UserMailCategorySettings(SogoSchema):
 
     subparent = "USER_MAIL_CATEGORY_SETTINGS"
 
-    #Categories (Nom, couleur, is_default)
-    SOGO_U_MAIL_CATEGORIES = fields.List(fields.Nested(MailCategorySchema))
+    # The name is the IMAP keyword set on the mails. Built-ins (is_default) use the standard keywords $label1-5
+    # (SOGo 5, Thunderbird), translated by the UI (labels.<name>). Color: lowercase "#rrggbb".
+    SOGO_U_MAIL_CATEGORIES = fields.List(fields.Nested(MailCategorySchema),
+                                         load_default=lambda: deepcopy(DEFAULT_MAIL_CATEGORIES),
+                                         dump_default=lambda: deepcopy(DEFAULT_MAIL_CATEGORIES))
 
 
 

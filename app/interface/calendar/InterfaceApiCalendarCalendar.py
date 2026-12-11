@@ -76,7 +76,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=sogo_cache(), agent=sogo_agent())
         # iMIP is sent through the mail module: cross-module collaboration lives in the interface.
         self._mail_outgoing: ModuleMailOutgoing = ModuleMailOutgoing(
-            user, MailSettingsObj(user_domain_settings[MailSettings.subparent]),
+            user, MailSettingsObj(user_domain_settings[MailSettings.subparent]), process_setting,
         )
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._user_source_module: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)

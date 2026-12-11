@@ -6,9 +6,10 @@ from pytest_mock.plugin import MockerFixture
 
 from psycopg.errors import Error, OperationalError, DuplicateTable, UniqueViolation
 
-from app.manager.db.ClientPostgreSQL import (ClientPostgreSQL, str_to_varchar, list_to_array, table_to_query, condition_to_query,
-                                             add_column_to_query, modify_column_to_query)
+from app.manager.db.ClientPostgreSQL import (ClientPostgreSQL, get_ssl_params, str_to_varchar, list_to_array, table_to_query,
+                                             condition_to_query, add_column_to_query, modify_column_to_query)
 from app.utils.exceptions import RequestException, BugException
+from app.utils import constants as cs
 from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
 from app.utils.db.Table import Table, Column, Index
 
@@ -663,3 +664,24 @@ def test_client_close(mock_db: MockerFixture):
 
 if __name__ == "__main__":
     test_condition_to_query()
+
+
+@pytest.mark.parametrize("db_ssl, check_cert, ca_path, expected", [
+    (False, cs.CERT_TRUSTED, "/ca.pem", {}),
+    (True, cs.CERT_TRUSTED, "", {"sslmode": "verify-full", "sslrootcert": "system"}),
+    (True, cs.CERT_TRUSTED, "/ca.pem", {"sslmode": "verify-full", "sslrootcert": "/ca.pem"}),
+    (True, cs.CERT_NONE, "/ca.pem", {"sslmode": "require"}),
+    (True, cs.CERT_LEGACY, "", {"sslmode": "require"}),
+])
+def test_get_ssl_params(db_ssl, check_cert, ca_path, expected):
+    """libpq TLS parameters for each setting combination"""
+    assert get_ssl_params(db_ssl, check_cert, ca_path) == expected
+
+
+def test_client_connect_passes_ssl_params(mocker: MockerFixture):
+    connect = mocker.patch("psycopg.connect", mock.Mock(return_value=FakePostgresqlConn()))
+    client = ClientPostgreSQL(db_user="u", db_pwd="p", db_host="h", db_port=5432, db_ssl=True, db_enc="utf8",
+                              db_check_cert=cs.CERT_TRUSTED, db_ca_path="/ca.pem")
+    client.connect()
+    assert connect.call_args.kwargs["sslmode"] == "verify-full"
+    assert connect.call_args.kwargs["sslrootcert"] == "/ca.pem"

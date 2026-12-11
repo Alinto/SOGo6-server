@@ -31,6 +31,28 @@ scope_map = {
 }
 
 
+def build_ldap_uri(hosts: str, port: int, enc: str) -> str:
+    """
+    Build the libldap URI for one or several LDAP hosts.
+
+    Several hosts (replicas) are separated by spaces or commas in US_LDAP_HOSTNAME.
+    libldap tries them in order and uses the first that answers (failover).
+    The port, encryption and certificate settings apply to every host.
+
+    :param hosts: one or several hostnames/IPs, separated by spaces or commas
+    :type hosts: str
+    :param port: port of the LDAP servers
+    :type port: int
+    :param enc: one of cs.SOCK_ENC_LIST, SSL/TLS gives ldaps:// URIs
+    :type enc: str
+    :return: space-separated list of URIs, e.g. "ldap://ldap1:389 ldap://ldap2:389"
+    :rtype: str
+    """
+    scheme = "ldaps" if enc == cs.SOCKET_ENC_IMPLICIT_TLS else "ldap"
+    host_list = [host for host in hosts.replace(",", " ").split() if host]
+    return " ".join(f"{scheme}://{host}:{port}" for host in host_list)
+
+
 def ldap_escape(og_value:str|int|datetime, with_wildcard:bool = False) -> str|int:
     """
     Ldap escape to avoid injection but that allow wildcard char '*'
@@ -127,7 +149,7 @@ class ClientLdap(ClientUserSource):
                  ldap_bind_as_user:bool = False,
                  ldap_filter: Condition.Condition|None = None,
                  ldap_pwd_policy:bool = False,
-                 ldap_check_cert:str = cs.CERT_LEGACY,
+                 ldap_check_cert:str = cs.CERT_TRUSTED,
                  ldap_ca_path:str = ""
                  ) -> None:
         super().__init__()
@@ -220,30 +242,43 @@ class ClientLdap(ClientUserSource):
         if logger_ldap.level < WARNING:
             trace_level = 2
 
-        if self.enc == cs.SOCKET_ENC_IMPLICIT_TLS:
-            uri_with_scheme = f"ldaps://{self.host}:{self.port}"
-            if self.ca_path:
-                ldap.set_option(ldap.OPT_X_TLS_CACERTFILE, self.ca_path)
-            if self.check_cert == cs.CERT_TRUSTED:
-                ldap.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
-            elif self.check_cert == cs.CERT_NONE:
-                ldap.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
-        else:
-            uri_with_scheme = f"ldap://{self.host}:{self.port}"
+        uri_with_scheme = build_ldap_uri(self.host, self.port, self.enc)
 
         try:
             self.ldap_conn = ldap.initialize(uri_with_scheme, trace_level=trace_level)
+            # Not sur if mandatory. I don't know if some sogo users stiil used ldap2 version
+            self.ldap_conn.protocol_version = ldap.VERSION3
+
+            if self.enc in (cs.SOCKET_ENC_IMPLICIT_TLS, cs.SOCKET_ENC_EXPLICIT_TLS):
+                self._set_tls_options()
+
+            if self.enc == cs.SOCKET_ENC_EXPLICIT_TLS:
+                self.ldap_conn.start_tls_s()
         except ldap.LDAPError as e:
             logger_ldap.error("Cannot connect to the ldap server (%s) because %s", self.host, e)
             raise exc.RequestException(f"Cannot connect to the ldap server ({self.host})", error=err.ERROR_LDAP_CANNOT_CONNECT) from e
 
-        # Not sur if mandatory. I don't know if some sogo users stiil used ldap2 version
-        self.ldap_conn.protocol_version = ldap.VERSION3
-
-        if self.enc == cs.SOCKET_ENC_EXPLICIT_TLS:
-            self.ldap_conn.start_tls_s()
-
         self.connected = True
+
+    def _set_tls_options(self) -> None:
+        """
+        Set the certificate check options on this connection only.
+
+        The options are set on the connection object, not globally with ldap.set_option,
+        so two user sources with different settings do not override each other.
+        legacy: set nothing, libldap uses its defaults (ldap.conf, TLS_REQCERT).
+        OPT_X_TLS_NEWCTX must be set last: it creates the TLS context with the options above.
+        """
+        if self.ldap_conn is None or self.check_cert == cs.CERT_LEGACY:
+            return
+
+        if self.check_cert == cs.CERT_TRUSTED:
+            self.ldap_conn.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
+            if self.ca_path:
+                self.ldap_conn.set_option(ldap.OPT_X_TLS_CACERTFILE, self.ca_path)
+        elif self.check_cert == cs.CERT_NONE:
+            self.ldap_conn.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
+        self.ldap_conn.set_option(ldap.OPT_X_TLS_NEWCTX, 0)
 
     def _bind(self, bind_dn:str, bind_pwd:str, use_admin:bool = True, throw_error: bool = True) -> tuple[bool, Any]:
         """
@@ -294,24 +329,37 @@ class ClientLdap(ClientUserSource):
 
 
 
-    def check_login(self, username: str, password: str, domain:str) -> tuple[bool, dict, dict[str, list[str]]]:
-        """Check the user credentials"""
+    def check_login(self, username: str, password: str, domain:str, known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
+        """
+        Check the user credentials.
+
+        With US_LDAP_BIND_FIELDS, the DN is searched with the admin account before the user bind.
+        known_dn (the DN found at a previous check of the same session) skips this search;
+        if the bind with it fails (entry moved or renamed, password changed), the DN is searched again.
+
+        :return: (success, {"dn": DN used for the bind}, contact info)
+        """
         #An empty password is an unauthenticated bind, refused by the server with an error instead of invalid credentials
         if not password:
             return False, {}, {}
 
-        #Create the base dn
-        base_dn = self._get_dn_for_user(username, domain)
-        if not base_dn:
-            #Can happen if SOGo first fetch the dn from the source instead of building it
-            return False, {}, {}
-
-        #bind
+        base_dn = ""
         #TODO ret is useless for now  but wIll be useful later when the password policy will be implemented
-        success, ret = self._bind(base_dn, password, throw_error=False)
+        if known_dn and self.bind_fields:
+            success, ret = self._bind(known_dn, password, throw_error=False)
+            if success:
+                base_dn = known_dn
 
-        if not success:
-            return False, {}, {}
+        if not base_dn:
+            #Create the base dn
+            base_dn = self._get_dn_for_user(username, domain)
+            if not base_dn:
+                #Can happen if SOGo first fetch the dn from the source instead of building it
+                return False, {}, {}
+
+            success, ret = self._bind(base_dn, password, throw_error=False)
+            if not success:
+                return False, {}, {}
 
         #Search contact info for this the user
         if not self.bind_as_user:
@@ -327,7 +375,7 @@ class ClientLdap(ClientUserSource):
 
         contact = parse_python_ldap_record(list_records[0])
 
-        return True, {}, contact
+        return True, {cs.LOGIN_EXTRA_DN: base_dn}, contact
 
 
 

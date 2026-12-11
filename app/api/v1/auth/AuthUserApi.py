@@ -64,7 +64,7 @@ class ApiAuthUserMode(MethodView):
     """
     @blp.arguments(sch.AuthUserGetMechSchema, location='query', as_kwargs=True, error_status_code=400)
     @blp.response(200)
-    def get(self, username:str, redirect:str) -> ResponseReturnValue:
+    def get(self, username:str, redirect:str, domain:str) -> ResponseReturnValue:
         """
         Action, return the url location of the login system for this username.
         redirect is only useful for SSO that needs callback: UI url where the user is sent back after the login,
@@ -74,7 +74,7 @@ class ApiAuthUserMode(MethodView):
         interface_api: InterfaceAuthUser = g.inter
         # build_sso_callback_url is the function used to construct the full SSO callback URL for the given kind and domain
         # It is determined by the kind of SSO and the domain, ensuring the correct callback URL is used.
-        return interface_api.get_login_mech(username, redirect, build_sso_callback_url)
+        return interface_api.get_login_mech(username, redirect, build_sso_callback_url, domain)
 
 
 @blp.route("/login")

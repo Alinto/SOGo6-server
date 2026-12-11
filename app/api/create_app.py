@@ -278,11 +278,9 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
                     else:
                         g.user_domain_settings = init_get_user_domain_settings(user, default_domain_settings)
                         inter = InterfaceAuthUser(process_config, system_settings, g.user_domain_settings, user=user)
-                        creds_ok, new_user = inter.check_user_and_fill_info(user)
-                        if not creds_ok:
+                        #Fills g.user itself (user source info, profile...)
+                        if not inter.check_user_and_fill_info(user):
                             return create_api_base_response(error=err.ERROR_USER_CREDS_NOT_VALID)
-                        else:
-                            g.user = new_user
                 else:
                     logger.error("No user in Flask g")
                     raise AggravatedException("No user in Flask g")

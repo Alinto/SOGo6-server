@@ -12,6 +12,7 @@ from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_mail_outgoing
 from app.utils import errors as err
 from app.utils import constants as cs
+from app.utils.tls import create_ssl_context
 
 
 class ClientSmtp(ClientOutgoing):
@@ -19,7 +20,8 @@ class ClientSmtp(ClientOutgoing):
     SMTP client implementation using smtplib.
     """
 
-    def __init__(self, server: str, port: int, encryption: str, auth_mech: str) -> None:
+    def __init__(self, server: str, port: int, encryption: str, auth_mech: str,
+                 check_cert: str = cs.CERT_TRUSTED, ca_path: str = "", timeout: int = 20) -> None:
         """
         Initialize the SMTP client.
 
@@ -27,12 +29,18 @@ class ClientSmtp(ClientOutgoing):
         :param port: SMTP server port.
         :param encryption: Encryption mode, one of SOCKET_ENC_PLAIN, SOCKET_ENC_EXPLICIT_TLS or SOCKET_ENC_IMPLICIT_TLS.
         :param auth_mech: Authentication mechanism, one of 'None', 'plain' or 'xoauth2'.
+        :param check_cert: Certificate check policy with TLS, one of cs.CERT_OPTIONS (see app.utils.tls).
+        :param ca_path: CA bundle used with cs.CERT_TRUSTED instead of the system CAs.
+        :param timeout: Seconds to wait for the server, when connecting and for each answer (SOGO_D_SMTP_TIMEOUT).
         """
         super().__init__()
         self.server = server
         self.port = port
         self.encryption = encryption
-        self.auth_mech = auth_mech
+        self.auth_mech = auth_mech.lower() # case-insensitive setting (SOGO_D_SMTP_AUTH_MECH)
+        self.check_cert = check_cert
+        self.ca_path = ca_path
+        self.timeout = timeout
         self.connection: smtplib.SMTP | smtplib.SMTP_SSL | None = None
 
     def connect(self) -> None:
@@ -41,12 +49,13 @@ class ClientSmtp(ClientOutgoing):
         """
         try:
             if self.encryption == cs.SOCKET_ENC_PLAIN:
-                self.connection = smtplib.SMTP(self.server, self.port)
+                self.connection = smtplib.SMTP(self.server, self.port, timeout=self.timeout)
             elif self.encryption == cs.SOCKET_ENC_EXPLICIT_TLS:
-                self.connection = smtplib.SMTP(self.server, self.port)
-                self.connection.starttls()
+                self.connection = smtplib.SMTP(self.server, self.port, timeout=self.timeout)
+                self.connection.starttls(context=create_ssl_context(self.check_cert, self.ca_path))
             elif self.encryption == cs.SOCKET_ENC_IMPLICIT_TLS:
-                self.connection = smtplib.SMTP_SSL(self.server, self.port) #TODO check
+                self.connection = smtplib.SMTP_SSL(self.server, self.port, timeout=self.timeout,
+                                                   context=create_ssl_context(self.check_cert, self.ca_path))
             else:
                 raise BugException(f"Unknown encryption given: {self.encryption}")
 
@@ -87,7 +96,7 @@ class ClientSmtp(ClientOutgoing):
         logger_mail_outgoing.info("Logging in as %s using auth_mech=%s", username, self.auth_mech)
 
         try:
-            if self.auth_mech == "None":
+            if self.auth_mech == "none":
                 # No authentication required
                 pass
 

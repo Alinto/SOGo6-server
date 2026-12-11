@@ -37,6 +37,8 @@ class InterfaceApiMailFolder:
         self.module_user_profile = ModuleUserProfile(process_setting, user_domain_settings)
         self._user_source_module: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)
         self._share_targets: dict[str, User] = {}
+        #Share targets by IMAP ACL identifier (their IMAP login, lowercase), for the ACLs read back from the IMAP server
+        self._share_targets_by_imap: dict[str, User] = {}
 
     def get_folder_list(self, account_id: str) -> tuple[dict[str, Any], int]:
         """Retrieve the list of mail folders for a given account and return an ApiBaseResponse.
@@ -341,13 +343,19 @@ class InterfaceApiMailFolder:
         serialization of the response reuses the result. Unlike calendar/contact sharing, a uid
         unknown to every user source is still accepted (IMAP ACLs may target accounts the user
         sources do not expose): it is granted as is and reported with user_class ANON.
+
+        The IMAP server knows users by their IMAP login, not by their SOGo uid: the returned to_user is the
+        login_mail_server of the target (US_MAIL_SERVER_LOGIN, its mail by default), as SOGo 5 did.
         """
         if entry.get("user_class") == cs.USER_CLASS_ANY:
             return cs.ANYONE_TO_USER
-        return self._resolve_share_target(entry["uid"]).uid
+        target = self._resolve_share_target(entry["uid"])
+        identifier = target.login_mail_server or target.uid
+        self._share_targets_by_imap[identifier.lower()] = target
+        return identifier
 
     def _resolve_share_target(self, to_user: str) -> User:
-        """Look up an ACL to_user in the user sources, memoized for the whole request.
+        """Look up a share target (SOGo uid) in the user sources, memoized for the whole request.
 
         The returned User carries its user_class: USER when a user source knows it, ANON otherwise.
         """
@@ -358,6 +366,25 @@ class InterfaceApiMailFolder:
             # source_id is only set by the user source when the uid was found.
             target.user_class = cs.USER_CLASS_USER if target.source_id else cs.USER_CLASS_ANON
             self._share_targets[to_user] = target
+        return target
+
+    def _resolve_imap_identifier(self, identifier: str) -> User:
+        """Look up the user of an IMAP ACL identifier, memoized for the whole request.
+
+        The identifier is an IMAP login: first looked up by mail server login (US_MAIL_SERVER_LOGIN, else the mail
+        fields), then as a SOGo uid (servers where the IMAP login is the uid). Unknown: user_class ANON, uid = identifier.
+        """
+        key = identifier.lower()
+        target: User | None = self._share_targets_by_imap.get(key)
+        if target is None:
+            target = User(uid=identifier)
+            self._user_source_module.get_contact_info_for_mail_server_login(self.user, target, identifier)
+            if target.source_id:
+                target.user_class = cs.USER_CLASS_USER
+                self._share_targets[target.uid] = target
+            else:
+                target = self._resolve_share_target(identifier)
+            self._share_targets_by_imap[key] = target
         return target
 
     @staticmethod
@@ -404,12 +431,13 @@ class InterfaceApiMailFolder:
                     "rights": granted_rights,
                 })
                 continue
-            target: User = self._resolve_share_target(entry.to_user)
+            #entry.to_user is the IMAP ACL identifier (an IMAP login): give back the SOGo uid of its user
+            target: User = self._resolve_imap_identifier(entry.to_user)
             users.append({
                 "user_class": target.user_class,
-                "c_email": target.uid,
+                "c_email": target.mail or target.uid,
                 "cn": target.cn,
-                "uid": entry.to_user,
+                "uid": target.uid,
                 "rights": granted_rights,
             })
         return users

@@ -1,6 +1,8 @@
 import pytest
 
-from app.utils.strings import get_domain_from_mail, strip_accents, parse_url_str, quote, unquote, get_invitation_filename
+from app.utils import constants as cs
+from app.utils.strings import (get_domain_from_mail, like_match, get_sieve_config_from_url, strip_accents, parse_url_str, quote,
+                               unquote, get_invitation_filename)
 
 def test_get_domain_from_mail():
     with pytest.raises(TypeError):
@@ -51,6 +53,35 @@ def test_unquote():
     assert unquote('"') == '"'
     for value in ("My Folder", 'With "quotes"', "Back\\slash"):
         assert unquote(quote(value)) == value
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("", {}),
+    ("sieve.example.org", {"server": "sieve.example.org"}),
+    ("sieve://sieve.example.org", {"server": "sieve.example.org"}),
+    ("sieve://sieve.example.org:2000", {"server": "sieve.example.org", "port": 2000}),
+    ("sieve://sieve.example.org:4190/?tls=YES",
+     {"server": "sieve.example.org", "port": 4190, "encryption": cs.SOCKET_ENC_EXPLICIT_TLS}),
+    ("sieve://sieve.example.org/?tls=no", {"server": "sieve.example.org"}),
+])
+def test_get_sieve_config_from_url_returns_only_given_parts(value, expected):
+    # Missing port / encryption must keep the domain values (SOGO_D_SIEVE_PORT, _ENCRYPTION)
+    assert get_sieve_config_from_url(value) == expected
+
+
+@pytest.mark.parametrize("value, pattern, expected", [
+    ("employees", "employees", True),
+    ("Employees", "EMPLOYEES", True),          # case ignored
+    ("employees-paris", "employees", False),   # the whole value must match
+    ("bob@sales.acme.org", "*@sales.acme.org", True),
+    ("bob@acme.org", "*@sales.acme.org", False),
+    ("team1", "team?", True),
+    ("team12", "team?", False),
+    ("a.b", "a.b", True),
+    ("axb", "a.b", False),                     # regex characters are literal
+])
+def test_like_match(value, pattern, expected):
+    assert like_match(value, pattern) is expected
 
 
 class TestGetInvitationFilename:

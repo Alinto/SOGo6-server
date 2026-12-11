@@ -2,13 +2,15 @@
 Tests unitaires pour ClientSieve (Manager layer).
 Ces tests utilisent des mock objects pour simuler les réponses ManageSieve.
 """
+import ssl
 import pytest
 from unittest import mock
-from sievelib.managesieve import Error as SieveError
+from sievelib.managesieve import Client, Error as SieveError
 
-from app.manager.mail.ClientSieve import ClientSieve, SIEVE_MASTER_SCRIPT
+from app.manager.mail.ClientSieve import ClientSieve, SIEVE_MASTER_SCRIPT, _TlsSieveClient
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
+from app.utils.sieve import check_sieve_syntax
 from app.utils.constants import (
     FILTER_SECTION_FILTERS,
     FILTER_SECTION_VACATION,
@@ -117,7 +119,7 @@ class TestClientSieveInit:
 class TestConnect:
     def test_connect_plain_creates_client(self):
         client = make_client(encryption=cs.SOCKET_ENC_PLAIN)
-        with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
             MockClient.return_value = FakeSieveConnection()
             client.connect()
         assert client.connected is True
@@ -125,17 +127,29 @@ class TestConnect:
 
     def test_connect_implicit_tls_creates_client(self):
         client = make_client(encryption=cs.SOCKET_ENC_IMPLICIT_TLS)
-        with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
             MockClient.return_value = FakeSieveConnection()
             client.connect()
         assert client.connected is True
 
     def test_connect_explicit_tls_creates_client(self):
         client = make_client(encryption=cs.SOCKET_ENC_EXPLICIT_TLS)
-        with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
             MockClient.return_value = FakeSieveConnection()
             client.connect()
         assert client.connected is True
+
+    @pytest.mark.parametrize("check_cert, verify_mode", [
+        (cs.CERT_TRUSTED, ssl.CERT_REQUIRED),
+        (cs.CERT_NONE, ssl.CERT_NONE),
+    ])
+    def test_connect_passes_ssl_context_for_check_cert(self, check_cert, verify_mode):
+        client = ClientSieve(server="sieve.example.com", port=4190, encryption=cs.SOCKET_ENC_EXPLICIT_TLS,
+                             auth_mech="plain", check_cert=check_cert)
+        with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
+            client.connect()
+        context = MockClient.call_args.args[2]
+        assert context.verify_mode == verify_mode
 
     def test_connect_unknown_encryption_raises_bug_exception(self):
         client = make_client(encryption="UNKNOWN_ENC")
@@ -882,6 +896,13 @@ class TestBuildNotificationScript:
         assert "a@example.com" in script
         assert "b@example.com" in script
 
+    def test_message_quoted_with_line_breaks(self):
+        client = make_client()
+        config = {"notify_addresses": ["a@example.com"], "notify_message": 'New "urgent" mail\nfrom \\\\server'}
+        script = client._build_notification_script(config)
+        assert 'notify :message "New \\"urgent\\" mail\nfrom \\\\\\\\server" "mailto:a@example.com";' in script
+        assert check_sieve_syntax(script) is None
+
 
 # ===========================================================================
 # Tests: _build_vacation_script
@@ -973,6 +994,22 @@ class TestBuildVacationScript:
         script = client._build_vacation_script(config)
         assert 'require' in script
         assert '"vacation"' in script
+
+    def test_vacation_quotes_backslashes_and_keeps_line_breaks(self):
+        client = make_client()
+        config = {
+            "enabled": 1,
+            "custom_subject": 'Away from "C:\\office"',
+            "custom_subject_enabled": True,
+            "auto_reply_text": 'I am at the "Paris" office.\nBack on Monday.',
+            "start_date": None, "end_date": None, "timezone": "UTC",
+            "start_time": None, "end_time": None, "weekdays_enabled": False,
+            "weekday": [], "days": None,
+        }
+        script = client._build_vacation_script(config)
+        assert ':subject "Away from \\"C:\\\\office\\""' in script
+        assert '"I am at the \\"Paris\\" office.\nBack on Monday."' in script
+        assert check_sieve_syntax(script) is None
 
 
 # ===========================================================================
@@ -1412,7 +1449,7 @@ class TestSetMergedFilters:
 def test_connect_plain_success():
     """Test successful connection with PLAIN encryption."""
     client = make_client(encryption=cs.SOCKET_ENC_PLAIN)
-    with mock.patch("app.manager.mail.ClientSieve.Client") as MockClient:
+    with mock.patch("app.manager.mail.ClientSieve._TlsSieveClient") as MockClient:
         MockClient.return_value = FakeSieveConnection()
         client.connect()
     assert client.connected is True
@@ -1551,3 +1588,106 @@ def test_set_merged_filters_not_authenticated_raises():
     client.connection = None
     with pytest.raises(BugException):
         client.set_merged_filters({})
+
+
+# ===========================================================================
+# Tests: _TlsSieveClient (our SSL context inside sievelib)
+# ===========================================================================
+
+class TestTlsSieveClient:
+    def test_sievelib_private_method_still_exists(self):
+        """Guard for sievelib upgrades: the overridden private method must keep its name"""
+        assert hasattr(Client, "_Client__enable_ssl")
+        assert _TlsSieveClient._Client__enable_ssl is not Client._Client__enable_ssl
+
+    def test_enable_ssl_uses_our_context(self):
+        context = mock.MagicMock()
+        sieve_client = _TlsSieveClient("sieve.example.com", 4190, context)
+        raw_sock = mock.MagicMock()
+        sieve_client.sock = raw_sock
+        sieve_client._Client__enable_ssl()
+        context.wrap_socket.assert_called_once_with(raw_sock, server_hostname="sieve.example.com")
+        assert sieve_client.sock is context.wrap_socket.return_value
+
+    def test_enable_ssl_error_raises_sieve_error(self):
+        context = mock.MagicMock()
+        context.wrap_socket.side_effect = ssl.SSLCertVerificationError("certificate verify failed")
+        sieve_client = _TlsSieveClient("sieve.example.com", 4190, context)
+        sieve_client.sock = mock.MagicMock()
+        with pytest.raises(SieveError, match="SSL error"):
+            sieve_client._Client__enable_ssl()
+
+
+# ===========================================================================
+# Tests: admin scripts (SOGO_D_SIEVE_HEADER / SOGO_D_SIEVE_FOOTER)
+# ===========================================================================
+
+ADMIN_HEADER = '''require ["fileinto",
+         "spamtest", "relational", "comparator-i;ascii-numeric"];
+if spamtest :value "ge" :comparator "i;ascii-numeric" "6" {
+    fileinto "Junk";
+    stop;
+}'''
+ADMIN_FOOTER = 'require "fileinto";\nif header :contains "List-Id" "announce" { fileinto "Announces"; }'
+USER_FILTERS = {
+    FILTER_SECTION_FILTERS: [{
+        "name": "spam-filter", "enabled": 1,
+        "actions": [{"method": "discard", "arguments": {}}],
+        "rules": {"field": "subject", "operator": "contains", "value": "spam"},
+    }]
+}
+
+
+def admin_client(fake_conn, header=ADMIN_HEADER, footer=ADMIN_FOOTER) -> ClientSieve:
+    client = ClientSieve(server="sieve.example.com", port=4190, encryption=cs.SOCKET_ENC_PLAIN,
+                         auth_mech="plain", admin_header=header, admin_footer=footer)
+    client.connection = fake_conn
+    client.connected = True
+    client.authenticated = True
+    return client
+
+
+class TestAdminScripts:
+    def test_header_first_footer_last_requires_merged(self):
+        fake_conn = FakeSieveConnection()
+        result = admin_client(fake_conn).set_merged_filters(USER_FILTERS)
+
+        script = fake_conn.scripts[SIEVE_MASTER_SCRIPT]
+        assert script.index("spamtest :value") < script.index('"spam"') < script.index('"List-Id"')
+        # One require at the top, with the extensions of every section (multi-line require included)
+        assert script.count("require") == 1
+        first_line = script.split("\n")[0]
+        for ext in ("fileinto", "spamtest", "relational", "comparator-i;ascii-numeric"):
+            assert f'"{ext}"' in first_line
+        assert '"spamtest", "relational"' not in script.split("\n", 1)[1]  # no tail of the multi-line require
+        # Only user sections are reported
+        assert result[FILTER_SECTION_FILTERS] is True
+        assert cs.FILTER_SECTION_ADMIN_HEADER not in result
+
+    def test_admin_scripts_uploaded_without_user_rules(self):
+        """SOGo 5 wrote the header/footer even for a user without rules; SOGo 6 used to delete the script"""
+        fake_conn = FakeSieveConnection()
+        admin_client(fake_conn, footer="").set_merged_filters({})
+        assert "spamtest :value" in fake_conn.scripts[SIEVE_MASTER_SCRIPT]
+        assert fake_conn.active_script == SIEVE_MASTER_SCRIPT
+
+    def test_no_admin_scripts_unchanged_behaviour(self):
+        fake_conn = FakeSieveConnection()
+        client = admin_client(fake_conn, header="", footer="")
+        with mock.patch.object(client, "_cleanup_scripts") as mock_cleanup:
+            client.set_merged_filters({})
+        mock_cleanup.assert_called_once_with([SIEVE_MASTER_SCRIPT])
+
+    def test_missing_extension_of_admin_script_fails_loudly(self):
+        """Never silently drop the admin header: say which setting needs which extension"""
+        fake_conn = FakeSieveConnection()
+        fake_conn.putscript_error_msg = b"unknown Sieve capability `spamtest'"
+        with pytest.raises(RequestException, match="SOGO_D_SIEVE_HEADER needs the Sieve extension 'spamtest'"):
+            admin_client(fake_conn).set_merged_filters(USER_FILTERS)
+        assert SIEVE_MASTER_SCRIPT not in fake_conn.scripts
+
+    def test_server_error_mentions_admin_scripts(self):
+        fake_conn = FakeSieveConnection()
+        fake_conn.putscript_error_msg = b"line 3: syntax error"
+        with pytest.raises(RequestException, match="SOGO_D_SIEVE_HEADER / SOGO_D_SIEVE_FOOTER"):
+            admin_client(fake_conn).set_merged_filters(USER_FILTERS)
