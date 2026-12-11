@@ -100,8 +100,13 @@ class ProcessSetting(FlaskConfig):
     SOGO_P_DB_SSL: bool = False
     SOGO_P_DB_ENC: str  = "utf8" #encoding, needed or autodetected ?
 
-    # Backend selecting the ClientStorage implementation (ClientStorage<Type>): database, local, webdav...
-    SOGO_P_STORAGE_TYPE: Literal["database"] = "database"
+    # Backend selecting the ClientStorage implementation (ClientStorage<Type>): database, filesystem, webdav...
+    # Changing it does not move the files already stored.
+    SOGO_P_STORAGE_TYPE: Literal["database", "filesystem"] = "database"
+    # Folder of the filesystem storage, absolute and existing. /tmp is for development only: it is neither kept nor
+    # shared. On several hosts or pods, a volume shared in read and write (NFS...) mounted at this path by every
+    # instance (API, DAV, agent), all run by the same user: the files are readable by their owner only.
+    SOGO_P_STORAGE_PATH: str = "/tmp"
 
     SOGO_LOG_PATH: str = "/var/log/sogo/sogo.log"
 

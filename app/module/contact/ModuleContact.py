@@ -57,7 +57,12 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         self._file: ClientStorage = import_and_instantiate_manager(
             module_path="app.manager.storage",
             module_and_class_name=f"ClientStorage{process_settings.SOGO_P_STORAGE_TYPE.capitalize()}",
-            module_args={"process_setting": process_settings, "source": StorageSource.CONTACT, "db": self._db},
+            module_args={
+                "process_setting": process_settings,
+                "source": StorageSource.CONTACT,
+                "db": self._db,
+                "allowed_types": ALLOWED_FILE_MIME_TYPES,
+            },
         )
 
     def __del__(self) -> None:
@@ -327,7 +332,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
     #
     def _save_files(self, previous: list[str], incoming: list[str]) -> list[str]:
         """Save a contact's inline files (photos) through the file layer, with the contact limits."""
-        return self._file.save_all(previous, incoming, FILE_MAX_SIZE_KB * 1024, ALLOWED_FILE_MIME_TYPES)
+        return self._file.save_all(previous, incoming, FILE_MAX_SIZE_KB * 1024)
 
     def _delete_dropped_files(self, previous: list[str], current: list[str]) -> None:
         """Reclaim the blobs a write stopped using. Call after the row commit, never before: deleting

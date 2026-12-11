@@ -17,14 +17,18 @@ class ClientStorage(ABC):
 
     The shared list-level policy (save_all/load_all/purge_orphans) offloads inline data URIs,
     deduplicates by content and reclaims orphans; subclasses implement the per-item primitives
-    (save/load/matches/delete) over a concrete backend (database now, file share or WebDAV later).
-    Each instance is scoped to one owner source so co-located uses of the same store stay isolated.
+    (_write/load/matches/delete) over a concrete backend (database or folder now, WebDAV later).
+    Each instance is scoped to one owner source so co-located uses of the same store stay isolated,
+    and stores only the media types its owner allows (every type when allowed_types is None).
     """
 
     REFERENCE_PREFIX: str = "sogo:file:"
+    # Type stored for an inline payload whose bytes tell none, never the type the client declared
+    UNKNOWN_CONTENT_TYPE: str = "application/octet-stream"
 
-    def __init__(self, source: StorageSource) -> None:
+    def __init__(self, source: StorageSource, allowed_types: frozenset[str] | None = None) -> None:
         self._source: StorageSource = source
+        self._allowed_types: frozenset[str] | None = allowed_types
 
     @staticmethod
     def is_reference(value: str) -> bool:
@@ -39,19 +43,18 @@ class ClientStorage(ABC):
     def _reference_key(cls, ref: str) -> str:
         return ref[len(cls.REFERENCE_PREFIX):]
 
-    def save_all(self, previous: list[str], incoming: list[str],
-                 max_size_bytes: int, allowed_types: frozenset[str]) -> list[str]:
+    def save_all(self, previous: list[str], incoming: list[str], max_size_bytes: int) -> list[str]:
         """Validate and offload a list of file values, returning their stored form.
 
         Each inline payload is saved under its sniffed type, never the caller-declared one, so a
         polyglot cannot be echoed back with an executable content type. An unchanged payload (matched
         by content) reuses its reference, an http(s) URI passes through. Nothing is deleted here:
         dropped references become orphans for purge_orphans, so save_all never mutates the store
-        before the owning row is committed.
+        before the owning row is committed. A payload whose bytes tell no type is UNKNOWN_CONTENT_TYPE.
 
         :raises RequestException: ERROR_FILE_TOO_LARGE / ERROR_FILE_TYPE_NOT_ALLOWED.
         """
-        decoded: dict[int, tuple[bytes, str]] = self._decode_inline(incoming, max_size_bytes, allowed_types)
+        decoded: dict[int, tuple[bytes, str]] = self._decode_inline(incoming, max_size_bytes)
         own_references: list[str] = [value for value in previous if self.is_reference(value)]
         reused: set[str] = set()
         stored: list[str] = []
@@ -75,9 +78,7 @@ class ClientStorage(ABC):
                 stored.append(self.save(data, content_type))
         return stored
 
-    @staticmethod
-    def _decode_inline(values: list[str], max_size_bytes: int,
-                       allowed_types: frozenset[str]) -> dict[int, tuple[bytes, str]]:
+    def _decode_inline(self, values: list[str], max_size_bytes: int) -> dict[int, tuple[bytes, str]]:
         """Decode and check each inline payload once (size + sniffed type), keyed by its index.
 
         References are skipped; any non-data value must be an http(s) URI - a malformed data URI or a
@@ -95,10 +96,9 @@ class ClientStorage(ABC):
             data: bytes = parsed[1]
             if len(data) > max_size_bytes:
                 raise RequestException(error=err.ERROR_FILE_TOO_LARGE)
-            sniffed: str | None = MediaType.get_content_type(data)
-            if sniffed is None or sniffed not in allowed_types:
-                raise RequestException(error=err.ERROR_FILE_TYPE_NOT_ALLOWED)
-            decoded[index] = (data, sniffed)
+            content_type: str = MediaType.get_content_type(data) or self.UNKNOWN_CONTENT_TYPE
+            self._check_type(content_type)
+            decoded[index] = (data, content_type)
         return decoded
 
     def load_all(self, values: list[str]) -> list[str]:
@@ -150,9 +150,22 @@ class ClientStorage(ABC):
     def purge_older_than(self, max_age_seconds: int) -> int:
         """Delete this owner's blobs older than `max_age_seconds`; returns the count removed."""
 
-    @abstractmethod
     def save(self, data: bytes, content_type: str) -> str:
-        """Persist a binary payload and return its managed reference."""
+        """Persist a binary payload and return its managed reference.
+
+        :raises RequestException: ERROR_FILE_TYPE_NOT_ALLOWED for a type the owner does not allow.
+        """
+        self._check_type(content_type)
+        return self._write(data, content_type)
+
+    def _check_type(self, content_type: str) -> None:
+        """Refuse a media type missing from allowed_types, when the owner gave the list."""
+        if self._allowed_types is not None and content_type not in self._allowed_types:
+            raise RequestException(error=err.ERROR_FILE_TYPE_NOT_ALLOWED)
+
+    @abstractmethod
+    def _write(self, data: bytes, content_type: str) -> str:
+        """Persist a binary payload whose type was checked and return its managed reference."""
 
     @abstractmethod
     def load(self, ref: str) -> tuple[bytes, str] | None:

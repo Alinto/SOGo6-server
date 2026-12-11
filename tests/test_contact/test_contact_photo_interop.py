@@ -23,11 +23,11 @@ class FakeClientStorage(ClientStorage):
     """In-memory ClientStorage for the storage round-trip."""
 
     def __init__(self):
-        super().__init__(StorageSource.CONTACT)
+        super().__init__(StorageSource.CONTACT, _ALLOWED)
         self.blobs = {}
         self._counter = 0
 
-    def save(self, data, content_type):
+    def _write(self, data, content_type):
         self._counter += 1
         key = f"k{self._counter}"
         self.blobs[key] = (data, content_type)
@@ -107,7 +107,7 @@ def test_ldif_png_type_recovered_when_saved():
     record = CardContactSerializerLdif().serialize(CardContact(display_name="X", photos=[_PNG_URI]))
     imported = CardContactDeserializerLdif().deserialize(record)
     adapter = FakeClientStorage()
-    imported.photos = adapter.save_all([], imported.photos, _MAX, _ALLOWED)
+    imported.photos = adapter.save_all([], imported.photos, _MAX)
     assert adapter.load_all(imported.photos) == [_PNG_URI]
 
 
@@ -129,7 +129,7 @@ def _assert_storage_roundtrip(serializer, deserialize):
     """Import an inline photo, offload it to storage, resolve it back, and re-export it inline."""
     adapter = FakeClientStorage()
     imported = deserialize(serializer.serialize(_photo_contact()))
-    imported.photos = adapter.save_all([], imported.photos, _MAX, _ALLOWED)   # validate + offload
+    imported.photos = adapter.save_all([], imported.photos, _MAX)   # validate + offload
     assert ClientStorage.is_reference(imported.photos[0])             # stored as a reference
     assert len(adapter.blobs) == 1
     imported.photos = adapter.load_all(imported.photos)          # back to inline for export

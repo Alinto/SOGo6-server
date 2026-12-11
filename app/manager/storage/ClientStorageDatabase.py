@@ -28,12 +28,13 @@ class ClientStorageDatabase(ClientStorage):
 
     def __init__(
         self, process_setting: ProcessSetting, source: StorageSource, db: ClientSQL | None = None,
+        allowed_types: frozenset[str] | None = None,
     ) -> None:
-        super().__init__(source)
+        super().__init__(source, allowed_types)
         self._process_setting: ProcessSetting = process_setting
         self._db: ClientSQL | None = db
 
-    def save(self, data: bytes, content_type: str) -> str:
+    def _write(self, data: bytes, content_type: str) -> str:
         key: str = generate_uuid()
         self._run(lambda storage: storage.write(key, data, content_type, self._source))
         return self._make_reference(key)

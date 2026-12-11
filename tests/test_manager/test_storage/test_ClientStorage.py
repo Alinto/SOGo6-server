@@ -18,13 +18,13 @@ def _png(suffix=b""):
 class FakeClientStorage(ClientStorage):
     """In-memory ClientStorage tracking stored blobs and deletions."""
 
-    def __init__(self):
-        super().__init__(StorageSource.CONTACT)
+    def __init__(self, allowed_types=_ALLOWED):
+        super().__init__(StorageSource.CONTACT, allowed_types)
         self.blobs = {}
         self.deleted = []
         self._counter = 0
 
-    def save(self, data, content_type):
+    def _write(self, data, content_type):
         self._counter += 1
         key = f"k{self._counter}"
         self.blobs[key] = (data, content_type)
@@ -52,7 +52,7 @@ class FakeClientStorage(ClientStorage):
 
 
 def _save_all(fa, previous, incoming):
-    return fa.save_all(previous, incoming, _MAX, _ALLOWED)
+    return fa.save_all(previous, incoming, _MAX)
 
 
 # ========== load_all ==========
@@ -140,6 +140,36 @@ def test_save_all_corrects_mislabeled_type():
     assert content_type == "image/jpeg"
 
 
+def test_save_all_without_list_stores_unknown_bytes_as_octet_stream():
+    fa = FakeClientStorage(allowed_types=None)
+    _save_all(fa, [], [DataUri.build("text/html", b"<script>alert(1)</script>")])
+    (_, content_type), = fa.blobs.values()
+    assert content_type == "application/octet-stream"
+
+
+# ========== save: allowed types ==========
+
+def test_save_refuses_a_type_not_allowed():
+    fa = FakeClientStorage()
+    with pytest.raises(RequestException) as exc:
+        fa.save(b"<html>", "text/html")
+    assert exc.value.error == err.ERROR_FILE_TYPE_NOT_ALLOWED
+    assert fa.blobs == {}
+
+
+def test_save_accepts_every_type_without_list():
+    fa = FakeClientStorage(allowed_types=None)
+    ref = fa.save(b"<html>", "text/html")
+    assert fa.load(ref) == (b"<html>", "text/html")
+
+
+def test_save_text_checks_the_type():
+    fa = FakeClientStorage(allowed_types=frozenset({"text/calendar"}))
+    with pytest.raises(RequestException) as exc:
+        fa.save_text("x", "text/plain")
+    assert exc.value.error == err.ERROR_FILE_TYPE_NOT_ALLOWED
+
+
 # ========== save_all: offload / dedup / orphans ==========
 
 def test_save_all_first_write_offloads_inline_and_keeps_uri():
@@ -210,13 +240,13 @@ def test_purge_orphans_keeps_everything_when_all_referenced():
 # ========== save_text / load_text ==========
 
 def test_save_text_load_text_roundtrip():
-    fa = FakeClientStorage()
+    fa = FakeClientStorage(allowed_types=None)
     ref = fa.save_text("héllo", "text/plain")
     assert fa.load_text(ref) == "héllo"
 
 
 def test_load_text_decodes_what_save_text_wrote():
-    fa = FakeClientStorage()
+    fa = FakeClientStorage(allowed_types=None)
     ref = fa.save("héllo".encode("utf-8"), "text/plain")
     assert fa.load_text(ref) == "héllo"
 

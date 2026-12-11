@@ -11,6 +11,8 @@ import pytest
 from app.manager.storage.ClientStorage import ClientStorage
 from app.manager.storage.ClientStorageDatabase import ClientStorageDatabase
 from app.manager.storage.StorageSource import StorageSource
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 _MOD = "app.manager.storage.ClientStorageDatabase"
 _PREFIX = ClientStorage.REFERENCE_PREFIX
@@ -30,6 +32,18 @@ def test_save_writes_and_returns_managed_reference():
     assert ref == f"{_PREFIX}{key}"
     assert data == b"\xff\xd8\xff" and content_type == "image/jpeg"
     assert source == StorageSource.CONTACT
+
+
+def test_save_refuses_a_type_not_allowed():
+    storage = MagicMock()
+    with patch(f"{_MOD}.DbFileStorage", return_value=storage):
+        adapter = ClientStorageDatabase(
+            MagicMock(), StorageSource.CONTACT, db=MagicMock(), allowed_types=frozenset({"image/png"}),
+        )
+        with pytest.raises(RequestException) as exc:
+            adapter.save(b"<html>", "text/html")
+    assert exc.value.error == err.ERROR_FILE_TYPE_NOT_ALLOWED
+    storage.write.assert_not_called()
 
 
 def test_load_reads_by_key():

@@ -43,7 +43,7 @@ def _build_module():
         share=MagicMock(**{"get_user_or_anyone.return_value": None, "has_right.return_value": False})
     )
     module._file = MagicMock()
-    module._file.save_all.side_effect = lambda previous, incoming, max_size, allowed: incoming
+    module._file.save_all.side_effect = lambda previous, incoming, max_size: incoming
     module._file.load_all.side_effect = lambda values: values
     module._file.purge_orphans.return_value = 0
     return module
