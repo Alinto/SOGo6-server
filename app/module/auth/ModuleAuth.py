@@ -306,6 +306,19 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         auth_settings, _ = self._get_domain_auth_and_user_source_settings(domain)
         return auth_settings
 
+    def get_auth_settings_for_domain(self, domain: str) -> AuthSettingsObj:
+        """
+        Return the effective authentication settings (default merged with the domain ones) of a known domain,
+        e.g. the domain kept in an MFA session: the login may not carry it (SOGO_S_LOGIN_DOMAINS, domainless login)
+
+        :param domain: domain of the user, empty for the default settings
+        :type domain: str
+        :return: The authentication settings of this domain
+        :rtype: AuthSettingsObj
+        """
+        auth_settings, _ = self._get_domain_auth_and_user_source_settings(domain.lower())
+        return auth_settings
+
     def get_login_mech(self, uid:str, ui_redirect:str, callback_url_builder:Callable[[str, str], str],
                        login_domain:str = "") -> dict:
         """

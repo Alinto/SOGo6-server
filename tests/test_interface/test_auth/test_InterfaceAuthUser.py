@@ -74,9 +74,14 @@ class FakeModuleAuth:
         self.logout_from_identity_provider_args = (user, post_logout_redirect)
         return self.logout_from_identity_provider_result
 
-    def get_auth_settings_for_user(self, uid):
+    def get_auth_settings_for_user(self, uid, login_domain=""):
         """Return the effective auth settings of the user's domain."""
+        self.auth_settings_login_domain = login_domain
         return {"auth_settings_for": uid}
+
+    def get_auth_settings_for_domain(self, domain):
+        """Return the effective auth settings of a domain."""
+        return {"auth_settings_for_domain": domain}
 
 
 class FakeModuleMfa:
@@ -1071,6 +1076,7 @@ class FakeMfaSession:
     """Fake MfaSession."""
     def __init__(self, stage="verify"):
         self.uid = "testuser@example.com"
+        self.domain = "example.com"
         self.stage = stage
 
 
@@ -1097,6 +1103,8 @@ def test_mfa_verify_success(monkeypatch):
     assert status_code == 200
     assert result["data"] == {"jwt_token": "user-voucher-testuser@example.com"}
     assert FakeModuleMfa.instances[-1].verify_login_args == (session, "123456", "1.2.3.4")
+    # the login may not carry the domain (picked domain, domainless login): the MFA session keeps it
+    assert FakeModuleMfa.instances[-1].auth_settings == {"auth_settings_for_domain": "example.com"}
 
 
 def test_mfa_verify_wrong_code(monkeypatch):
@@ -1107,3 +1115,13 @@ def test_mfa_verify_wrong_code(monkeypatch):
 
     assert status_code == 400
     assert result["error_code"] == err.ERROR_MFA_CODE_INVALID.c
+
+
+def test_plain_login_mfa_uses_the_picked_domain(monkeypatch):
+    """The MFA settings come from the domain picked on the login page, as the password check"""
+    interface, fake_auth = _mfa_interface(monkeypatch)
+    FakeModuleMfa.start_login_result = {"mfa_required": True, "provider": "totp", "mfa_token": "mfa-token"}
+
+    interface.plain_login({"username": "testuser", "password": "secret123", "domain": "example.com"})
+
+    assert fake_auth.auth_settings_login_domain == "example.com"

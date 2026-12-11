@@ -1548,3 +1548,17 @@ def test_domain_diff_partial_override(monkeypatch):
     assert auth.SOGO_D_LOGIN_MFA_FORCE is True
     assert auth.SOGO_D_LOGIN_MFA_METHOD == ["totp"]
     assert auth.SOGO_D_AUTH_TYPE == "plain"
+
+
+def test_auth_settings_for_domain(monkeypatch):
+    """Settings of a known domain (e.g. kept in an MFA session): the login is not needed"""
+    fake_client = FakeClientSQL()
+    fake_client.select_result = [({"AUTH_SETTINGS": {"SOGO_D_LOGIN_MFA_FORCE": True}},)]
+    patch_import_manager(monkeypatch, fake_client)
+    system = FakeSystemSettings()
+    system.SOGO_S_DOMAINLESS_LOGIN = False
+
+    module = ModuleAuth(FakeProcessSettings(), system, get_default_auth_settings(),
+                        get_default_user_sources(), DEFAULT_DOMAIN_RAW)
+
+    assert module.get_auth_settings_for_domain("Example.com").SOGO_D_LOGIN_MFA_FORCE is True

@@ -135,7 +135,7 @@ class InterfaceAuthUser:
 
         # Second factor, once the user is onboarded: no user session before it is checked
         try:
-            auth_settings = self.module_auth.get_auth_settings_for_user(uid)
+            auth_settings = self.module_auth.get_auth_settings_for_user(uid, login_domain)
             mfa_ret = ModuleMfa(self.process, auth_settings).start_login(user, ip)
         except RequestException as ex:
             logger_api.error("Request exception when starting MFA for user %s: %s", uid, str(ex))
@@ -166,7 +166,7 @@ class InterfaceAuthUser:
         if mfa_session is None or mfa_session.stage != cs.MFA_STAGE_VERIFY:
             return create_api_base_response(None, err.ERROR_MFA_SESSION_INVALID)
         try:
-            auth_settings = self.module_auth.get_auth_settings_for_user(mfa_session.uid)
+            auth_settings = self.module_auth.get_auth_settings_for_domain(mfa_session.domain)
             module_mfa = ModuleMfa(self.process, auth_settings)
             user = module_mfa.verify_login(mfa_session, code, ip)
             ret = module_mfa.issue_user_voucher(user)
