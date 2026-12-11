@@ -116,6 +116,20 @@ TTL_1D = 86400
 TTL_1H =  3600
 TTL_5M =   300
 
+#MFA
+MFA_KIND_CLAIM = "kind"          #Claim of the voucher telling it is an MFA voucher, not a user one
+MFA_KIND       = "mfa"
+MFA_STAGE_CLAIM = "stage"
+MFA_STAGE_VERIFY = "verify"      #The user has a method and must give a code
+MFA_STAGE_ENROLL = "enroll"      #MFA is enforced and the user has no method: must set one up
+MFA_SESSION_PREFIX = "mfa:session:"
+MFA_ENROLL_PREFIX  = "mfa:enroll:"
+MFA_TOTP_USED_PREFIX = "mfa:totp_used:"
+MFA_RL_USER_PREFIX = "mfa:rl:user:"
+MFA_RL_USER_DAY_PREFIX = "mfa:rl:user_day:"
+MFA_RL_DAY_WINDOW = 86400       #Window of the daily per user counter (the max is a domain setting)
+MFA_RL_IP_PREFIX   = "mfa:rl:ip:"
+
 # HTTP LIMITS
 # Hard cap on the HTTP request body size, wired into Flask's MAX_CONTENT_LENGTH at startup.
 # Rejects oversized uploads (e.g. calendar .ics imports) at the WSGI layer before any
@@ -157,6 +171,22 @@ TMP_DRAFT_KEY_SIZE = 32  # Length of the unique hash key for a tmp_draft entry
 
 # Mail "fields" query param values (used by collection_paginate on mail list/search endpoints)
 MAIL_FIELD_CONTENTS = "contents"  # Include/exclude the mail content (body, attachments, ...)
+
+# Mail list "filter" query param values, mapped to the generic search_params key/value
+# understood by ClientMailServer.build_search_criteria (applied as a mail-server search criterion)
+MAIL_LIST_FILTER_TO_SEARCH_PARAM: dict[str, tuple[str, bool]] = {
+    # filter         search_params key  value
+    "read":        ("is_read",         True),
+    "unread":      ("is_read",         False),
+    "flagged":     ("is_flagged",      True),
+    "unflagged":   ("is_flagged",      False),
+    "attachments": ("has_attachment",  True),
+}
+
+# Calendar (invitation) MIME parts of a mail. A part without filename is exposed as "<event uid>.ics",
+# or under the fallback name below when its content holds no UID
+MAIL_ICS_CONTENT_TYPES = ("text/calendar", "application/ics")
+MAIL_INVITATION_FALLBACK_FILENAME = "invitation.ics"
 
 # Mail deletion behavior mapping to (move_to_trash, permanently) flags
 DELETE_MAIL_BEHAVIOR_MAP = {

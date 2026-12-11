@@ -1,5 +1,6 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Callable, Type
+from copy import deepcopy
 from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 from hashlib import sha256
@@ -19,6 +20,7 @@ from app.service import sogo_cache
 from app.utils.db.Condition import EqualCondition
 from app.utils import constants as cs
 from app.utils import errors as err
+from app.utils.dict import merge_patch
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_auth
 from app.utils.strings import get_domain_from_mail
@@ -116,7 +118,8 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
     def __init__(self, process: ProcessSetting,
                  system: SystemSettingsObj,
                  default_auth_settings: AuthSettingsObj,
-                 default_us_source: dict[str, UserSourceSettingsObj]):
+                 default_us_source: dict[str, UserSourceSettingsObj],
+                 default_domain_settings: dict | None = None):
         """
         Initialize the authentication module
 
@@ -128,6 +131,8 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         :type default_auth_settings: AuthSettingsObj
         :param default_us_source: Default user source settings mapped by source UID
         :type default_us_source: dict[str, UserSourceSettingsObj]
+        :param default_domain_settings: Raw default domain settings, used to merge the domain diff on top of them
+        :type default_domain_settings: dict | None
         """
         self.process_settings = process
 
@@ -142,6 +147,7 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
 
         self.default_auth = default_auth_settings
         self.default_us = default_us_source
+        self.default_domain_settings = default_domain_settings
         #Auth settings of the domain of the last plain login (get_user_and_domain_user_sources), for record_login_result
         self.login_auth_settings: AuthSettingsObj | None = None
 
@@ -197,11 +203,20 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
                                                 [tbl.COL_DOMAIN_SETTINGS],
                                                 condition=condition))
             if len(result) == 1:
-                domain_auth_settings = AuthSettingsObj(result[0][0][AuthSettings.subparent]) #result[0][0]: first column of the first row of the result
-                domain_user_source_raw = result[0][0][UserSourceSettings.subparent]
-                domain_user_source = {}
-                for source_uid, source_settings in domain_user_source_raw.items():
-                    domain_user_source[source_uid] = UserSourceSettingsObj(source_settings)
+                #The table only stores the diff with the default domain settings: merge it on top of them.
+                domain_diff: dict = result[0][0] or {} #result[0][0]: first column of the first row of the result
+                if self.default_domain_settings is not None:
+                    domain_settings = deepcopy(self.default_domain_settings)
+                    merge_patch(domain_diff, domain_settings)
+                else:
+                    domain_settings = domain_diff
+                if AuthSettings.subparent in domain_settings:
+                    domain_auth_settings = AuthSettingsObj(domain_settings[AuthSettings.subparent])
+                if UserSourceSettings.subparent in domain_settings:
+                    domain_user_source_raw = domain_settings[UserSourceSettings.subparent]
+                    domain_user_source = {}
+                    for source_uid, source_settings in domain_user_source_raw.items():
+                        domain_user_source[source_uid] = UserSourceSettingsObj(source_settings)
 
         return domain_auth_settings, domain_user_source
 
@@ -275,6 +290,21 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         if provider_class is None:
             return None
         return provider_class(auth_settings, callback_url)
+
+    def get_auth_settings_for_user(self, uid: str, login_domain: str = "") -> AuthSettingsObj:
+        """
+        Return the effective authentication settings (default merged with the domain ones) for this uid
+
+        :param uid: username/mail/uid of the user
+        :type uid: str
+        :param login_domain: domain picked on the login page (SOGO_S_LOGIN_DOMAINS), if any
+        :type login_domain: str
+        :return: The authentication settings of the user's domain
+        :rtype: AuthSettingsObj
+        """
+        domain = self._check_domain(uid, login_domain)
+        auth_settings, _ = self._get_domain_auth_and_user_source_settings(domain)
+        return auth_settings
 
     def get_login_mech(self, uid:str, ui_redirect:str, callback_url_builder:Callable[[str, str], str],
                        login_domain:str = "") -> dict:

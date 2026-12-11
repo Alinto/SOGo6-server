@@ -103,6 +103,20 @@ data_type_mysql_to_sogo: dict[str, str] = {
 }
 
 
+def column_to_type(column: Column) -> str:
+    """
+    Return the mysql data type of a column
+    """
+    data_type = data_type_sogo_to_mysql[column.data_type]
+    if isinstance(data_type, str):
+        return data_type
+    if callable(data_type):
+        if column.extra_args is None:
+            return data_type()
+        return data_type(**column.extra_args)
+    raise BugException("Invalid data type mapping for mysql")
+
+
 def table_to_query(table: Table) -> str:
     """
     Return the SQL string to create a table in MySQL
@@ -113,19 +127,7 @@ def table_to_query(table: Table) -> str:
 
     sql_all_column: list[str] = []
     for column in table.columns:
-        # Get mysql data type
-        data_type = data_type_sogo_to_mysql[column.data_type]
-        if isinstance(data_type, str):
-            column_type = data_type
-        elif callable(data_type):
-            if column.extra_args is None:
-                column_type = data_type()
-            else:
-                column_type = data_type(**column.extra_args)
-        else:
-            raise BugException("Invalid data type mapping for mysql")
-
-        sql_column = f"`{column.name}` {column_type}"
+        sql_column = f"`{column.name}` {column_to_type(column)}"
 
         if not column.is_nullable:
             sql_column += " NOT NULL"
@@ -146,6 +148,41 @@ def table_to_query(table: Table) -> str:
     return sql_query
 
 
+def add_column_to_query(table: Table, column: Column, default: Any = None) -> tuple[str, list[Any]]:
+    """
+    Return the SQL string to add a column to a table in MySQL/MariaDB, and its parameters
+
+    Works on both MySQL and MariaDB:
+    * no "ADD COLUMN IF NOT EXISTS", it is MariaDB only: the caller checks the column first;
+    * the default is an expression "DEFAULT (value)": MySQL refuses a literal default on
+      JSON/TEXT/BLOB columns (MySQL 8.0.13+, MariaDB 10.2+).
+    """
+    params: list[Any] = []
+    sql_column = f"`{column.name}` {column_to_type(column)}"
+
+    if not column.is_nullable:
+        sql_column += " NOT NULL"
+
+    if default is not None:
+        sql_column += " DEFAULT (%s)"
+        params.append(json.dumps(default) if isinstance(default, (dict, list)) else default)
+
+    if column.is_unique:
+        sql_column += " UNIQUE"
+
+    return f"ALTER TABLE `{table.name}` ADD COLUMN {sql_column}", params
+
+
+def modify_column_to_query(table: Table, column: Column) -> str:
+    """
+    Return the SQL string to change the type and the nullability of a column in MySQL
+
+    UNIQUE is left out on purpose: the existing index is kept, repeating it would create a second one.
+    """
+    nullability = "NULL" if column.is_nullable else "NOT NULL"
+    return f"ALTER TABLE `{table.name}` MODIFY COLUMN `{column.name}` {column_to_type(column)} {nullability}"
+
+
 def _col_ref(name: str) -> str:
     """Build a backtick-quoted column reference, supporting qualified names (table.column).
 
@@ -158,6 +195,33 @@ def _col_ref(name: str) -> str:
     if len(parts) == 2:
         return f"`{parts[0]}`.`{parts[1]}`"
     return f"`{parts[0]}`"
+
+
+def _row_converters(columns: list[Column]) -> dict[int, Callable[[Any], Any]]:
+    """
+    Return, by position in the SELECT, the function converting a MySQL value to its python type.
+    The positions are those of the selected columns, not of the table: no conversion for SELECT *.
+    """
+    converters: dict[int, Callable[[Any], Any]] = {}
+    for idx, col in enumerate(columns):
+        if col.data_type in {"json", "dict", "list"}:
+            converters[idx] = json.loads
+        elif col.data_type == "bool":
+            converters[idx] = bool
+    return converters
+
+
+def _convert_row(record: tuple[Any, ...], converters: dict[int, Callable[[Any], Any]]) -> tuple[Any, ...]:
+    """
+    Convert the values of a row, a NULL stays None
+    """
+    if not converters:
+        return record
+    values = list(record)
+    for idx, conv in converters.items():
+        if values[idx] is not None:
+            values[idx] = conv(values[idx])
+    return tuple(values)
 
 
 def _boolean_prefix(terms: list[str]) -> str:
@@ -287,6 +351,12 @@ class ClientMySQL(ClientSQL):
             logger.error("Cannot connect to %s reason: TLS is required but the server does not support it", self.safe_conn_string)
             raise RequestException("MySQL database connection error: TLS is required but the server does not support it")
 
+    def is_connected(self) -> bool:
+        """
+        Return True if the client has an open connection to the database
+        """
+        return self.db_conn is not None and bool(self.db_conn.is_connected())
+
     def get_table_info(self, table_name: str) -> OrderedDict | None:
         """
         Return None if the table was not found.
@@ -328,7 +398,7 @@ class ClientMySQL(ClientSQL):
         """
         Create a table in MySQL. Table should already be sql-exploit free (names validated).
         """
-        if self.db_conn and not self.db_conn.is_connected():
+        if self.db_conn is None or not self.db_conn.is_connected():
             self.connect()
 
         sql_query = table_to_query(table)
@@ -357,7 +427,7 @@ class ClientMySQL(ClientSQL):
         """Create all indexes defined on the table. Existing indexes are silently skipped."""
         if not table.index:
             return
-        if self.db_conn and not self.db_conn.is_connected():
+        if self.db_conn is None or not self.db_conn.is_connected():
             self.connect()
         for idx in table.index:
             cols = ", ".join(f"`{c}`" for c in idx.columns)
@@ -386,12 +456,80 @@ class ClientMySQL(ClientSQL):
         """
         Create several tables and their indexes
         """
-        if self.db_conn and not self.db_conn.is_connected():
+        if self.db_conn is None or not self.db_conn.is_connected():
             self.connect()
 
         for table in table_list:
             self.create_table(table)
             self.create_indexes(table)
+
+    def _alter_table(self, table: Table, sql_query: str, params: list[Any] | None = None) -> None:
+        """
+        Execute a query altering a table
+        """
+        if self.db_conn is None or not self.db_conn.is_connected():
+            self.connect()
+
+        logger_sql.info("QUERY: %s -- params=%s", sql_query, params)
+
+        if self.db_conn is not None:
+            cursor = self.db_conn.cursor()
+            try:
+                cursor.execute(sql_query, tuple(params) if params else None)
+                self.db_conn.commit()
+            except Error as e:
+                logger_sql.error("Error when altering table %s: %s", table.name, e)
+                self.db_conn.rollback()
+                raise RequestException(f"Error when altering table {table.name}") from e
+            finally:
+                cursor.close()
+
+    def _column_exists(self, table: Table, column: Column) -> bool:
+        """
+        Return True if the column exists in the table
+
+        :raises RequestException: if the database could not be queried
+        """
+        if self.db_conn is None or not self.db_conn.is_connected():
+            self.connect()
+
+        sql_query = ("SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS "
+                     "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s")
+        params = (str(self.conn_config["database"]), table.name, column.name)
+        logger_sql.info("QUERY COMMAND: %s -- params=%s", sql_query, params)
+
+        cursor = self.db_conn.cursor()
+        try:
+            cursor.execute(sql_query, params)
+            return bool(cursor.fetchall())
+        except Error as e:
+            logger_sql.error("Error when looking for column %s in table %s: %s", column.name, table.name, e)
+            raise RequestException(f"Error when looking for column {column.name} in table {table.name}") from e
+        finally:
+            cursor.close()
+
+    def add_column(self, table: Table, column: Column, default: Any = None) -> None:
+        """
+        Add a column at the end of an existing table. Does nothing if the column already exists.
+
+        A NOT NULL column needs a default, which is kept (see ClientSQL.add_column).
+        """
+        if not column.is_nullable and default is None:
+            raise BugException(f"Column {column.name} added to table {table.name} is NOT NULL and needs a default")
+        if self._column_exists(table, column):
+            logger_sql.info("Column %s already exists in table %s, not added", column.name, table.name)
+            return
+        sql_query, params = add_column_to_query(table, column, default)
+        self._alter_table(table, sql_query, params)
+
+    def modify_column(self, table: Table, column: Column) -> None:
+        """
+        Change the type and the nullability of an existing column to match the given Column.
+        Only to widen a column (see ClientSQL.modify_column).
+
+        Column.is_unique is ignored: existing unique constraints are kept and none is added.
+        """
+        self._alter_table(table, modify_column_to_query(table, column))
 
     def insert_in_table(self, table_name: str, column_tuple: tuple[str, ...], values_tuple: list[list[Any]]) -> int:
         """
@@ -563,24 +701,12 @@ class ClientMySQL(ClientSQL):
                     logger_sql.info("QUERY RESULT: empty")
                 else:
                     logger_sql.info("QUERY RESULT: fetch %s rows", rows_fetched)
-                convert_type: dict[int, Callable] = {}
+                converters = _row_converters(columns)
                 while True:
                     record = cursor.fetchone()
                     if record is None:
                         break
-                    #Check if we need to convert json string to python type
-                    if not convert_type:
-                        for idx, col in enumerate(columns):
-                            if col.data_type in {"json", "dict", "list"}:
-                                convert_type[idx] = json.loads
-                            elif col.data_type in {"bool"}:
-                                convert_type[idx] = bool
-                    for idx, conv in convert_type.items():
-                        lst = list(record)
-                        if lst[idx] is not None:
-                            lst[idx] = conv(lst[idx])
-                        record = tuple(lst)
-                    yield record
+                    yield _convert_row(record, converters)
             except Error as e:
                 logger_sql.error("Error when selecting table %s: %s", table.name, e)
             finally:
@@ -633,23 +759,12 @@ class ClientMySQL(ClientSQL):
                     logger_sql.info("QUERY JOIN RESULT: empty")
                 else:
                     logger_sql.info("QUERY JOIN RESULT: fetch %s rows", cursor.rowcount)
-                convert_type: dict[int, Callable] = {}
+                converters = _row_converters(columns_list)
                 while True:
                     record = cursor.fetchone()
                     if record is None:
                         break
-                    #Check if we need to convert json string to python type
-                    if not convert_type:
-                        for idx, col in enumerate(columns_list):
-                            if col.data_type in {"json", "dict", "list"}:
-                                convert_type[idx] = json.loads
-                            elif col.data_type in {"bool"}:
-                                convert_type[idx] = bool
-                    for idx, conv in convert_type.items():
-                        lst = list(record)
-                        lst[idx] = conv(lst[idx])
-                        record = tuple(lst)
-                    yield record
+                    yield _convert_row(record, converters)
             except Error as e:
                 logger_sql.error("Error in select_from_several_table: %s", e)
             finally:

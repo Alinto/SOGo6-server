@@ -3,6 +3,8 @@ Tests unitaires pour ModuleMail (Module layer).
 Ces tests utilisent un fake ClientMailServer pour tester la logique mtier du module.
 """
 import pytest
+from email import message_from_bytes
+from email.policy import default as default_policy
 from io import BytesIO
 from unittest.mock import MagicMock
 from app.module.mail.ModuleMail import ModuleMail
@@ -45,6 +47,7 @@ class FakeClientMailServer:
         self.create_folder_calls = []
         self.delete_folder_calls = []
         self.copy_mail_to_mailbox_calls = []
+        self.move_mail_to_mailbox_calls = []
         self.add_flags_calls = []
         self.remove_flags_calls = []
         self.delete_mails_by_uid_calls = []
@@ -135,6 +138,9 @@ class FakeClientMailServer:
     def copy_mail_to_mailbox(self, src_folder, mail_uid, dest_folder, create_dest=False):
         self.copy_mail_to_mailbox_calls.append((src_folder, mail_uid, dest_folder))
 
+    def move_mail_to_mailbox(self, src_folder, mail_uid, dest_folder, create_dest=False):
+        self.move_mail_to_mailbox_calls.append((src_folder, mail_uid, dest_folder))
+
     def add_flags_to_mail(self, folder_name, mail_uid, flags):
         self.add_flags_calls.append((folder_name, mail_uid, flags))
 
@@ -191,7 +197,7 @@ class FakeClientMailServer:
             {'name': 'Sent', 'path': 'Sent'}
         ]
 
-    def fetch_all_mails_without_content(self, mailbox, number_of_mails, offset=0, deleted=False):
+    def fetch_all_mails_without_content(self, mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         """Fetch all mails from a mailbox without content (used by get_folder_mails)."""
         yield {'nb_mails': 0}
 
@@ -470,7 +476,7 @@ def test_get_folder_mails_success(monkeypatch):
     mail1 = _make_email_message(subject='Test1')
     mail2 = _make_email_message(subject='Test2')
 
-    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 100}
         yield {'uid': '1', 'mail': mail1, 'flags': {'seen': True, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': ['\\Seen']}, 'size': 120}
         yield {'uid': '2', 'mail': mail2, 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
@@ -489,7 +495,7 @@ def test_get_folder_mails_empty_folder(monkeypatch):
     """Test getting mails from empty folder."""
     module, fake_client = _make_module(monkeypatch)
 
-    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 0}
 
     fake_client.fetch_all_mails_with_content = fetch_all
@@ -504,7 +510,7 @@ def test_get_folder_mails_adds_folder_rights_fetched_once(monkeypatch):
     module, fake_client = _make_module(monkeypatch)
     fake_client.my_rights_by_folder = {'shared/user2@example.org': 'lrs'}
 
-    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 3}
         for uid in ('1', '2', '3'):
             yield {'uid': uid, 'mail': _make_email_message(), 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
@@ -853,9 +859,9 @@ def test_perform_mail_action_move_success(monkeypatch):
     assert result["mail_uid"] == "42"
     assert result["from_folder"] == "INBOX"
     assert result["to_folder"] == "Archive"
-    assert ("INBOX", "42", "Archive") in fake_client.copy_mail_to_mailbox_calls
-    assert ("INBOX", "42", ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("INBOX", False) in fake_client.expunge_folder_calls
+    assert ("INBOX", "42", "Archive") in fake_client.move_mail_to_mailbox_calls
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 def test_perform_mail_action_move_missing_destination(monkeypatch):
@@ -879,9 +885,9 @@ def test_perform_mail_action_spam_success(monkeypatch):
     assert result["action"] == "spam"
     assert result["mail_uid"] == "42"
     assert result["moved_to"] == "Junk"
-    assert ("INBOX", "42", "Junk") in fake_client.copy_mail_to_mailbox_calls
-    assert ("INBOX", "42", ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("INBOX", False) in fake_client.expunge_folder_calls
+    assert ("INBOX", "42", "Junk") in fake_client.move_mail_to_mailbox_calls
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 def test_perform_mail_action_ham_success(monkeypatch):
@@ -895,9 +901,9 @@ def test_perform_mail_action_ham_success(monkeypatch):
     assert result["action"] == "ham"
     assert result["mail_uid"] == "42"
     assert result["moved_to"] == "INBOX"
-    assert ("Junk", "42", "INBOX") in fake_client.copy_mail_to_mailbox_calls
-    assert ("Junk", "42", ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("Junk", False) in fake_client.expunge_folder_calls
+    assert ("Junk", "42", "INBOX") in fake_client.move_mail_to_mailbox_calls
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 @pytest.mark.parametrize("folder_name", ["INBOX", "Sent", "Trash", "Junk/Sub", "Archive"])
@@ -910,7 +916,7 @@ def test_perform_mail_action_ham_refused_on_non_junk_folder(monkeypatch, folder_
         module.perform_mail_action(ACCOUNT_ID, folder_name, "42", {"action": "ham"})
 
     assert exc_info.value.error == err.ERROR_INVALID_ACTION
-    assert fake_client.copy_mail_to_mailbox_calls == []
+    assert fake_client.move_mail_to_mailbox_calls == []
     assert fake_client.add_flags_calls == []
     assert fake_client.expunge_folder_calls == []
 
@@ -925,7 +931,21 @@ def test_perform_mail_action_ham_uses_configured_junk_name(monkeypatch):
 
     result = module.perform_mail_action(ACCOUNT_ID, "Spam", "42", {"action": "ham"})
     assert result["moved_to"] == "INBOX"
-    assert ("Spam", "42", "INBOX") in fake_client.copy_mail_to_mailbox_calls
+    assert ("Spam", "42", "INBOX") in fake_client.move_mail_to_mailbox_calls
+
+
+@pytest.mark.parametrize("action", ["illegal", "phishing"])
+def test_perform_mail_action_report_moves_to_junk(monkeypatch, action):
+    """Test illegal/phishing reports move the mail to Junk in a single move (no Trash copy)."""
+    module, fake_client = _make_module(monkeypatch)
+    module.domain_mail_folder_name = {}
+
+    result = module.perform_mail_action(ACCOUNT_ID, "INBOX", "42", {"action": action})
+
+    assert result["moved_to"] == "Junk"
+    assert fake_client.move_mail_to_mailbox_calls == [("INBOX", "42", "Junk")]
+    assert fake_client.copy_mail_to_mailbox_calls == []
+    assert fake_client.delete_mails_by_uid_calls == []
 
 
 def test_perform_mail_action_copy_success(monkeypatch):
@@ -1044,9 +1064,9 @@ def test_perform_mail_batch_action_move_success(monkeypatch):
     assert result["mail_uid"] == ["42", "43"]
     assert result["from_folder"] == "INBOX"
     assert result["to_folder"] == "Archive"
-    assert ("INBOX", ["42", "43"], "Archive") in fake_client.copy_mail_to_mailbox_calls
-    assert ("INBOX", ["42", "43"], ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("INBOX", False) in fake_client.expunge_folder_calls
+    assert ("INBOX", ["42", "43"], "Archive") in fake_client.move_mail_to_mailbox_calls
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 def test_perform_mail_batch_action_move_missing_destination(monkeypatch):
@@ -1070,9 +1090,9 @@ def test_perform_mail_batch_action_spam_success(monkeypatch):
     assert result["action"] == "spam"
     assert result["mail_uid"] == ["42", "43"]
     assert result["moved_to"] == "Junk"
-    assert ("INBOX", ["42", "43"], "Junk") in fake_client.copy_mail_to_mailbox_calls
-    assert ("INBOX", ["42", "43"], ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("INBOX", False) in fake_client.expunge_folder_calls
+    assert ("INBOX", ["42", "43"], "Junk") in fake_client.move_mail_to_mailbox_calls
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 def test_perform_mail_batch_action_ham_success(monkeypatch):
@@ -1086,9 +1106,9 @@ def test_perform_mail_batch_action_ham_success(monkeypatch):
     assert result["action"] == "ham"
     assert result["mail_uid"] == ["42", "43"]
     assert result["moved_to"] == "INBOX"
-    assert ("Junk", ["42", "43"], "INBOX") in fake_client.copy_mail_to_mailbox_calls
-    assert ("Junk", ["42", "43"], ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("Junk", False) in fake_client.expunge_folder_calls
+    assert ("Junk", ["42", "43"], "INBOX") in fake_client.move_mail_to_mailbox_calls
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 def test_perform_mail_batch_action_copy_success(monkeypatch):
@@ -1141,28 +1161,28 @@ def test_perform_folder_batch_action_tag_uses_uid_range(monkeypatch):
 
 
 def test_perform_folder_batch_action_move_uses_same_range_for_every_command(monkeypatch):
-    """Test moving a whole folder: COPY and STORE \\Deleted share the same frozen UID range."""
+    """Test moving a whole folder: the move uses the frozen UID range."""
     module, fake_client = _make_module(monkeypatch)
 
     result = module.perform_folder_batch_action(ACCOUNT_ID, "INBOX", {"action": "move", "data": "Archive"})
 
     assert result["to_folder"] == "Archive"
-    assert ("INBOX", "1:4391", "Archive") in fake_client.copy_mail_to_mailbox_calls
-    assert ("INBOX", "1:4391", ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("INBOX", False) in fake_client.expunge_folder_calls
+    assert ("INBOX", "1:4391", "Archive") in fake_client.move_mail_to_mailbox_calls
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 def test_perform_folder_batch_action_ham_on_junk_folder(monkeypatch):
-    """Test ham on the whole Junk folder: mails moved to INBOX and expunged from Junk."""
+    """Test ham on the whole Junk folder: mails moved to INBOX."""
     module, fake_client = _make_module(monkeypatch)
     module.domain_mail_folder_name = {"JUNK": "Spam", "INBOX": "INBOX"}
 
     result = module.perform_folder_batch_action(ACCOUNT_ID, "Spam", {"action": "ham"})
 
     assert result["moved_to"] == "INBOX"
-    assert fake_client.copy_mail_to_mailbox_calls == [("Spam", "1:4391", "INBOX")]
-    assert ("Spam", "1:4391", ['\\Deleted']) in fake_client.add_flags_calls
-    assert ("Spam", False) in fake_client.expunge_folder_calls
+    assert fake_client.move_mail_to_mailbox_calls == [("Spam", "1:4391", "INBOX")]
+    assert fake_client.add_flags_calls == []
+    assert fake_client.expunge_folder_calls == []
 
 
 def test_perform_folder_batch_action_ham_refused_on_non_junk_folder(monkeypatch):
@@ -1174,7 +1194,7 @@ def test_perform_folder_batch_action_ham_refused_on_non_junk_folder(monkeypatch)
         module.perform_folder_batch_action(ACCOUNT_ID, "Spamish", {"action": "ham"})
 
     assert exc_info.value.error == err.ERROR_INVALID_ACTION
-    assert fake_client.copy_mail_to_mailbox_calls == []
+    assert fake_client.move_mail_to_mailbox_calls == []
     assert fake_client.add_flags_calls == []
     assert fake_client.expunge_folder_calls == []
 
@@ -1188,7 +1208,7 @@ def test_perform_mailbox_batch_action_ham_only_processes_junk_folder(monkeypatch
 
     assert list(result["results"]) == ["Junk"]
     assert result["errors"] == {"Sent": err.ERROR_INVALID_ACTION.c}
-    assert fake_client.copy_mail_to_mailbox_calls == [("Junk", ["42"], "INBOX")]
+    assert fake_client.move_mail_to_mailbox_calls == [("Junk", ["42"], "INBOX")]
 
 
 def test_perform_folder_batch_action_empty_folder(monkeypatch):
@@ -1530,6 +1550,47 @@ def test_purge_all_folders_with_permanent_delete(monkeypatch):
     assert result['mails_deleted'] == 30
 
 
+def test_get_folder_mails_no_filter_passes_empty_search_params(monkeypatch):
+    """Without filter, no extra search criterion is sent to the mail server."""
+    module, fake_client = _make_module(monkeypatch)
+    captured = {}
+
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
+        captured["search_params"] = search_params
+        yield {'nb_mails': 0}
+
+    fake_client.fetch_all_mails_with_content = fetch_all
+
+    module.get_folder_mails(ACCOUNT_ID, "INBOX", CollectionPaginateArgs(page=1, page_size=10))
+    assert captured["search_params"] == {}
+
+
+def test_get_folder_mails_filters_are_sent_as_search_params(monkeypatch):
+    """Filters are translated into search_params given to the mail server (not post-fetch filtered),
+    so the page and the total count only hold matching mails."""
+    module, fake_client = _make_module(monkeypatch)
+    captured = {}
+
+    def fetch_all(folder_name, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
+        captured.update(number_of_mails=number_of_mails, offset=offset, deleted=deleted, search_params=search_params)
+        yield {'nb_mails': 42}
+        for uid in ('1', '2'):
+            yield {'uid': uid, 'mail': _make_email_message(), 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
+
+    fake_client.fetch_all_mails_with_content = fetch_all
+
+    result, total = module.get_folder_mails(ACCOUNT_ID, "INBOX", CollectionPaginateArgs(page=2, page_size=20),
+                                            deleted=True, filters=["unread", "attachments", "flagged"])
+    assert captured == {
+        "number_of_mails": 20,
+        "offset": 21,
+        "deleted": True,
+        "search_params": {"is_read": False, "has_attachment": True, "is_flagged": True},
+    }
+    assert total == 42
+    assert len(result) == 2
+
+
 # ========== Additional Tests for get_folder_mails with fields filtering ==========
 
 def test_get_folder_mails_without_content_include_filter(monkeypatch):
@@ -1538,7 +1599,7 @@ def test_get_folder_mails_without_content_include_filter(monkeypatch):
 
     mail1 = _make_email_message(subject='Test1')
 
-    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 50}
         yield {'uid': '1', 'mail': mail1, 'flags': {'seen': True, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': ['\\Seen']}, 'size': 120}
 
@@ -1565,7 +1626,7 @@ def test_get_folder_mails_without_content_exclude_filter(monkeypatch):
 
     mail1 = _make_email_message(subject='Test1')
 
-    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None):
+    def fetch_all_without_content(mailbox, number_of_mails, offset=0, deleted=False, sort_by=None, sort_order=None, search_params=None):
         yield {'nb_mails': 25}
         yield {'uid': '1', 'mail': mail1, 'flags': {'seen': False, 'flagged': False, 'answered': False, 'forwarded': False, 'deleted': False, 'all': []}, 'size': 120}
 
@@ -1607,9 +1668,10 @@ def test_put_folder_share_with_multiple_users(monkeypatch):
 # ===========================================================================
 
 def _make_search_mail_dict(uid='1', subject='Test', from_='sender@example.com',
-                            to='recipient@example.com', seen=False, folder='INBOX'):
+                            to='recipient@example.com', seen=False, folder='INBOX',
+                            date='Mon, 1 Jan 2024 10:00:00 +0000'):
     """Build a mail dict as returned by search_mails_with_content."""
-    msg = _make_email_message(subject=subject, from_=from_, to=to)
+    msg = _make_email_message(subject=subject, from_=from_, to=to, date=date)
     return (folder, {
         'uid': uid,
         'mail': msg,
@@ -1733,6 +1795,76 @@ def test_search_mails_sort_by_subject_desc(monkeypatch):
 
     assert result[0]['subject'] == 'Zebra'
     assert result[1]['subject'] == 'Apple'
+
+
+def _date_sort_fixture():
+    """Mails whose alphabetical Date header order differs from the chronological one."""
+    return [
+        _make_search_mail_dict(uid='1', date='Wed, 1 Jan 2025 10:00:00 +0000'),  # 3rd
+        _make_search_mail_dict(uid='2', date='Fri, 15 Mar 2024 09:00:00 +0000'),  # 2nd
+        _make_search_mail_dict(uid='3', date=''),                                 # no date
+        _make_search_mail_dict(uid='4', date='Mon, 1 Jan 2024 10:00:00 +0000'),   # 1st
+        _make_search_mail_dict(uid='5', date='Wed, 1 Jan 2025 10:30:00 +0200'),   # 1 Jan 2025 08:30 UTC, before uid 1
+    ]
+
+
+def test_search_mails_sort_by_date_asc(monkeypatch):
+    """Dates are compared chronologically (timezones included), not as strings."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.search_mails_result = _date_sort_fixture()
+
+    collection = CollectionPaginateArgs(page=1, page_size=10, sort_by='date', sort_order='asc')
+    result, _ = module.search_mails(ACCOUNT_ID, {}, collection)
+
+    assert [m['uid'] for m in result] == ['4', '2', '5', '1', '3']
+
+
+def test_search_mails_sort_by_date_desc(monkeypatch):
+    """Most recent first; mails without a date stay last."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.search_mails_result = _date_sort_fixture()
+
+    collection = CollectionPaginateArgs(page=1, page_size=10, sort_by='date', sort_order='desc')
+    result, _ = module.search_mails(ACCOUNT_ID, {}, collection)
+
+    assert [m['uid'] for m in result] == ['1', '5', '2', '4', '3']
+
+
+def test_search_mails_sort_by_date_paginates_in_order(monkeypatch):
+    """Page 2 continues the date order of page 1."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.search_mails_result = _date_sort_fixture()
+
+    collection = CollectionPaginateArgs(page=2, page_size=2, sort_by='date', sort_order='desc')
+    result, total = module.search_mails(ACCOUNT_ID, {}, collection)
+
+    assert total == 5
+    assert [m['uid'] for m in result] == ['2', '4']
+
+
+def test_search_mails_sort_by_relevance_falls_back_to_date(monkeypatch):
+    """Relevance has no score yet and sorts like date."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.search_mails_result = _date_sort_fixture()
+
+    collection = CollectionPaginateArgs(page=1, page_size=10, sort_by='relevance', sort_order='desc')
+    result, _ = module.search_mails(ACCOUNT_ID, {}, collection)
+
+    assert [m['uid'] for m in result] == ['1', '5', '2', '4', '3']
+
+
+def test_search_mails_sort_by_date_invalid_header_is_last(monkeypatch):
+    """An unparsable Date header is treated like a missing one."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.search_mails_result = [
+        _make_search_mail_dict(uid='1', date='not a date'),
+        _make_search_mail_dict(uid='2', date='Mon, 1 Jan 2024 10:00:00 +0000'),
+    ]
+
+    collection = CollectionPaginateArgs(page=1, page_size=10, sort_by='date', sort_order='asc')
+    result, _ = module.search_mails(ACCOUNT_ID, {}, collection)
+
+    assert [m['uid'] for m in result] == ['2', '1']
 
 
 def test_search_mails_specific_folders(monkeypatch):
@@ -2199,3 +2331,54 @@ def test_put_folder_share_keeps_entry_whatever_the_case(monkeypatch):
     module.put_folder_share(ACCOUNT_ID, "INBOX", [{"uid": "bob@example.com", "rights": {"user_can_view_folder": 1}}])
 
     assert fake_client.delete_acl_calls == []
+
+
+# ===========================================================================
+# Tests: calendar invitations exposed as attachments
+# ===========================================================================
+
+ICS_BODY = b"BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:e34b3139-0bc6\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+TOP_LEVEL_INVITATION_HEADERS = b"Subject: Invitation\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n"
+
+
+def _parse_raw_mail(monkeypatch, raw_mail: bytes, **extra_info) -> dict:
+    module, _ = _make_module(monkeypatch)
+    return module._parse_mail({"uid": 148, "mail": message_from_bytes(raw_mail, policy=default_policy),
+                               "flags": {}, "size": len(raw_mail), **extra_info})
+
+
+def test_parse_mail_exposes_invitation_as_ics_attachment(monkeypatch):
+    parsed = _parse_raw_mail(monkeypatch, TOP_LEVEL_INVITATION_HEADERS + ICS_BODY)
+    assert parsed["has_attachment"] is True
+    assert parsed["attachments"] == [{"filename": "e34b3139-0bc6.ics", "contentType": "text/calendar",
+                                      "size": len(ICS_BODY), "extension": "ics"}]
+    assert parsed["mail_type"] == ["event"]
+
+
+def test_parse_mail_does_not_duplicate_named_ics_attachment(monkeypatch):
+    raw_mail = (b'Subject: Invitation\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
+                b'--b\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n' + ICS_BODY +
+                b'--b\r\nContent-Type: application/ics; name="invite.ics"\r\n'
+                b'Content-Disposition: attachment; filename="invite.ics"\r\n\r\n' + ICS_BODY +
+                b'--b--\r\n')
+    parsed = _parse_raw_mail(monkeypatch, raw_mail)
+    assert [att["filename"] for att in parsed["attachments"]] == ["invite.ics"]
+    assert parsed["has_attachment"] is True
+
+
+def test_parse_mail_without_content_top_level_invitation_has_attachment(monkeypatch):
+    parsed = _parse_raw_mail(monkeypatch, TOP_LEVEL_INVITATION_HEADERS, has_attachment=False, has_event=True)
+    assert parsed["has_attachment"] is True
+
+
+def test_parse_mail_without_content_nested_invitation_has_attachment(monkeypatch):
+    headers = b'Subject: Invitation\r\nContent-Type: multipart/alternative; boundary="b"\r\n\r\n'
+    parsed = _parse_raw_mail(monkeypatch, headers, has_attachment=False, has_event=True)
+    assert parsed["has_attachment"] is True
+    assert parsed["mail_type"] == ["event"]
+
+
+def test_parse_mail_plain_mail_has_no_attachment(monkeypatch):
+    parsed = _parse_raw_mail(monkeypatch, b"Subject: Hello\r\nContent-Type: text/plain\r\n\r\nHello\r\n")
+    assert parsed["has_attachment"] is False
+    assert parsed["attachments"] == []

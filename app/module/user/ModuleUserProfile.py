@@ -95,7 +95,7 @@ class ModuleUserProfile:
                 "name": user.cn,
                 "replyTo": user.mail,
                 "isDefault": True,
-                "signatures": {}
+                "signatures": []
             }]
         }
 
@@ -180,12 +180,12 @@ class ModuleUserProfile:
         folders_data = {
             "CALENDAR": {
                 "OWNER": {
-                    calendar_key: True
+                    calendar_key: {"display": True}
                 }
             },
             "ADDRESSBOOKS": {
                 "OWNER": {
-                    addressbook_key: True
+                    addressbook_key: {"display": True}
                 }
             }
         }
@@ -193,7 +193,8 @@ class ModuleUserProfile:
         # Use the generic _update_user_column method
         self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, folders_data)
 
-    def add_folder_key(self, uid: str, folder_type: str, key: str, owner_key: str = "OWNER") -> None:
+    def add_folder_key(self, uid: str, folder_type: str, key: str, owner_key: str = "OWNER", keep_existing: bool = False,
+                       value: dict | None = None) -> None:
         """
         Add a new calendar or addressbook key to the folders column of a user profile.
         
@@ -202,7 +203,13 @@ class ModuleUserProfile:
         folder type (default is "OWNER" for personal resources, but can be "EXT" for external ones).
         
         If the folders column doesn't exist or is empty, it initializes the structure.
-        If the key already exists, it's overwritten (harmless for boolean flags).
+        If the key already exists, it's overwritten, unless keep_existing is True: the existing value
+        (e.g. a display toggle set to False or a personal name) is then kept and nothing is written -
+        except a legacy bare boolean entry, which is upgraded to the given dict while keeping its
+        display toggle.
+
+        The stored value is a ``{"display": bool}`` dict, plus a ``name`` for a subscribed shared
+        resource (the subscriber's own name for it). Legacy entries may still be a bare boolean.
         
         :param uid: User unique identifier
         :type uid: str
@@ -212,6 +219,10 @@ class ModuleUserProfile:
         :type key: str
         :param owner_key: Owner section key - "OWNER" for personal, "EXT" for external, etc.
         :type owner_key: str
+        :param keep_existing: When True, an already present key is left untouched (idempotent add).
+        :type keep_existing: bool
+        :param value: Value stored for the key, ``{"display": True}`` by default.
+        :type value: dict | None
         :raises RequestException: If user profile not found
         :raises AggravatedException: If multiple user profiles found or update fails
         """
@@ -236,8 +247,18 @@ class ModuleUserProfile:
         if owner_key not in current_folders[folder_type]:
             current_folders[folder_type][owner_key] = {}
         
+        if value is None:
+            value = {"display": True}
+
+        existing = current_folders[folder_type][owner_key].get(key)
+        if keep_existing and existing is not None:
+            if isinstance(existing, dict):
+                return
+            # Legacy bare display toggle: upgrade it to the dict format, keeping the toggle
+            value = {**value, "display": bool(existing)}
+
         # Add the new key
-        current_folders[folder_type][owner_key][key] = True
+        current_folders[folder_type][owner_key][key] = value
         
         # Update the database
         self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, current_folders)
@@ -278,39 +299,91 @@ class ModuleUserProfile:
 
         self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, current_folders)
 
-    def update_folder_value(self, uid: str, resource: str, folder_id: str, value: bool) -> dict:
+    def update_folders_display(self, uid: str, patch: dict) -> dict:
         """
-        Update the boolean value of a single folder key within the folders column (CALENDAR or ADDRESSBOOKS).
+        Update the display toggle of one or several folder keys within the folders column.
 
-        Searches every owner-type sub-section (OWNER, SUBS, EXT, ...) of the given resource for folder_id
-        and updates the first match found; folder_id is expected to be unique across the whole structure.
+        The patch has the same shape as the folders column (``{resource: {owner_key: {folder_id: {"display": bool}}}}``)
+        and only the given entries are changed. Only ``display`` is updated, any other field (e.g. a personal name)
+        is kept; a legacy bare boolean entry is upgraded to the ``{"display": bool}`` format.
+        Every entry must already exist in its owner section, otherwise nothing is written.
+
+        :param uid: User unique identifier
+        :type uid: str
+        :param patch: Folders entries to update, with their new display toggle
+        :type patch: dict
+        :return: The updated folders dictionary
+        :rtype: dict
+        :raises RequestException: If user profile not found or a folder_id not found in its section
+        :raises AggravatedException: If multiple user profiles found
+        """
+        logger_user_profile.debug("Updating folders display for uid: %s, patch: %s", uid, patch)
+
+        current_folders = self._get_user_column(uid, tbl.COL_USER_FOLDERS)
+
+        # Check every entry before modifying anything, so that the patch is applied entirely or not at all
+        for resource, sections in patch.items():
+            for owner_key, entries in sections.items():
+                section: dict = current_folders.get(resource, {}).get(owner_key, {})
+                for folder_id in entries:
+                    if folder_id not in section:
+                        logger_user_profile.error("Folder key not found for uid: %s, resource: %s, owner_key: %s, id: %s",
+                                                  uid, resource, owner_key, folder_id)
+                        raise RequestException(err.ERROR_FOLDER_KEY_NOT_FOUND.m, err.ERROR_FOLDER_KEY_NOT_FOUND)
+
+        for resource, sections in patch.items():
+            for owner_key, entries in sections.items():
+                section = current_folders[resource][owner_key]
+                for folder_id, entry in entries.items():
+                    if isinstance(section[folder_id], dict):
+                        section[folder_id]["display"] = entry["display"]
+                    else:
+                        section[folder_id] = {"display": entry["display"]}
+
+        self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, current_folders)
+        return current_folders
+
+    def update_folder_name(self, uid: str, resource: str, folder_id: str, name: str, owner_key: str = "SUBS") -> dict:
+        """
+        Set the user's own name for a folder key of the given owner section (a subscribed shared resource).
+
+        The name lives only in this user's folders column: the shared resource itself, its owner and its
+        other subscribers are left untouched. A bare boolean entry (legacy format) is turned into
+        ``{"display": <that boolean>, "name": name}``.
 
         :param uid: User unique identifier
         :type uid: str
         :param resource: Resource type - "CALENDAR" or "ADDRESSBOOKS"
         :type resource: str
-        :param folder_id: Unique id of the folder to update
+        :param folder_id: Unique id of the folder to rename
         :type folder_id: str
-        :param value: New boolean value to set
-        :type value: bool
+        :param name: New name for the folder, for this user only
+        :type name: str
+        :param owner_key: Owner section key holding folder_id, "SUBS" by default
+        :type owner_key: str
         :return: The updated folders dictionary
         :rtype: dict
-        :raises RequestException: If user profile not found or folder_id not found for this resource
+        :raises RequestException: If user profile not found or folder_id not found in that section
         :raises AggravatedException: If multiple user profiles found
         """
-        logger_user_profile.debug("Updating folder value for uid: %s, resource: %s, id: %s, value: %s",
-                                  uid, resource, folder_id, value)
+        logger_user_profile.debug("Updating folder name for uid: %s, resource: %s, owner_key: %s, id: %s",
+                                  uid, resource, owner_key, folder_id)
 
         current_folders = self._get_user_column(uid, tbl.COL_USER_FOLDERS)
+        section: dict = current_folders.get(resource, {}).get(owner_key, {})
 
-        for section in current_folders.get(resource, {}).values():
-            if folder_id in section:
-                section[folder_id] = value
-                self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, current_folders)
-                return current_folders
+        if folder_id not in section:
+            logger_user_profile.error("Folder key not found for uid: %s, resource: %s, owner_key: %s, id: %s",
+                                      uid, resource, owner_key, folder_id)
+            raise RequestException(err.ERROR_FOLDER_KEY_NOT_FOUND.m, err.ERROR_FOLDER_KEY_NOT_FOUND)
 
-        logger_user_profile.error("Folder key not found for uid: %s, resource: %s, id: %s", uid, resource, folder_id)
-        raise RequestException(err.ERROR_FOLDER_KEY_NOT_FOUND.m, err.ERROR_FOLDER_KEY_NOT_FOUND)
+        if isinstance(section[folder_id], dict):
+            section[folder_id]["name"] = name
+        else:
+            section[folder_id] = {"display": bool(section[folder_id]), "name": name}
+
+        self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, current_folders)
+        return current_folders
 
     def _get_user_column(self, uid: str, column: Column) -> Any:
         """
@@ -401,7 +474,30 @@ class ModuleUserProfile:
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_NAME_ENABLED or not self.user_module_settings.SOGO_D_IDENTITIES_ENABLED:
                 identity["name"] = user.cn
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED or not self.user_module_settings.SOGO_D_IDENTITIES_ENABLED:
-                identity["reply-to"] = user.mail
+                identity["replyTo"] = user.mail
+
+    @staticmethod
+    def _normalize_account_signatures(account: dict) -> None:
+        """
+        Convert the signatures of every identity of an account to the list format.
+        Signatures stored before the list format are a dict {name: content}: each one becomes
+        {"name": name, "content": content, "isDefault": False}. They are saved in the list
+        format the next time the identities are updated.
+        Directly modifies account dict
+
+        :param account: Main or external account, with its identities
+        :type account: dict
+        """
+        identity: dict
+        for identity in account.get("identities", None) or []:
+            signatures = identity.get("signatures", None)
+            if isinstance(signatures, dict):
+                identity["signatures"] = [
+                    {"name": name, "content": content, "isDefault": False}
+                    for name, content in signatures.items()
+                ]
+            elif signatures is None:
+                identity["signatures"] = []
 
     def list_accounts(self, user: User) -> list:
         """
@@ -421,6 +517,7 @@ class ModuleUserProfile:
 
         #Cleanup main account according to domain_settings restriction
         self._clean_main_account(user, main_account)
+        self._normalize_account_signatures(main_account)
 
         result = [{"id": "0", **main_account}]
 
@@ -432,6 +529,7 @@ class ModuleUserProfile:
                     account_data["mail_server"].pop("password")
                 if "password" in account_data["mail_outgoing"]:
                     account_data["mail_outgoing"].pop("password")
+                self._normalize_account_signatures(account_data)
                 result.append({"id": account_hash, **account_data})
 
         return result
@@ -455,6 +553,7 @@ class ModuleUserProfile:
         if account_id == "0":
             main_account: dict = self._get_user_column(user.uid, tbl.COL_USER_MAIN_ACCOUNT)
             self._clean_main_account(user, main_account)
+            self._normalize_account_signatures(main_account)
             return main_account
 
         # Otherwise, retrieve external account
@@ -464,24 +563,26 @@ class ModuleUserProfile:
             logger_user_profile.error("External account not found: %s for uid: %s", account_id, user.uid)
             raise RequestException(err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND.m, err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND)
 
-        return external_accounts[account_id]
+        external_account: dict = external_accounts[account_id]
+        self._normalize_account_signatures(external_account)
+        return external_account
 
     def _validate_signatures_size_for_one_identity(self, identity: dict, size_limit: int) -> None:
         """
         Check all signatures size for one identity
 
-        :param identity: identity dict
+        :param identity: identity dict, its signatures being a list of {name, content, isDefault}
         :type identity: dict
         :raises RequestException: If the size limit is exceded
         """
-        signatures: dict
-        if signatures := identity.get("signatures", {}):
-            for _, signature_value in signatures.items():
-                if isinstance(signature_value, str) and len(signature_value.encode('utf-8')) > size_limit:
-                    raise RequestException(
-                        err.ERROR_SIGNATURE_SIZE_EXCEEDED.m,
-                        err.ERROR_SIGNATURE_SIZE_EXCEEDED
-                    ) 
+        signature: dict
+        for signature in identity.get("signatures", None) or []:
+            content = signature.get("content", None)
+            if isinstance(content, str) and len(content.encode('utf-8')) > size_limit:
+                raise RequestException(
+                    err.ERROR_SIGNATURE_SIZE_EXCEEDED.m,
+                    err.ERROR_SIGNATURE_SIZE_EXCEEDED
+                )
 
     def _validate_signatures_size(self, identities: list[dict[str, Any]]) -> None:
         """Validate that all signatures in identities do not exceed the size limit (bytes).
@@ -593,6 +694,10 @@ class ModuleUserProfile:
         """
         logger_user_profile.debug("Updating external account %s for uid: %s", account_id, user.uid)
 
+        # Same signature size limit as when the account is created
+        if identities_list := account_data.get("identities", None):
+            self._validate_signatures_size(identities_list)
+
         all_external_accounts = self._get_user_column(user.uid, tbl.COL_USER_EXTERNAL_ACCOUNTS)
 
         if account_id not in all_external_accounts:
@@ -619,6 +724,7 @@ class ModuleUserProfile:
 
         # Partial update: merge with existing data, all_external_accounts, being a mutable dict, will be changed automatically
         merge_patch(account_data, external_account)
+        self._normalize_account_signatures(external_account)
 
         self._update_user_column(user.uid, tbl.COL_USER_EXTERNAL_ACCOUNTS.name, all_external_accounts)
 
@@ -691,8 +797,9 @@ class ModuleUserProfile:
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_NAME_ENABLED and \
                     identity["name"] != user.cn:
                 raise RequestException(err.ERROR_IDENTITIES_CUSTOM_NAME_FORBIDDEN.m, err.ERROR_IDENTITIES_CUSTOM_NAME_FORBIDDEN)
+            # replyTo is optional: an identity without one has no custom reply-to
             if not self.user_module_settings.SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED and \
-                    identity["reply-to"] != user.mail:
+                    identity.get("replyTo", None) not in (None, "", user.mail):
                 raise RequestException(err.ERROR_IDENTITIES_CUSTOM_REPLY_TO_FORBIDDEN.m, err.ERROR_IDENTITIES_CUSTOM_REPLY_TO_FORBIDDEN)
             if size_limit > 0:
                 self._validate_signatures_size_for_one_identity(identity, size_limit)
@@ -709,7 +816,7 @@ class ModuleUserProfile:
 
         # Partial update: merge with existing data
         merge_patch(account_data, main_account)
-
+        self._normalize_account_signatures(main_account)
 
         self._update_user_column(user.uid, tbl.COL_USER_MAIN_ACCOUNT.name, main_account)
 
@@ -743,6 +850,27 @@ class ModuleUserProfile:
         logger_user_profile.debug("Getting folders for uid: %s", uid)
 
         return self._get_user_column(uid, tbl.COL_USER_FOLDERS)
+
+    @staticmethod
+    def strip_folders_names(folders: dict) -> dict:
+        """
+        Return a copy of the folders structure without the personal ``name`` of its entries
+
+        :param folders: Folders dictionary containing CALENDAR and ADDRESSBOOKS structure
+        :type folders: dict
+        :return: Same structure where each entry only keeps its display toggle (and any other field but ``name``)
+        :rtype: dict
+        """
+        return {
+            resource: {
+                owner_key: {
+                    folder_id: {k: v for k, v in entry.items() if k != "name"} if isinstance(entry, dict) else entry
+                    for folder_id, entry in entries.items()
+                }
+                for owner_key, entries in sections.items()
+            }
+            for resource, sections in folders.items()
+        }
 
     def get_partial_user_preferences(self, uid:str, subparent:str) -> dict:
         """

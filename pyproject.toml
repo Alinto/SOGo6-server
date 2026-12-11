@@ -27,6 +27,7 @@ dependencies = [
     "icalendar",
     "marshmallow",
     "mysql-connector-python",
+    "packaging",
     "passlib[bcrypt] (>=1.9.6,<2.0.0)",
     "psycopg",
     "pydantic",
@@ -37,6 +38,7 @@ dependencies = [
     "requests",
     "sievelib",
     "yarl",
+    "pyotp (>=2.12.0,<3.0.0)",
 ]
 
 

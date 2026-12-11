@@ -28,7 +28,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
                     "mail": "sogo-tests1@example.org",
                     "name": "John Paul",
                     "replyTo": "sogo-tests1@example.org",
-                    "signatures": {}
+                    "signatures": []
                 }
                 ],
                 "receipts": {}
@@ -77,9 +77,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
                 "SOGO_U_TIME_FORMAT": "HH:mm"
             },
             "USER_MAIL_GENERAL_SETTINGS": {},
-            "USER_SECURITY": {
-                "SOGO_U_MFA_ENABLE": False
-            }
+            "USER_SECURITY": {}
             },
             "ui": {
             "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,

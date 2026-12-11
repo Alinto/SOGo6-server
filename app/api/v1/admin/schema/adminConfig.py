@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines  # mostly swagger examples of the settings
 from marshmallow import Schema, fields
 
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
@@ -114,7 +115,16 @@ class AdminConfigDefaultDomainGetSchema(ApiBaseResponse):
                     "SOGO_D_LOGIN_MFA_METHOD": [
                         "totp"
                     ],
-                    "SOGO_D_LOGIN_MFA_FORCE": False
+                    "SOGO_D_LOGIN_MFA_FORCE": False,
+                    "SOGO_D_LOGIN_MFA_TOTP_ISSUER": "SOGo",
+                    "SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES": 1,
+                    "SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES": 1,
+                    "SOGO_D_LOGIN_MFA_VERIFY_TTL": 300,
+                    "SOGO_D_LOGIN_MFA_ENROLL_TTL": 600,
+                    "SOGO_D_LOGIN_MFA_MAX_ATTEMPTS": 5,
+                    "SOGO_D_LOGIN_MFA_RL_USER_MAX": 10,
+                    "SOGO_D_LOGIN_MFA_RL_USER_WINDOW": 300,
+                    "SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX": 30
                 },
                 "USER_SOURCE": {
                     "us_french": {
@@ -247,7 +257,16 @@ class AdminConfigDefaultDomainPatchSchema(Schema):
                         "SOGO_D_LOGIN_MFA_METHOD": [
                             "totp"
                         ],
-                        "SOGO_D_LOGIN_MFA_FORCE": False
+                        "SOGO_D_LOGIN_MFA_FORCE": False,
+                        "SOGO_D_LOGIN_MFA_TOTP_ISSUER": "SOGo",
+                        "SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES": 1,
+                        "SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES": 1,
+                        "SOGO_D_LOGIN_MFA_VERIFY_TTL": 300,
+                        "SOGO_D_LOGIN_MFA_ENROLL_TTL": 600,
+                        "SOGO_D_LOGIN_MFA_MAX_ATTEMPTS": 5,
+                        "SOGO_D_LOGIN_MFA_RL_USER_MAX": 10,
+                        "SOGO_D_LOGIN_MFA_RL_USER_WINDOW": 300,
+                        "SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX": 30
                     },
                     "USER_SOURCE": {
                         "us_french": {
@@ -419,7 +438,16 @@ class AdminConfigDomainGetSchema(ApiBaseResponse):
                         "SOGO_D_LOGIN_MFA_METHOD": [
                             "totp"
                         ],
-                        "SOGO_D_LOGIN_MFA_FORCE": False
+                        "SOGO_D_LOGIN_MFA_FORCE": False,
+                        "SOGO_D_LOGIN_MFA_TOTP_ISSUER": "SOGo",
+                        "SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES": 1,
+                        "SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES": 1,
+                        "SOGO_D_LOGIN_MFA_VERIFY_TTL": 300,
+                        "SOGO_D_LOGIN_MFA_ENROLL_TTL": 600,
+                        "SOGO_D_LOGIN_MFA_MAX_ATTEMPTS": 5,
+                        "SOGO_D_LOGIN_MFA_RL_USER_MAX": 10,
+                        "SOGO_D_LOGIN_MFA_RL_USER_WINDOW": 300,
+                        "SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX": 30
                     },
                     "USER_SOURCE": {
                         "us_french": {
@@ -559,7 +587,16 @@ class AdminConfigDomainPostSchema(Schema):
                     "SOGO_D_LOGIN_MFA_METHOD": [
                         "totp"
                     ],
-                    "SOGO_D_LOGIN_MFA_FORCE": False
+                    "SOGO_D_LOGIN_MFA_FORCE": False,
+                    "SOGO_D_LOGIN_MFA_TOTP_ISSUER": "SOGo",
+                    "SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES": 1,
+                    "SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES": 1,
+                    "SOGO_D_LOGIN_MFA_VERIFY_TTL": 300,
+                    "SOGO_D_LOGIN_MFA_ENROLL_TTL": 600,
+                    "SOGO_D_LOGIN_MFA_MAX_ATTEMPTS": 5,
+                    "SOGO_D_LOGIN_MFA_RL_USER_MAX": 10,
+                    "SOGO_D_LOGIN_MFA_RL_USER_WINDOW": 300,
+                    "SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX": 30
                 },
                 "USER_SOURCE": {
                     "us_french": {
@@ -694,7 +731,16 @@ class AdminConfigDomainPatchSchema(Schema):
                     "SOGO_D_LOGIN_MFA_METHOD": [
                         "totp"
                     ],
-                    "SOGO_D_LOGIN_MFA_FORCE": False
+                    "SOGO_D_LOGIN_MFA_FORCE": False,
+                    "SOGO_D_LOGIN_MFA_TOTP_ISSUER": "SOGo",
+                    "SOGO_D_LOGIN_MFA_TOTP_PREVIOUS_CODES": 1,
+                    "SOGO_D_LOGIN_MFA_TOTP_NEXT_CODES": 1,
+                    "SOGO_D_LOGIN_MFA_VERIFY_TTL": 300,
+                    "SOGO_D_LOGIN_MFA_ENROLL_TTL": 600,
+                    "SOGO_D_LOGIN_MFA_MAX_ATTEMPTS": 5,
+                    "SOGO_D_LOGIN_MFA_RL_USER_MAX": 10,
+                    "SOGO_D_LOGIN_MFA_RL_USER_WINDOW": 300,
+                    "SOGO_D_LOGIN_MFA_RL_USER_DAILY_MAX": 30
                 },
                 "USER_SOURCE": {
                     "us_french": {
@@ -822,9 +868,6 @@ class AdminConfigUserDefaultGetSchema(ApiBaseResponse):
                     "SOGO_U_BROWSER_NOTIF": False,
                     "SOGO_U_EXT_AVATAR_ENABLED": False,
                     "SOGO_U_PROFILE_PICTURE": "default"
-                },
-                "USER_SECURITY": {
-                    "SOGO_U_MFA_ENABLE": False
                 }
             }
         }

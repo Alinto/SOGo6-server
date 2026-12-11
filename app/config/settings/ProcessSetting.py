@@ -115,6 +115,23 @@ class ProcessSetting(FlaskConfig):
     # served to external clients. Required behind a reverse proxy, where the host seen by Flask
     # differs from the public one. Empty: fall back to Flask's own external URL.
     SOGO_P_PUBLIC_BASE_URL: str = ""
+    # Number of trusted reverse proxies in front of SOGo (X-Forwarded-For hops to trust).
+    # 0: X-Forwarded-For is ignored and the client IP is the TCP peer. Must match the deployment:
+    # too low, every client has the IP of the proxy (per IP limits shared by everyone);
+    # too high, clients can spoof their IP.
+    SOGO_P_PROXY_FIX_X_FOR: int = Field(0, ge=0, le=5)
+
+    # --- MFA ---
+    # Key encrypting the MFA secrets (TOTP) stored in the database, at least 32 chars.
+    # Independent from SOGO_P_VOUCHER_SECRET, so the voucher secret can be rotated without
+    # losing the enrollments. Empty: derived from SOGO_P_VOUCHER_SECRET (development only).
+    SOGO_P_MFA_KEY: str = Field("", pattern=r"^$|^.{32,}$")
+    # Previous MFA keys, comma separated, only used to decrypt (key rotation without re-enrollment).
+    SOGO_P_MFA_KEY_PREVIOUS: str = ""
+    # Wrong MFA codes per client IP (IPv6: per /64) during SOGO_P_MFA_RL_IP_WINDOW, all domains together.
+    # Keep it high: a company behind one NAT shares one IP. The per user limit is the main protection.
+    SOGO_P_MFA_RL_IP_MAX: int = Field(200, ge=10)
+    SOGO_P_MFA_RL_IP_WINDOW: int = Field(300, ge=60, le=3600)
 
     # Agent (Celery) — broker and result backend reuse SOGO_P_REDIS_URL. Only the
     # process-wide settings are exposed here. Per-job settings (soft / hard timeout,

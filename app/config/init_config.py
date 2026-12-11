@@ -193,12 +193,14 @@ def init_worker() -> tuple[int, ClientRedis, ClientAgent]:
 
 def init_infra() -> tuple[ClientRedis, JobPersistency]:
     """
-    Check shared infrastructure (DB, Redis) and build the resources used by both
-    the Flask server and the agent worker. Raises ``AggravatedException`` if any
-    component is unreachable.
+    Check shared infrastructure (DB, Redis) and build the resources used by the agent
+    worker and beat. Raises ``AggravatedException`` if any component is unreachable.
+
+    The database is only checked: the server creates and updates it (``init_once``),
+    so this waits until the server is done.
     """
     init_module = ModuleInitSogo(process_config)
-    init_module.check_sogo_database()
+    init_module.wait_for_sogo_database()
     cache_client = init_module.get_cache()
     if init_module.errors:
         raise AggravatedException(f"Sogo cannot be initiated because: {init_module.errors}")
@@ -252,8 +254,21 @@ def init_get_user_domain_settings(user: User, default_domain_settings: dict) -> 
     :return: The merged domain settings for the user's domain
     :rtype: dict
     """
+    return init_get_domain_settings(user.domain, default_domain_settings)
+
+def init_get_domain_settings(domain: str, default_domain_settings: dict) -> dict:
+    """
+    Return the settings of a domain, merged on top of the default domain settings.
+
+    :param domain: The domain name, can be empty (domainless login)
+    :type domain: str
+    :param default_domain_settings: The default domain settings
+    :type default_domain_settings: dict
+    :return: The merged domain settings
+    :rtype: dict
+    """
     config_module = ModuleAdminConfig(process_config)
-    domain_diff = config_module.get_one_domain_setting_diff(user.domain)
+    domain_diff = config_module.get_one_domain_setting_diff(domain)
 
     merged = deepcopy(default_domain_settings)
     merge_patch(domain_diff, merged)

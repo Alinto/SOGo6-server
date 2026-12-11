@@ -23,6 +23,35 @@ SORT_FIELD_TO_ZSET: dict[str, str] = {
     cs.USER_DOMAIN:       cs.ZSET_USER_SESSIONS_DOMAIN,
 }
 
+#Values of these keys are never written in the logs (MFA secrets, pending enrollments, counters)
+_MASKED_KEY_PREFIXES: tuple[str, ...] = ("mfa:",)
+
+#Decrement a counter only if it still exists: a DECR on an expired counter would create it without TTL
+_LUA_DECR_IF_EXISTS = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+    return redis.call('DECR', KEYS[1])
+end
+return 0
+"""
+
+#Increment a field of a hash only if the hash still exists: HINCRBY would create it without TTL
+_LUA_HINCR_IF_EXISTS = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+    return redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
+end
+return false
+"""
+
+
+def _loggable(key: str, value: object) -> object:
+    """
+    Value to write in the logs for this key: masked for sensitive keys
+    """
+    if key.startswith(_MASKED_KEY_PREFIXES):
+        return "***"
+    return value
+
+
 # redis_logger = logging.getLogger("redis")
 # redis_logger.setLevel(logging.DEBUG)
 
@@ -33,7 +62,7 @@ class ClientRedis():
     #TODO fallback and timeout handling
 
 
-    def __init__(self, url_str:str, resp3: bool = True):
+    def __init__(self, url_str: str = "", resp3: bool = True, connection_pool: ConnectionPool | None = None):
         """
         Initialize the client.
         It's initiated with a url to avoid having a lof of parameters.
@@ -46,10 +75,22 @@ class ClientRedis():
 
         SOGo use json to serialize data. The library pickle is not safe as it will execute code.
 
-        :param redis_url: Url for redis
-        :type redis_url: str
+        With connection_pool, the client borrows its connection from this pool (see build_pool)
+        instead of opening its own: close() gives the connection back to the pool.
+
+        :param url_str: Url for redis, ignored if connection_pool is given
+        :type url_str: str
+        :param resp3: use RESP3 and the client side cache, ignored if connection_pool is given
+        :type resp3: bool
+        :param connection_pool: shared pool built by build_pool
+        :type connection_pool: ConnectionPool | None
         """
         super().__init__()
+
+        if connection_pool is not None:
+            self.redis = Redis(connection_pool=connection_pool)
+            self.cache = connection_pool.cache is not None
+            return
 
         redis_url = URL(url_str)
         redis_url = redis_url.update_query(decode_responses="Yes")
@@ -58,12 +99,40 @@ class ClientRedis():
             redis_url = redis_url.update_query(protocol=3)
             self.cache = True
             redis_connstring = str(redis_url)
-            logger_cache.info("Setting Redis client with cache for %s", redis_connstring)
+            logger_cache.info("Setting Redis client with cache for %s", redis_url.with_password(None).with_user(None))
             self.redis = Redis.from_url(redis_connstring, cache_config=CacheConfig())
         else:
             redis_connstring = str(redis_url)
-            logger_cache.info("Setting Redis client for %s", redis_connstring)
+            logger_cache.info("Setting Redis client for %s", redis_url.with_password(None).with_user(None))
             self.redis = Redis.from_url(redis_connstring)
+
+    @staticmethod
+    def build_pool(url_str: str, resp3: bool = True, client_cache: bool = True) -> ConnectionPool:
+        """
+        Build a connection pool, meant to be shared by all the clients of a worker process
+        (one TCP connection + AUTH + HELLO per pooled connection instead of per client).
+        The pool is thread safe and reconnects by itself after a fork.
+
+        :param url_str: Url for redis
+        :type url_str: str
+        :param resp3: use RESP3
+        :type resp3: bool
+        :param client_cache: enable the client side cache (only with RESP3).
+                             Keep it off for keys written by several workers and read right away
+                             (counters, MFA): the invalidation is asynchronous.
+        :type client_cache: bool
+        :return: the pool
+        :rtype: ConnectionPool
+        """
+        redis_url = URL(url_str).update_query(decode_responses="Yes")
+        kwargs: dict = {}
+        if resp3:
+            redis_url = redis_url.update_query(protocol=3)
+            if client_cache:
+                kwargs["cache_config"] = CacheConfig()
+        logger_cache.info("Setting Redis connection pool for %s (client cache: %s)",
+                          redis_url.with_password(None).with_user(None), bool(kwargs))
+        return ConnectionPool.from_url(str(redis_url), **kwargs)
 
     def ping(self) -> None:
         """
@@ -118,7 +187,7 @@ class ClientRedis():
             logger_cache.info("Key '%s' already exists (nx=True), not set", key)
             return False
 
-        logger_cache.info("Set cached value '%s' for key '%s'", value, key)
+        logger_cache.info("Set cached value '%s' for key '%s'", _loggable(key, value), key)
         return True
 
     def get(self, key: str, expected_type: Type[str]|Type[list]|Type[dict]) -> str|list|dict|None:
@@ -137,7 +206,7 @@ class ClientRedis():
 
         result_str = cast(str|None, self.redis.get(key))
         if result_str is not None:
-            logger_cache.info("Get cached value '%s' for key '%s'", result_str, key)
+            logger_cache.info("Get cached value '%s' for key '%s'", _loggable(key, result_str), key)
             #If we expect a string directly return it
             if expected_type == str:
                 return result_str
@@ -197,10 +266,15 @@ class ClientRedis():
         :type ttl: int
         """
         logger_cache.info("Hashset cached for key '%s'", key)
-        self.redis.hset(key, mapping=data)
         if ttl > 0:
-            self.redis.expire(key, ttl)
-        logger_cache.info("Hashset cached value '%s' for key '%s'", data, key)
+            #HSET and EXPIRE in one transaction: never a hash without TTL
+            pipe = self.redis.pipeline(transaction=True)
+            pipe.hset(key, mapping=data)
+            pipe.expire(key, ttl)
+            pipe.execute()
+        else:
+            self.redis.hset(key, mapping=data)
+        logger_cache.info("Hashset cached value '%s' for key '%s'", _loggable(key, data), key)
         return True
 
     def hashget(self, key:str) -> dict|None:
@@ -215,11 +289,89 @@ class ClientRedis():
         logger_cache.info("Hashget cached for key '%s'", key)
         ret = cast(dict|None, self.redis.hgetall(key))
         if ret:
-            logger_cache.info("Hashget cached value '%s' for key '%s'", ret, key)
+            logger_cache.info("Hashget cached value '%s' for key '%s'", _loggable(key, ret), key)
         else:
             logger_cache.info("Hashget no cached value for key '%s'", key)
         return ret
 
+
+    def hash_incr(self, key: str, field: str, amount: int = 1) -> int:
+        """
+        Atomically increment an integer field of a hash (HINCRBY).
+        The field is created with 0 before incrementing if missing.
+
+        :param key: key of the hash
+        :type key: str
+        :param field: field of the hash to increment
+        :type field: str
+        :param amount: value to add, defaults to 1
+        :type amount: int
+        :return: the new value of the field
+        :rtype: int
+        """
+        ret = cast(int, self.redis.hincrby(key, field, amount))
+        logger_cache.info("Hash field '%s' of key '%s' incremented to %s", field, key, ret)
+        return ret
+
+    def hash_incr_if_exists(self, key: str, field: str, amount: int = 1) -> int | None:
+        """
+        Atomically increment an integer field of a hash, only if the hash exists.
+        Unlike hash_incr, never creates a hash (which would have no TTL).
+
+        :param key: key of the hash
+        :type key: str
+        :param field: field of the hash to increment
+        :type field: str
+        :param amount: value to add, defaults to 1
+        :type amount: int
+        :return: the new value of the field, None if the hash does not exist
+        :rtype: int | None
+        """
+        ret = self.redis.eval(_LUA_HINCR_IF_EXISTS, 1, key, field, amount)  # type: ignore [no-untyped-call]
+        if ret is None:
+            logger_cache.info("Hash '%s' does not exist, field '%s' not incremented", key, field)
+            return None
+        logger_cache.info("Hash field '%s' of key '%s' incremented to %s", field, key, ret)
+        return int(cast(int, ret))
+
+    def incr(self, key: str, ttl: int) -> int:
+        """
+        Atomically increment a counter. The TTL is only set when the counter is created,
+        so the counter lives for a fixed window starting at the first increment.
+
+        SET NX EX and INCR are sent in one transaction: the counter can never exist without TTL
+        (a counter without TTL would block the user forever).
+
+        :param key: key of the counter
+        :type key: str
+        :param ttl: time to live of the counter, in seconds, set at creation
+        :type ttl: int
+        :raises BugException: ttl below 1
+        :return: the new value of the counter
+        :rtype: int
+        """
+        if ttl < 1:
+            logger_cache.error("TTL for redis is below 1: %s", ttl)
+            raise BugException(f"TTL for redis is below 1: {ttl}", err.ERROR_CACHE_TTL_BELOW_0)
+        pipe = self.redis.pipeline(transaction=True)
+        pipe.set(key, 0, ex=ttl, nx=True)
+        pipe.incr(key)
+        ret = int(pipe.execute()[1])
+        logger_cache.info("Counter '%s' incremented to %s", key, ret)
+        return ret
+
+    def decr_if_exists(self, key: str) -> int:
+        """
+        Atomically decrement a counter, only if it still exists (never creates a counter without TTL)
+
+        :param key: key of the counter
+        :type key: str
+        :return: the new value of the counter, 0 if it does not exist
+        :rtype: int
+        """
+        ret = int(cast(int, self.redis.eval(_LUA_DECR_IF_EXISTS, 1, key)))  # type: ignore [no-untyped-call]
+        logger_cache.info("Counter '%s' decremented to %s", key, ret)
+        return ret
 
     # -- Sorted-set helpers --------------------------------------------------
 
@@ -452,7 +604,7 @@ class ClientRedis():
         return ret
 
 
-    def revoke_user_sessions_by_uid(self, uids: list[str]) -> int:
+    def revoke_user_sessions_by_uid(self, uids: list[str], exclude_keys: list[str] | None = None) -> int:
         """
         Revoke all cache sessions that belong to the given UIDs.
         Not using delete because we need to remove the session keys from the sorted-set indexes as well.
@@ -464,10 +616,13 @@ class ClientRedis():
 
         :param uids: list of user UIDs whose sessions must be revoked
         :type uids: list[str]
+        :param exclude_keys: session keys to keep (e.g. the current session of the user)
+        :type exclude_keys: list[str] | None
         :return: number of session hashes deleted
         :rtype: int
         """
         uid_set = set(uids)
+        excluded = set(exclude_keys or [])
 
         # Retrieve all session keys from the activity sorted-set (canonical index)
         all_keys: list[str] = cast(
@@ -489,7 +644,7 @@ class ClientRedis():
         keys_to_revoke: list[str] = [
             key
             for key, uid_val in zip(all_keys, uid_values)
-            if uid_val in uid_set
+            if uid_val in uid_set and key not in excluded
         ]
 
         if not keys_to_revoke:
@@ -607,6 +762,6 @@ class ClientRedis():
 
     def close(self) -> None:
         """
-        _summary_
+        Close the client. With a shared pool, the connection goes back to the pool.
         """
         self.redis.close()

@@ -15,6 +15,7 @@ from app.manager.mail.ClientImap import (
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
 from app.utils import errors as err
+from app.utils.strings import encode_imap_tag
 from app.utils.constants import (
     USER_CAN_VIEW_FOLDER, USER_CAN_READ_MAILS, USER_CAN_MARK_MAILS_READ,
     USER_CAN_INSERT_MAILS, USER_CAN_POST_MAILS, USER_CAN_CREATE_SUBFOLDERS,
@@ -468,6 +469,46 @@ class TestLogin:
 
         assert client.auth_mech == "login"
         assert fake_conn.logged_in is True
+
+    def test_login_reads_capabilities_from_login_response(self):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.state = "NONAUTH"
+        client = make_client()
+        client.connection = fake_conn
+
+        with mock.patch.object(client, "namespace"):
+            client.login("user@example.com", "password")
+
+        assert client.capabilities == {"IMAP4rev1", "LIST-EXTENDED", "LIST-STATUS", "ACL"}
+        assert client.supports_move is False
+
+    def test_login_python_3_14_capabilities_workaround_gives_a_set(self):
+        """CAPABILITY missing from response() but present in the login data (python 3.14.7 issue)."""
+        fake_conn = FakeIMAPConnection()
+        fake_conn.state = "NONAUTH"
+        fake_conn.login = lambda u, p: ("OK", [b"[CAPABILITY IMAP4rev1 MOVE ACL] Logged in"])
+        fake_conn.response = lambda name: ("OK", [None])
+        client = make_client()
+        client.connection = fake_conn
+
+        with mock.patch.object(client, "namespace"):
+            client.login("user@example.com", "password")
+
+        assert client.capabilities == {"IMAP4rev1", "MOVE", "ACL"}
+        assert client.supports_move is True
+
+    def test_login_asks_capabilities_when_not_sent_with_login(self):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.state = "NONAUTH"
+        fake_conn.response = lambda name: ("OK", [None])
+        fake_conn.capability = lambda: ("OK", [b"IMAP4rev1 MOVE"])
+        client = make_client()
+        client.connection = fake_conn
+
+        with mock.patch.object(client, "namespace"):
+            client.login("user@example.com", "password")
+
+        assert client.supports_move is True
 
     def test_login_invalid_credentials_raises(self):
         fake_conn = FakeIMAPConnection()
@@ -1229,7 +1270,31 @@ class TestFetchAllMails:
         client = authenticated_client(fake_conn)
 
         list(client.fetch_all_mails_with_content("INBOX", number_of_mails=10, offset=0))
-        assert captured_criteria == ["NOT DELETED"]
+        assert captured_criteria == ["(NOT DELETED)"]
+
+    def test_search_params_are_sent_as_search_criteria(self):
+        """Filters (search_params) are part of the IMAP SEARCH, so the count and the page
+        only hold matching mails."""
+        fake_conn = FakeIMAPConnection()
+        fake_conn.select_response = ("OK", [b"5"])
+        captured_criteria = []
+        original_uid = fake_conn.uid
+
+        def tracking_uid(command, *args):
+            if command == "SEARCH":
+                captured_criteria.append(args[0])
+            return original_uid(command, *args)
+
+        fake_conn.uid = tracking_uid
+        client = authenticated_client(fake_conn)
+
+        list(client.fetch_all_mails_with_content("INBOX", number_of_mails=10, offset=0,
+                                                 search_params={"is_read": False, "has_attachment": True}))
+        assert len(captured_criteria) == 1
+        criteria = captured_criteria[0]
+        assert criteria.startswith('(NOT DELETED UNSEEN ')
+        for content_type in ("multipart/mixed", "text/calendar", "application/ics"):
+            assert f'HEADER Content-Type "{content_type}"' in criteria
 
     def test_pagination_does_not_short_change_page_when_filtering(self):
         """A page must contain up to number_of_mails matching mails: the filter is
@@ -1402,6 +1467,124 @@ class TestDeleteMailsByUid:
             store_call_args = mock_uid.call_args_list[1][0]
             assert store_call_args[0] == "STORE"
             assert store_call_args[1] == "100,101,102"
+
+
+class TestDeleteMailsByUidMove:
+    """Delete to Trash must use an atomic UID MOVE when the server supports it (RFC 6851).
+
+    COPY + STORE \\Deleted + EXPUNGE is not atomic: on servers sharing one object (and one set
+    of flags) between mailboxes (e.g. Stalwart), \\Deleted also lands on the Trash copy, and a
+    client expunging Trash before the source is expunged makes the deleted mail come back.
+    """
+
+    @staticmethod
+    def _client(capabilities):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.select_response = ("OK", [b"3"])
+        fake_conn.uid_response = ("OK", [b""])
+        fake_conn.expunge_response = ("OK", [b""])
+        client = authenticated_client(fake_conn)
+        client.capabilities = set(capabilities)
+        return client, fake_conn
+
+    def test_move_to_trash_uses_uid_move_when_supported(self):
+        client, fake_conn = self._client({"IMAP4rev1", "MOVE"})
+        with mock.patch.object(fake_conn, "uid", wraps=fake_conn.uid) as mock_uid, \
+             mock.patch.object(fake_conn, "expunge", wraps=fake_conn.expunge) as mock_expunge:
+            client.delete_mails_by_uid("INBOX", ["100", "101"], move_to_trash=True, permanently=True)
+        mock_uid.assert_called_once()
+        assert mock_uid.call_args[0] == ("MOVE", "100,101", '"Trash"')
+        mock_expunge.assert_not_called()
+
+    def test_move_to_trash_falls_back_to_copy_store_expunge(self):
+        client, fake_conn = self._client({"IMAP4rev1"})
+        with mock.patch.object(fake_conn, "uid", wraps=fake_conn.uid) as mock_uid, \
+             mock.patch.object(fake_conn, "expunge", wraps=fake_conn.expunge) as mock_expunge:
+            client.delete_mails_by_uid("INBOX", ["100", "101"], move_to_trash=True, permanently=True)
+        assert [c[0][0] for c in mock_uid.call_args_list] == ["COPY", "STORE"]
+        mock_expunge.assert_called_once()
+
+    def test_move_to_trash_creates_missing_trash_and_retries(self):
+        client, fake_conn = self._client({"IMAP4rev1", "MOVE"})
+        responses = iter([("NO", [b"[TRYCREATE] Mailbox doesn't exist: Trash"]), ("OK", [b""])])
+        with mock.patch.object(fake_conn, "uid", side_effect=lambda *a, **k: next(responses)) as mock_uid:
+            client.delete_mails_by_uid("INBOX", "100", move_to_trash=True, permanently=True)
+        assert [c[0][0] for c in mock_uid.call_args_list] == ["MOVE", "MOVE"]
+        assert '"Trash"' in fake_conn.folders
+
+    def test_move_to_trash_only_keeps_flagged_source_even_with_move(self):
+        """MOVE_TO_TRASH_ONLY keeps the source mail flagged Deleted: no MOVE, no expunge."""
+        client, fake_conn = self._client({"IMAP4rev1", "MOVE"})
+        with mock.patch.object(fake_conn, "uid", wraps=fake_conn.uid) as mock_uid, \
+             mock.patch.object(fake_conn, "expunge", wraps=fake_conn.expunge) as mock_expunge:
+            client.delete_mails_by_uid("INBOX", "100", move_to_trash=True, permanently=False)
+        assert [c[0][0] for c in mock_uid.call_args_list] == ["COPY", "STORE"]
+        mock_expunge.assert_not_called()
+
+    @pytest.mark.parametrize("capabilities", [{"IMAP4rev1", "MOVE"}, {"IMAP4rev1"}])
+    def test_delete_inside_trash_does_not_move_to_itself(self, capabilities):
+        client, fake_conn = self._client(capabilities)
+        with mock.patch.object(fake_conn, "uid", wraps=fake_conn.uid) as mock_uid, \
+             mock.patch.object(fake_conn, "expunge", wraps=fake_conn.expunge) as mock_expunge:
+            client.delete_mails_by_uid("Trash", "100", move_to_trash=True, permanently=True)
+        assert [c[0][0] for c in mock_uid.call_args_list] == ["STORE"]
+        mock_expunge.assert_called_once()
+
+
+# ===========================================================================
+# Tests: move_mail_to_mailbox
+# ===========================================================================
+
+class TestMoveMailToMailbox:
+    @staticmethod
+    def _client(capabilities):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.select_response = ("OK", [b"3"])
+        fake_conn.uid_response = ("OK", [b""])
+        fake_conn.expunge_response = ("OK", [b""])
+        client = authenticated_client(fake_conn)
+        client.capabilities = set(capabilities)
+        return client, fake_conn
+
+    def test_uses_uid_move_when_supported(self):
+        client, fake_conn = self._client({"IMAP4rev1", "MOVE"})
+        with mock.patch.object(fake_conn, "uid", wraps=fake_conn.uid) as mock_uid, \
+             mock.patch.object(fake_conn, "expunge", wraps=fake_conn.expunge) as mock_expunge:
+            client.move_mail_to_mailbox("INBOX", "1:4391", "Archive")
+        mock_uid.assert_called_once()
+        assert mock_uid.call_args[0] == ("MOVE", "1:4391", '"Archive"')
+        mock_expunge.assert_not_called()
+        assert fake_conn.selected_mailbox == '"INBOX"'
+
+    def test_falls_back_to_copy_store_expunge(self):
+        client, fake_conn = self._client({"IMAP4rev1"})
+        with mock.patch.object(fake_conn, "uid", wraps=fake_conn.uid) as mock_uid, \
+             mock.patch.object(fake_conn, "expunge", wraps=fake_conn.expunge) as mock_expunge:
+            client.move_mail_to_mailbox("INBOX", ["100", "101"], "Archive")
+        calls = [c[0] for c in mock_uid.call_args_list]
+        assert calls[0] == ("COPY", "100,101", '"Archive"')
+        assert calls[1][0:2] == ("STORE", "100,101")
+        mock_expunge.assert_called_once()
+
+    def test_move_error_raises(self):
+        client, fake_conn = self._client({"IMAP4rev1", "MOVE"})
+        fake_conn.uid_response = ("NO", [b"Permission denied"])
+        with pytest.raises(RequestException) as exc_info:
+            client.move_mail_to_mailbox("INBOX", "100", "Archive")
+        assert exc_info.value.error == err.ERROR_IMAP_FAILED
+
+    def test_move_to_missing_normal_folder_raises_not_found(self):
+        client, fake_conn = self._client({"IMAP4rev1", "MOVE"})
+        fake_conn.uid_response = ("NO", [b"[TRYCREATE] Mailbox doesn't exist: Archive"])
+        with pytest.raises(RequestException) as exc_info:
+            client.move_mail_to_mailbox("INBOX", "100", "Archive")
+        assert exc_info.value.error == err.ERROR_FOLDER_NAME_NOT_FOUND
+
+    def test_not_authenticated_raises(self):
+        client = make_client()
+        client.connection = None
+        with pytest.raises(BugException):
+            client.move_mail_to_mailbox("INBOX", "100", "Archive")
 
 
 # ===========================================================================
@@ -1900,14 +2083,32 @@ class TestListFolders:
 # ===========================================================================
 
 class TestGetAllTags:
-    def test_get_all_tags_returns_all_flags(self):
+    def test_get_all_tags_excludes_system_flags(self):
         fake_conn = FakeIMAPConnection()
         fake_conn.list_response = ("OK", [b'(\\HasNoChildren) "." "INBOX"'])
         fake_conn.flags_response = ("OK", [b'(\\Answered \\Flagged \\Deleted \\Seen \\Draft Urgent Projet-X)'])
         client = authenticated_client(fake_conn)
 
         tags = client.get_all_tags()
-        assert tags == {"\\Answered", "\\Flagged", "\\Deleted", "\\Seen", "\\Draft", "Urgent", "Projet-X"}
+        assert tags == {"Urgent", "Projet-X"}
+
+    def test_get_all_tags_excludes_system_flags_case_insensitively(self):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.list_response = ("OK", [b'(\\HasNoChildren) "." "INBOX"'])
+        fake_conn.flags_response = ("OK", [b'(\\seen \\FLAGGED \\deleted Urgent)'])
+        client = authenticated_client(fake_conn)
+
+        tags = client.get_all_tags()
+        assert tags == {"Urgent"}
+
+    def test_get_all_tags_keeps_other_backslash_flags(self):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.list_response = ("OK", [b'(\\HasNoChildren) "." "INBOX"'])
+        fake_conn.flags_response = ("OK", [b'(\\Seen $Forwarded Urgent)'])
+        client = authenticated_client(fake_conn)
+
+        tags = client.get_all_tags()
+        assert tags == {"$Forwarded", "Urgent"}
 
     def test_get_all_tags_unions_across_folders(self):
         fake_conn = FakeIMAPConnection()
@@ -1919,7 +2120,7 @@ class TestGetAllTags:
         client = authenticated_client(fake_conn)
 
         tags = client.get_all_tags()
-        assert tags == {"\\Seen", "Urgent"}
+        assert tags == {"Urgent"}
 
     def test_get_all_tags_skips_unselectable_folders(self):
         fake_conn = FakeIMAPConnection()
@@ -2086,6 +2287,24 @@ class TestFetchAllMailsWithoutContent:
         assert captured_criteria == ["ALL"]
         assert results[0] == {"nb_mails": 1}
 
+    def test_search_params_with_deleted_true_are_sent_as_search_criteria(self):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.select_response = ("OK", [b"5"])
+        captured_criteria = []
+        original_uid = fake_conn.uid
+
+        def tracking_uid(command, *args):
+            if command == "SEARCH":
+                captured_criteria.append(args[0])
+            return original_uid(command, *args)
+
+        fake_conn.uid = tracking_uid
+        client = authenticated_client(fake_conn)
+
+        list(client.fetch_all_mails_without_content("INBOX", number_of_mails=10, offset=0, deleted=True,
+                                                    search_params={"is_read": True, "is_flagged": True}))
+        assert captured_criteria == ["(SEEN FLAGGED)"]
+
     def test_empty_search_result_yields_only_count(self):
         fake_conn = FakeIMAPConnection()
         fake_conn.select_response = ("OK", [b"0"])
@@ -2128,6 +2347,31 @@ class TestFetchAttachment:
         client.connection = None
         with pytest.raises(BugException):
             client.fetch_attachment("INBOX", "100", "file.txt")
+
+    @staticmethod
+    def _client_returning(raw_mail: bytes) -> ClientImap:
+        client = authenticated_client(mock.MagicMock())
+        client.select_mailbox = mock.MagicMock()
+        client._exec_imap4_method = mock.MagicMock(return_value=(True, [(b"1 (RFC822 {1}", raw_mail)]))
+        return client
+
+    def test_fetch_attachment_invitation_without_filename(self):
+        raw_mail = (b"Subject: Invitation\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n"
+                    b"BEGIN:VCALENDAR\r\nUID:e34b3139-0bc6\r\nEND:VCALENDAR\r\n")
+        payload, content_type = self._client_returning(raw_mail).fetch_attachment("INBOX", "148", "e34b3139-0bc6.ics")
+        assert payload.startswith(b"BEGIN:VCALENDAR")
+        assert content_type == "text/calendar"
+
+    def test_fetch_attachment_invitation_name_on_mail_without_calendar_raises(self):
+        raw_mail = b"Subject: Hello\r\nContent-Type: text/plain\r\n\r\nHello\r\n"
+        with pytest.raises(RequestException):
+            self._client_returning(raw_mail).fetch_attachment("INBOX", "148", "e34b3139-0bc6.ics")
+
+    def test_fetch_attachment_other_uid_on_invitation_raises(self):
+        raw_mail = (b"Subject: Invitation\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n"
+                    b"BEGIN:VCALENDAR\r\nUID:e34b3139-0bc6\r\nEND:VCALENDAR\r\n")
+        with pytest.raises(RequestException):
+            self._client_returning(raw_mail).fetch_attachment("INBOX", "148", "other-uid.ics")
 
 
 # ===========================================================================
@@ -2331,6 +2575,49 @@ class TestBuildSearchCriteria:
             {"bcc": ["a@b.com", "c@d.com"]}, deleted=False
         )
         assert criteria == '(NOT DELETED (OR BCC "a@b.com" BCC "c@d.com"))'
+
+    def test_labels_with_and_operator_require_every_label(self):
+        client = make_client()
+        criteria = client.build_search_criteria(
+            {"labels": ["tutu", "toto", "tata"]}, deleted=False
+        )
+        assert criteria == '(NOT DELETED (KEYWORD "tutu" KEYWORD "toto" KEYWORD "tata"))'
+
+    def test_labels_with_or_operator_match_any_label(self):
+        client = make_client()
+        criteria = client.build_search_criteria(
+            {"operator": "OR", "labels": ["tutu", "toto", "tata"]}, deleted=False
+        )
+        assert criteria == (
+            '(NOT DELETED (OR KEYWORD "tutu" (OR KEYWORD "toto" KEYWORD "tata")))'
+        )
+
+    def test_labels_with_or_operator_and_text_match_any_criterion(self):
+        client = make_client()
+        criteria = client.build_search_criteria(
+            {"operator": "OR", "labels": ["tutu", "toto", "tata"], "text": "contrat urgent"},
+            deleted=False,
+        )
+        assert criteria == (
+            '(NOT DELETED OR TEXT "contrat urgent" '
+            '(OR KEYWORD "tutu" (OR KEYWORD "toto" KEYWORD "tata")))'
+        )
+
+    def test_single_label_has_no_group(self):
+        client = make_client()
+        for operator in ("AND", "OR"):
+            criteria = client.build_search_criteria(
+                {"operator": operator, "labels": ["tutu"]}, deleted=False
+            )
+            assert criteria == '(NOT DELETED KEYWORD "tutu")'
+
+    def test_labels_are_encoded_like_stored_tags(self):
+        client = make_client()
+        criteria = client.build_search_criteria(
+            {"labels": ["très urgent"]}, deleted=False
+        )
+        assert criteria == f'(NOT DELETED KEYWORD "{encode_imap_tag("très urgent")}")'
+        assert "très urgent" not in criteria
 
     def test_no_user_criteria_and_deleted_true_returns_all(self):
         client = make_client()
