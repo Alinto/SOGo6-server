@@ -40,7 +40,7 @@ def _build_interface(subs=None):
     inter._user_source_module = MagicMock()
     inter._user_source_module.list_user_sources.return_value = []
     inter._user_source_module.get_user_source_by_uid.return_value = {}
-    inter._user_module_settings = MagicMock(SOGO_D_AUTOCOMPLETION_MIN_LEN=2)
+    inter._user_module_settings = MagicMock(SOGO_D_AUTOCOMPLETION_MIN_LEN=2, SOGO_D_AUTOCOMPLETION_LIMIT=25)
     inter._user_domain_settings = MagicMock()
     inter._user_module = MagicMock()
     inter._share_targets = {}

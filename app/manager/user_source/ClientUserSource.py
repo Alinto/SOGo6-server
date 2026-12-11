@@ -74,11 +74,17 @@ class ClientUserSource(metaclass=ABCMeta):
         logger.error("Method 'get_user_info' of ClientUserSource must be implemented by the children %s", type(self).__name__)
         raise NotImplementedError
 
-    def search_user(self, search:str, extra_condition:Condition, limit:int, offset:int, sort:str, order:str, username:str, domain:str, password:str) -> Generator[dict[str, list[str]]]:
+    def search_user(self, search:str, extra_condition:Condition, limit:int, offset:int, sort:str, order:str, username:str, domain:str, password:str,
+                    with_total: bool = True) -> Generator[dict[str, list[str]]]:
         """
-        First yield the total number of records
+        First yield the total number of records: {"total": n}, or {"total": None} when with_total is False
         Then yield user dict by user dict
         Search a user for autcompletion
+
+        :param sort: Field to sort by ("" for no sort); a source may not support sorting
+        :param order: "asc" or "desc"
+        :param with_total: Count every matching record for the first yield. Pass False when the total
+            is not used (autocompletion): counting is the costly part of the search on a large source.
 
         :param search: String to search
         :type search: str

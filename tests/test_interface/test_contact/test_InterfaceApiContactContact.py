@@ -5,7 +5,6 @@ from app.auth.User import User
 from app.interface.contact.InterfaceApiContactContact import InterfaceApiContactContact
 from app.module.contact.ModuleContact import ModuleContact
 from app.module.contact.model.CardAddressBook import CardAddressBook
-from app.module.contact.ContactConst import AUTOCOMPLETE_DEFAULT_LIMIT
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardEmail import CardEmail
 from app.module.contact.model.enums.CardSourceType import CardSourceType
@@ -55,7 +54,7 @@ def _build_interface(subs=None):
     inter._list_serializer = CardListSerializerDict()
     inter._lists_serializer = CardListsSerializerList()
     inter._list_deserializer = CardListDeserializerDict()
-    inter._user_module_settings = MagicMock(SOGO_D_AUTOCOMPLETION_MIN_LEN=2)
+    inter._user_module_settings = MagicMock(SOGO_D_AUTOCOMPLETION_MIN_LEN=2, SOGO_D_AUTOCOMPLETION_LIMIT=25)
     inter._user_domain_settings = MagicMock()
     return inter
 
@@ -291,8 +290,8 @@ def test_autocomplete_returns_one_suggestion_per_email_plus_lists():
                                 "list_key": "l1", "member_count": 1,
                                 "members": [{"contact_key": "c1", "name": "Carol", "email": "carol@x.com"}],
                                 "address_book": {"key": "ab1", "name": "Personal"}}
-        assert inter.module.get_contacts.call_args.kwargs["limit"] == AUTOCOMPLETE_DEFAULT_LIMIT
-        assert inter.module.search_all_lists.call_args.kwargs["limit"] == AUTOCOMPLETE_DEFAULT_LIMIT
+        assert inter.module.get_contacts.call_args.kwargs["limit"] == 25
+        assert inter.module.search_all_lists.call_args.kwargs["limit"] == 25
 
 
 def test_autocomplete_below_min_length_returns_empty_without_querying():

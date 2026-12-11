@@ -483,9 +483,13 @@ class ClientLdap(ClientUserSource):
                     order:str,
                     username:str,
                     domain:str,
-                    password:str) -> Generator[dict[str, list[str]]]:
+                    password:str,
+                    with_total: bool = True) -> Generator[dict[str, list[str]]]:
         """
         Search users for autocompletion, max 100 entries
+
+        sort/order and with_total are not used yet: every match is fetched to compute the total
+        and the offset (no paged search), so the total comes for free.
 
         :param search: String to search
         :type search: str

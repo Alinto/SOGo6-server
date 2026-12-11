@@ -12,7 +12,6 @@ from app.config.settings.DomainSettings import (
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareContact import FULL_MODIFY_RIGHTS, ShareContact
 from app.module.auth.ModuleUserSource import ModuleUserSource
-from app.module.contact.ContactConst import AUTOCOMPLETE_DEFAULT_LIMIT
 from app.module.contact.ModuleContact import ModuleContact
 from app.module.contact.jobs.ContactJobKind import ContactJobKind
 from app.module.contact.model.CardAddressBook import CardAddressBook
@@ -456,8 +455,8 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
 
         Below the domain's autocompletion minimum length the result is an empty list rather than an
         error (standard autocomplete behaviour). The search spans all the user's address books (and
-        the directory once ContactSourceDirectory is wired); contacts and lists are each capped at
-        AUTOCOMPLETE_DEFAULT_LIMIT. A list surfaces as a suggestion carrying its member_count instead
+        the directory once ContactSourceDirectory is wired); contacts, lists and global address books are each capped at
+        the domain's SOGO_D_AUTOCOMPLETION_LIMIT. A list surfaces as a suggestion carrying its member_count instead
         of an email address.
 
         :param query: Partial name or email typed by the user.
@@ -467,13 +466,15 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             if len(query.strip()) < self._user_module_settings.SOGO_D_AUTOCOMPLETION_MIN_LEN:
                 return create_api_base_response({"suggestions": []})
             
+            limit: int = self._user_module_settings.SOGO_D_AUTOCOMPLETION_LIMIT
+
             #Personnal AddressBooks (owned + subscribed shared ones)
-            contacts, _ = self.module.get_contacts(self.user, search=query, limit=AUTOCOMPLETE_DEFAULT_LIMIT, resolve_images=False)
-            lists = self.module.search_all_lists(self.user, search=query, limit=AUTOCOMPLETE_DEFAULT_LIMIT)
+            contacts, _ = self.module.get_contacts(self.user, search=query, limit=limit, resolve_images=False)
+            lists = self.module.search_all_lists(self.user, search=query, limit=limit)
 
             #Global AddressBooks
             module_us = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
-            gab = module_us.search_for_all_us(search=query, user=self.user, limit=AUTOCOMPLETE_DEFAULT_LIMIT)
+            gab = module_us.search_for_all_us(search=query, user=self.user, limit=limit)
             
             suggestions: list[dict[str, Any]] = (
                 self._gab_autocomplete_serializer.serialize(gab)
@@ -490,8 +491,8 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
 
         Below the domain's autocompletion minimum length the result is an empty list rather than an
         error (standard autocomplete behaviour). The search spans all the user's address books (and
-        the directory once ContactSourceDirectory is wired); contacts and lists are each capped at
-        AUTOCOMPLETE_DEFAULT_LIMIT. A list surfaces as a suggestion carrying its member_count instead
+        the directory once ContactSourceDirectory is wired); contacts, lists and global address books are each capped at
+        the domain's SOGO_D_AUTOCOMPLETION_LIMIT. A list surfaces as a suggestion carrying its member_count instead
         of an email address.
 
         :param query: Partial name or email typed by the user.
@@ -503,7 +504,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
 
             #Global AddressBooks
             module_us = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
-            gab = module_us.search_for_all_us(search=query, user=self.user, limit=AUTOCOMPLETE_DEFAULT_LIMIT)
+            gab = module_us.search_for_all_us(search=query, user=self.user, limit=self._user_module_settings.SOGO_D_AUTOCOMPLETION_LIMIT)
 
             suggestions: list[dict[str, Any]] = (
                 self._gab_autocomplete_serializer.serialize(gab)
