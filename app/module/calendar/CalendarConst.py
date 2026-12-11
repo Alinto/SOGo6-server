@@ -106,14 +106,23 @@ REMINDER_EMAIL_LOOKAHEAD_MINUTES: int = 5
 # invitation itself travels in the text/calendar part; these words are only the human-facing
 # hint in the Subject header.
 #
-# TODO: these strings MUST be translated. They are the only user-facing text left in an iMIP
-# email (the body is now language-neutral text/calendar) and are currently hard-coded English.
+# TODO: these strings MUST be translated, with the words of the text part below. They are the
+# user-facing text of an iMIP email and are currently hard-coded English.
 # There is no i18n backend yet: the SOGO_U_LANGUAGE user preference exists but is never read
 # server-side. When a translation mechanism lands, resolve these per recipient locale instead
 # of using the constants below.
 IMIP_SUBJECT_PREFIX_REQUEST: str = "Invitation"
 IMIP_SUBJECT_PREFIX_REPLY: str = "Re"
 IMIP_SUBJECT_PREFIX_CANCEL: str = "Cancelled"
+# Words of the text and HTML parts a mail client shows besides the invitation (see ImipEmailTemplate)
+IMIP_TEXT_REQUEST: str = "invites you to"
+IMIP_TEXT_REPLY: str = "answered"
+IMIP_TEXT_CANCEL: str = "cancelled"
+IMIP_TEXT_WHEN_LABEL: str = "When"
+IMIP_TEXT_WHERE_LABEL: str = "Where"
+IMIP_TEXT_ORGANIZER_LABEL: str = "Organizer"
+IMIP_TEXT_ATTENDEES_LABEL: str = "Attendees"
+IMIP_TEXT_ALL_DAY: str = "all day"
 
 # User-facing words of the email reminder message (subject prefix + body labels).
 #

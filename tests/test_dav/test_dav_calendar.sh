@@ -1733,7 +1733,7 @@ check_contains "time zone of the event in New York" "$(unfold < "$TMPFILE")" "TZ
 # -- 15. INVITATIONS BETWEEN TWO USERS -----------------------------------------
 
 step "42. Invitations - organized over REST, answered over DAV"
-info "$OTHER invites the user from the REST API: the server writes a copy in the default calendar of the user, who answers it over DAV and in Thunderbird. The organizer reads the answers, moves the event, cancels another one."
+info "$OTHER invites the user from the REST API: the server writes a copy in the default calendar of the user, who answers it over DAV, as Apple Calendar writes it too (CUTYPE=UNKNOWN), and in Thunderbird. The organizer reads the answers, moves the event, cancels another one."
 
 RUN="${CAL_KEY:0:8}"
 PERSONAL="${HOME_PATH}personal/"
@@ -1780,6 +1780,17 @@ sed "s/^SUMMARY:.*/SUMMARY:Changed by the attendee/" "$WORKDIR/answer.ics" > "$W
 CODE=$(put_file "$COPY" "$WORKDIR/changed.ics")
 check_code "PUT of the copy changed by the user" "$CODE" "403"
 check_contains "condition" "$(body)" "allowed-attendee-scheduling-object-change"
+# Apple Calendar answers with CUTYPE=UNKNOWN on the attendee: no change of the organizer
+CODE=$(dav GET "$COPY")
+unfold < "$TMPFILE" | awk -v user="$USER" '
+    /^ATTENDEE/ && index($0, "mailto:" user) {
+        print "ATTENDEE;CUTYPE=UNKNOWN;EMAIL=\"" user "\";PARTSTAT=DECLINED;ROLE=REQ-PARTICIPANT:mailto:" user
+        next
+    }
+    { print }' > "$WORKDIR/answer-apple.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/answer-apple.ics" -H "If-Match: $(header etag)")
+check_code "PUT of the answer as Apple Calendar writes it" "$CODE" "204"
+check_equal "answer of Apple read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "declined"
 
 CODE=$(req -X PATCH "$BASE/events/$INVITED_KEY" -H "$H_JSON" -H "$H_OTHER" \
     -d "{\"title\": \"Moved $RUN\", \"date_start\": \"2037-08-21T08:00:00Z\", \"date_end\": \"2037-08-21T09:00:00Z\"}")

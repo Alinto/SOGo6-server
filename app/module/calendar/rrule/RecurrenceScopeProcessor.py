@@ -14,6 +14,7 @@ from app.utils.logger.logger import logger_calendar
 from app.utils.maths.sogo_hash import generate_uuid
 
 if TYPE_CHECKING:
+    from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
     from app.module.calendar.source.CalendarSource import CalendarSource
 
@@ -183,7 +184,9 @@ class RecurrenceScopeProcessor:
         it excludes from the series, which it declines (see declined_occurrences), which the caller applies. The X-
         properties, which the client of the attendee writes in its copy as the state of its alarms, are kept when the
         edit targets the row itself: the ones of an occurrence do not replace the ones of its series. The SCHEDULE-AGENT
-        of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is kept.
+        of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is kept. The CUTYPE and the
+        RSVP of the attendees are the ones a client rewrites on its copy, Apple Calendar answering with CUTYPE=UNKNOWN
+        and without RSVP: compared as stored, they are never taken from the edit.
         """
         baseline: CalEvent = original
         compared: CalEvent = event_update
@@ -196,6 +199,7 @@ class RecurrenceScopeProcessor:
             )
             compared = dataclasses.replace(event_update, recurrence_rule=None, recurrence_exceptions=[])
         stored_answer: AttendeeStatus | None = baseline.attendance_status_for(attendee_email)
+        stored_attendees: dict[str, CalAttendee] = {attendee.email: attendee for attendee in baseline.attendees}
         declined: list[datetime] = RecurrenceScopeProcessor.declined_occurrences(
             original=original, event_update=event_update
         )
@@ -209,8 +213,17 @@ class RecurrenceScopeProcessor:
             ),
             extra_properties=baseline.extra_properties,
             attendees=[
-                dataclasses.replace(attendee, status=stored_answer)
-                if stored_answer is not None and attendee.email == attendee_email
+                dataclasses.replace(
+                    attendee,
+                    status=(
+                        stored_answer
+                        if stored_answer is not None and attendee.email == attendee_email
+                        else attendee.status
+                    ),
+                    cutype=stored_attendees[attendee.email].cutype,
+                    rsvp=stored_attendees[attendee.email].rsvp,
+                )
+                if attendee.email in stored_attendees
                 else attendee
                 for attendee in event_update.attendees
             ],

@@ -10,6 +10,7 @@ from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.CalUserType import CalUserType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
@@ -203,6 +204,21 @@ def test_process_attendee_edit_ignores_the_answer_of_the_attendee():
     )
     # The answer is applied by the caller, through AttendanceProcessor
     assert result.attendees[0].status == AttendeeStatus.NEEDS_ACTION
+
+
+def test_process_attendee_edit_ignores_the_parameters_a_client_rewrites():
+    """Apple Calendar answers with CUTYPE=UNKNOWN and without RSVP on the attendees of its copy."""
+    attendees = [CalAttendee(email="me@example.com", rsvp=True), CalAttendee(email="other@example.com", rsvp=True)]
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=attendees)
+    rewritten = [
+        CalAttendee(email="me@example.com", status=AttendeeStatus.ACCEPTED, cutype=CalUserType.UNKNOWN),
+        CalAttendee(email="other@example.com", cutype=CalUserType.UNKNOWN),
+    ]
+    update = _merge_update(master, attendees=rewritten)
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert result.attendees == attendees
 
 
 def test_process_attendee_edit_rejects_the_answer_of_another_attendee():

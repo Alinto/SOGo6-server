@@ -9,6 +9,7 @@ from app.module.calendar.CalendarConst import (
     IMIP_SUBJECT_PREFIX_REPLY,
     IMIP_SUBJECT_PREFIX_REQUEST,
 )
+from app.module.calendar.imip.ImipEmailTemplate import ImipEmailTemplate
 from app.module.calendar.imip.ImipMethod import ImipMethod
 
 if TYPE_CHECKING:
@@ -23,16 +24,17 @@ _SUBJECT_PREFIX: dict[ImipMethod, str] = {
 
 
 class ImipEmailBuilder:
-    """Builds the outgoing email (multipart/alternative: text/plain + text/calendar) for an iMIP message."""
+    """Builds the outgoing email (multipart/alternative: text/plain + text/html + text/calendar) for an iMIP message."""
 
     @staticmethod
     def build_email(message: ImipMessage) -> EmailMessage:
         """Wrap an ImipMessage in an RFC 6047 email ready for the outgoing mail client.
 
-        The body is the iCalendar object itself (``text/calendar`` carrying the iTIP ``method`` and
-        ``component`` parameters); calendar-aware clients render the invitation from it. No text/plain
-        alternative is added - it would only be a fixed, untranslated courtesy line that capable
-        clients ignore anyway.
+        The body is a multipart/alternative, as most senders of invitations write it: the text and the HTML
+        a mail client shows (see ImipEmailTemplate), then the iCalendar object itself (``text/calendar``
+        carrying the iTIP ``method`` and ``component`` parameters), which calendar-aware clients render the
+        invitation from. The calendar part has no file name: the webmail of SOGo takes a named part for an attachment
+        and would no longer read the invitation (ModuleMail.get_mail_detail).
 
         :param message: the iMIP message to deliver (method, ical_content, from/to).
         :return: the email to hand to ``ClientOutgoing.send_mail``.
@@ -42,8 +44,11 @@ class ImipEmailBuilder:
         email_message["To"] = ", ".join(message.to_emails)
         title: str = message.event.title or message.event.uid or "Untitled"
         email_message["Subject"] = f"{_SUBJECT_PREFIX[message.method]}: {title}"
-        email_message.set_content(
-            message.ical_content, subtype="calendar",
+        email_message.set_content(ImipEmailTemplate.text(message=message, title=title))
+        email_message.add_alternative(ImipEmailTemplate.html(message=message, title=title), subtype="html")
+        email_message.add_alternative(
+            message.ical_content,
+            subtype="calendar",
             params={"method": message.method.value, "component": "VEVENT"},
         )
         return email_message
