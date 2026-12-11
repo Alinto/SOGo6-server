@@ -10,7 +10,9 @@ from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalEventSyncMeta import CalEventSyncMeta
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
+from app.module.calendar.serializer.CalEventFileDeserializerDict import CalEventFileDeserializerDict
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
+from app.module.calendar.serializer.CalOrganizerDeserializerDict import CalOrganizerDeserializerDict
 from app.utils import errors as err
 from app.utils.db.Condition import (AndCondition, Condition, EqualCondition, FullTextCondition,
                                      GreaterOrEqualCondition, IsNotNullCondition, IsNullCondition,
@@ -30,6 +32,8 @@ _INSERT_COLS: tuple[str, ...] = tuple(col.name for col in tbl.ALL_EVT_COL if col
 
 _serializer = CalEventSerializerDict()
 _deserializer = CalEventDeserializerDict()
+_file_deserializer = CalEventFileDeserializerDict()
+_organizer_deserializer = CalOrganizerDeserializerDict()
 
 class RepositoryEvent:
     """Handles all DB reads and writes for sogo_events."""
@@ -404,13 +408,16 @@ class RepositoryEvent:
         )
         return [row[0] for row in rows]
 
-    def find_sync_metadata(self, calendar_key: str) -> list[CalEventSyncMeta]:
+    def find_sync_metadata(self, calendar_key: str, with_files: bool = False) -> list[CalEventSyncMeta]:
         """Return lightweight metadata for all non-deleted events in a calendar.
 
-        Avoids loading full event blobs for large calendars.
+        Avoids loading full event blobs for large calendars, but with_files: their blob is then read once, in the same
+        query, for the files of each event and its organizer.
         """
         cols = [tbl.COL_ID, tbl.COL_EVT_KEY, tbl.COL_EVT_UID,
                 tbl.COL_EVT_RECURRENCE_ID, tbl.COL_EVT_SEQUENCE, tbl.COL_EVT_UPDATED_AT, tbl.COL_EVT_OBJECT_NAME]
+        if with_files:
+            cols.append(tbl.COL_EVT_CAL_EVENT)
         condition = AndCondition(
             EqualCondition(tbl.COL_EVT_CALENDAR_KEY.name, calendar_key),
             EqualCondition(tbl.COL_EVT_IS_DELETED.name, False),
@@ -420,13 +427,22 @@ class RepositoryEvent:
             columns=cols,
             condition=condition,
         ))
-        return [CalEventSyncMeta(
-            db_id=r[0], key=r[1], uid=r[2],
-            recurrence_id=to_utc(r[3]) if r[3] is not None else None,
-            sequence=r[4],
-            updated_at=to_utc(r[5]) if r[5] is not None else None,
-            object_name=r[6],
-        ) for r in rows]
+        metas: list[CalEventSyncMeta] = []
+        for r in rows:
+            meta: CalEventSyncMeta = CalEventSyncMeta(
+                db_id=r[0], key=r[1], uid=r[2],
+                recurrence_id=to_utc(r[3]) if r[3] is not None else None,
+                sequence=r[4],
+                updated_at=to_utc(r[5]) if r[5] is not None else None,
+                object_name=r[6],
+            )
+            if with_files:
+                blob: dict = r[7] or {}
+                meta.files = [_file_deserializer.deserialize(file) for file in blob.get("files", [])]
+                organizer_raw: dict | None = blob.get("organizer")
+                meta.organizer = _organizer_deserializer.deserialize(organizer_raw) if organizer_raw else None
+            metas.append(meta)
+        return metas
 
     def delete_all(self, calendar_key: str, hard_delete: bool = False) -> None:
         """Soft-delete (or hard-delete) all events belonging to a calendar."""

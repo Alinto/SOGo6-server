@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalConferenceData import CalConferenceData
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalEventRelation import CalEventRelation
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
@@ -85,6 +86,12 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
     reminders: list[CalReminder] = field(default_factory=list)
     # RFC 5545 §3.8.1.1 (ATTACH)
     attachments: list[CalAttachment] = field(default_factory=list)
+    # Files stored by the calendar module (RFC 8607 managed attachments): never read from an iCalendar, so not among the
+    # _MUTABLE_FIELDS an update copies, but propagated to the copies of the attendees
+    files: list[CalEventFile] = field(default_factory=list)
+    # Files an iCalendar read cites by their MANAGED-ID, as the client describes them: never stored, the calendar module
+    # resolves them when the organizer writes the event (see EventFileProcessor)
+    files_cited: list[CalEventFile] = field(default_factory=list)
     # Google Calendar API (conferenceData) - no RFC basis
     conference_data: CalConferenceData | None = None
     # RFC 5545 §3.8.1.2 (CATEGORIES)
@@ -138,7 +145,7 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         "title", "description", "location", "url", "date_start", "date_end",
         "all_day", "timezone", "status", "visibility", "color",
         "sequence", "organizer", "attendees", "attachments", "categories",
-        "related_to", "extra_properties", "recurrence_rule", "recurrence_exceptions", "priority",
+        "related_to", "extra_properties", "recurrence_rule", "recurrence_exceptions", "priority", "files",
     })
 
     # Fields each attendee owns on their own copy (their VALARM, conference data and TRANSP). An attendee

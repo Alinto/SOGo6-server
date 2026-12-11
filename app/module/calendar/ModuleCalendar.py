@@ -20,6 +20,7 @@ from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareCalendar import ShareCalendar
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
+from app.module.calendar.file.EventFileProcessor import EventFileProcessor
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -44,11 +45,13 @@ from app.module.calendar.jobs.JobRequestExportIcs import JobRequestExportIcs
 from app.module.calendar.jobs.JobRequestImportIcs import JobRequestImportIcs
 from app.module.calendar.jobs.JobRequestSyncExternalManual import JobRequestSyncExternalManual
 from app.module.calendar.source.CalendarSources import CalendarSources
+from app.manager.storage.StorageSource import StorageSource
 from app.module.common_module import get_sogo6_database
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_calendar
 from app.utils.maths.sogo_hash import generate_uuid, get_unique_token
+from app.utils.module.importManager import import_and_instantiate_manager
 from app.auth.User import User
 
 if TYPE_CHECKING:
@@ -57,6 +60,8 @@ if TYPE_CHECKING:
     from app.manager.agent.ClientAgent import ClientAgent
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.db.ClientSQL import ClientSQL
+    from app.manager.storage.ClientStorage import ClientStorage
+    from app.module.calendar.model.CalEventFile import CalEventFile
 
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
     from app.module.calendar.source.CalendarSource import CalendarSource
@@ -78,6 +83,12 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         self._acl: CalendarAclEngine = CalendarAclEngine(share=ShareCalendar(self._db))
         self._sources: CalendarSources = CalendarSources(self._db, acl=self._acl)
         self._imip: ImipProcessor = ImipProcessor(self._sources)
+        storage: ClientStorage = import_and_instantiate_manager(
+            module_path="app.manager.storage",
+            module_and_class_name=f"ClientStorage{process_settings.SOGO_P_STORAGE_TYPE.capitalize()}",
+            module_args={"process_setting": process_settings, "source": StorageSource.CALENDAR, "db": self._db},
+        )
+        self._files: EventFileProcessor = EventFileProcessor(storage, sources=self._sources, acl=self._acl)
 
     def __del__(self) -> None:
         if hasattr(self, "_db"):
@@ -357,8 +368,19 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         if not event.organizer:
             event.organizer = organizer
         event.validate()
+        EventFileProcessor.init_files(source, event)
         try:
-            created: CalEvent = source.insert_event(event)
+            created: CalEvent = (
+                self._files.process_create(source=source, event=event, calendar_user=calendar_user)
+                if EventFileProcessor.involves(event)
+                else source.insert_event(event)
+            )
+        except RequestException:
+            raise
+        except Exception as exc:
+            logger_calendar.exception("Unexpected error creating event in calendar %s", calendar_key)
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_INSERT_FAILED) from exc
+        try:
             # Propagate changes to attendees, but for an invitation an attendee stores: its organizer has sent it
             if calendar_user.organizes(created):
                 self._sources.propagate(scope_result=ScopeResult(
@@ -420,6 +442,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             # existing detached occurrence), and their answer. Organizer-content changes are rejected;
             # scope handling lives in the processor, not here.
             mail: str = calendar_user.owner.mail
+            # The files its client sends back, the ones of its copy, are not a change of the organizer's content
+            if EventFileProcessor.involves(event_update):
+                self._files.take_received(event_update, calendar_user=calendar_user, keep=False)
             edited: CalEvent = RecurrenceScopeProcessor.process_attendee_edit(
                 source=source, original=event, event_update=event_update, attendee_email=mail
             )
@@ -444,7 +469,13 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             return edited
 
         try:
-            scope_result: ScopeResult = RecurrenceScopeProcessor.process(source=source, original=event, event_update=event_update)
+            scope_result: ScopeResult = (
+                self._files.process_update(
+                    source=source, original=event, event_update=event_update, calendar_user=calendar_user
+                )
+                if EventFileProcessor.involves(event) or EventFileProcessor.involves(event_update)
+                else RecurrenceScopeProcessor.process(source=source, original=event, event_update=event_update)
+            )
 
             if not scope_result.result.organizer:
                 scope_result.result.organizer = organizer
@@ -480,6 +511,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             is_organizer: bool = event.is_organized_by(calendar_user.owner.mail)
             if is_organizer:
                 self._sources.propagate(scope_result=scope_result)
+            if event.files:
+                self._files.delete_with_event(event, by_organizer=is_organizer)
             return event if is_organizer else None
         except RequestException:
             raise
@@ -632,6 +665,38 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
 
     #
+    # Event files - thin wrappers delegating to EventFileProcessor
+    #
+    def create_event_file(
+        self, calendar_user: CalendarUser, event_key: str, data: bytes, filename: str, mime_type: str
+    ) -> tuple[CalEvent, CalEventFile]:
+        """Store a file and add it to the series of an event, written by its organizer (see EventFileProcessor)."""
+        return self._files.create_file(
+            calendar_user=calendar_user, event_key=event_key, data=data, filename=filename, mime_type=mime_type
+        )
+
+    def update_event_file(
+        self, calendar_user: CalendarUser, event_key: str, file_key: str, data: bytes, filename: str, mime_type: str
+    ) -> tuple[CalEvent, CalEventFile]:
+        """Replace a file of an event by a new one, under a new key (see EventFileProcessor)."""
+        return self._files.update_file(
+            calendar_user=calendar_user,
+            event_key=event_key,
+            file_key=file_key,
+            data=data,
+            filename=filename,
+            mime_type=mime_type,
+        )
+
+    def delete_event_file(self, calendar_user: CalendarUser, event_key: str, file_key: str) -> CalEvent:
+        """Remove a file from the series of an event, then from the storage (see EventFileProcessor)."""
+        return self._files.delete_file(calendar_user=calendar_user, event_key=event_key, file_key=file_key)
+
+    def get_event_file(self, calendar_user: CalendarUser, event_key: str, file_key: str) -> tuple[CalEventFile, bytes]:
+        """Return a file of an event the user sees, with its bytes: an event shown masked has none (see get_event)."""
+        return self._files.get_file(event=self.get_event(calendar_user, event_key), file_key=file_key)
+
+    #
     # iMIP - thin wrappers delegating to ImipProcessor
     #
     def process_imip(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:
@@ -687,6 +752,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         elif source.get_master_event_by_uid(task.uid) is not None:
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_DUPLICATE)
         task.validate()
+        # See create_event: files are only added by the file methods
+        task.files = []
         try:
             created: CalEvent = source.insert_event(task)
             return created
@@ -1031,6 +1098,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             default_timezone=source.calendar.timezone,
             rewrite_owner_email=user.mail if IMPORT_REWRITES_OWNERSHIP else None,
             remove_attendees=IMPORT_REMOVES_ATTENDEES,
+            keep_files=True,
         )
 
     #

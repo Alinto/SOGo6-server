@@ -259,3 +259,13 @@ def test_update_keeps_order_of_attendees():
         "carol@example.org",
         "dave@example.org",
     ]
+
+
+def test_update_takes_files_cited():
+    ics = _ics(
+        _component(
+            "VEVENT", "series@example.org", _RRULE, "ATTACH;MANAGED-ID=k1;FILENAME=a.pdf:https://h/series.ics/k1"
+        )
+    )
+    (series,) = _deserializer().deserialize_with_update([SERIES], ics)
+    assert [file.key for file in series.files_cited] == ["k1"]

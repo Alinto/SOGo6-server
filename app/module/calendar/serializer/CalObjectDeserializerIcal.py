@@ -137,6 +137,8 @@ class CalObjectDeserializerIcal(CalEventsDeserializer[str]):
         update.apply_organizer_content(received)
         update.reminders = received.reminders
         update.show_as = received.show_as
+        # Resolved by the calendar module, which never takes them as they are (see EventFileProcessor)
+        update.files_cited = received.files_cited
         update.organizer = received.organizer or stored.organizer
         update.recurrence_id = received.recurrence_id
         if stored.recurrence_id is not None:

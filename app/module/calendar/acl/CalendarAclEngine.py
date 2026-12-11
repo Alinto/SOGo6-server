@@ -267,6 +267,7 @@ class CalendarAclEngine:
         masked.reminders = []
         masked.categories = []
         masked.attachments = []
+        masked.files = []
         masked.conference_data = None
         masked.url = None
         masked.extra_properties = {}

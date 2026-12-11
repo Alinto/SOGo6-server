@@ -13,3 +13,4 @@ class StorageSource(StrEnum):
 
     CONTACT = "contact"
     AGENT = "agent"
+    CALENDAR = "calendar"

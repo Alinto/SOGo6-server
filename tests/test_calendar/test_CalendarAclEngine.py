@@ -8,6 +8,7 @@ from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalOrganizer import CalOrganizer
@@ -384,6 +385,16 @@ def test_sanitize_masks_event_with_view_datetime():
     assert masked.url is None
     assert masked.date_start == event.date_start
     assert masked.date_end == event.date_end
+
+
+def test_sanitize_masks_files():
+    engine = CalendarAclEngine(share=_no_share())
+    event = _make_event(
+        EventVisibility.PUBLIC, files=[CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)]
+    )
+    masked = engine.sanitize_events([event], _perms(public=CalendarShareLevel.VIEW_DATETIME))[0]
+    assert masked.files == []
+    assert len(event.files) == 1
 
 
 def test_sanitize_mask_does_not_mutate_original():

@@ -37,25 +37,25 @@ class ClientStorageDatabase(ClientStorage):
     def _write(self, data: bytes, content_type: str) -> str:
         key: str = generate_uuid()
         self._run(lambda storage: storage.write(key, data, content_type, self._source))
-        return self._make_reference(key)
+        return self.make_reference(key)
 
     def load(self, ref: str) -> tuple[bytes, str] | None:
         if not self.is_reference(ref):
             return None
-        return self._run(lambda storage: storage.read(self._reference_key(ref), self._source))
+        return self._run(lambda storage: storage.read(self.reference_key(ref), self._source))
 
     def matches(self, ref: str, data: bytes) -> bool:
         return self.is_reference(ref) and self._run(
-            lambda storage: storage.is_equal(self._reference_key(ref), data, self._source),
+            lambda storage: storage.is_equal(self.reference_key(ref), data, self._source),
         )
 
     def delete(self, ref: str) -> None:
         if self.is_reference(ref):
-            self._run(lambda storage: storage.delete(self._reference_key(ref), self._source))
+            self._run(lambda storage: storage.delete(self.reference_key(ref), self._source))
 
     def _all_references(self) -> set[str]:
         keys: set[str] = self._run(lambda storage: storage.all_keys(self._source))
-        return {self._make_reference(key) for key in keys}
+        return {self.make_reference(key) for key in keys}
 
     def purge_older_than(self, max_age_seconds: int) -> int:
         return self._run(lambda storage: storage.purge_older_than(max_age_seconds, self._source))

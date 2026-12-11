@@ -95,9 +95,10 @@ class CalendarSourceDb(CalendarSource):
             object_names=object_names,
         )
 
-    def get_sync_metadata(self) -> list:
-        """Return lightweight CalEventSyncMeta for all non-deleted events (for sync diff)."""
-        return self._repo_event.find_sync_metadata(self._calendar.require_key)
+    def get_sync_metadata(self, with_files: bool = False) -> list:
+        """Return lightweight CalEventSyncMeta for all non-deleted events (for sync diff), with their files and
+        organizer when asked for."""
+        return self._repo_event.find_sync_metadata(self._calendar.require_key, with_files=with_files)
 
     def get_event(self, event_key: str) -> CalEvent | None:
         """Return a single event by its opaque key, or None if not found."""

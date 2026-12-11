@@ -73,7 +73,7 @@ class RecurrenceScopeProcessor:
         touched (CalEvent, EventAction) pairs persisted on the organizer's calendar.
         """
         # Branch 1: "This and following events" - split the series at recurrence_id
-        if not original.is_detached and event_update.recurrence_id is not None and event_update.recurrence_range == "THISANDFUTURE":
+        if RecurrenceScopeProcessor.splits_series(original, event_update):
             if original.recurrence_rule is None:
                 raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_RECURRING)
             return RecurrenceScopeProcessor._process_split_series(source, original, event_update)
@@ -122,6 +122,15 @@ class RecurrenceScopeProcessor:
             realign_to = event_update.date_start
         return ScopeResult(
             result=event_update, touched=touched, realign_from=realign_from, realign_to=realign_to,
+        )
+
+    @staticmethod
+    def splits_series(original: CalEvent, event_update: CalEvent) -> bool:
+        """Return whether an update targets "this and following events" of a series, which process splits."""
+        return (
+            not original.is_detached
+            and event_update.recurrence_id is not None
+            and event_update.recurrence_range == "THISANDFUTURE"
         )
 
     @staticmethod

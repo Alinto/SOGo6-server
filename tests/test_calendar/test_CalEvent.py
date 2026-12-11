@@ -6,6 +6,7 @@ import pytest
 from app.module.calendar.CalendarConst import (DEFAULT_REMINDER_MINUTES, MAX_EVENT_ALL_DAY_DURATION_HOURS,
                                                MAX_EVENT_DURATION_HOURS)
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalReminder import CalReminder
@@ -377,3 +378,20 @@ def test_participation_for_stranger():
 def test_participation_for_no_address():
     event = _make_event(organizer=CalOrganizer(email="bob@example.org"))
     assert event.participation_for(frozenset()) is None
+
+
+# ========== files ==========
+
+def test_files_propagated_to_attendee_copy():
+    master = _make_event(files=[CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)])
+    copy = _make_event()
+    copy.apply_propagatable_fields(master)
+    assert copy.files == master.files
+
+
+def test_organizer_content_keeps_files():
+    stored = _make_event(files=[CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)])
+    parsed = _make_event(title="Moved")
+    stored.apply_organizer_content(parsed)
+    assert stored.title == "Moved"
+    assert [f.key for f in stored.files] == ["k1"]

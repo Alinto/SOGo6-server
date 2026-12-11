@@ -438,8 +438,9 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         """Return the detached occurrences of the series of the given UID: none on a source without rows."""
         return []
 
-    def get_sync_metadata(self) -> list:
-        """Return lightweight sync metadata for every event. Empty on sources without sync support."""
+    def get_sync_metadata(self, with_files: bool = False) -> list:
+        """Return lightweight sync metadata for every event, with their files and organizer when asked for. Empty on
+        sources without sync support."""
         return []
 
     @staticmethod

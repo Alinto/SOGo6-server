@@ -217,6 +217,29 @@ def test_example3_attachment(deserializer):
     assert attach.mime_type == "application/postscript"
 
 
+_BINARY_ATTACH = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:bin@test\r\n"
+    "DTSTAMP:20260601T090000Z\r\nDTSTART:20260601T090000Z\r\nDTEND:20260601T100000Z\r\n"
+    "ATTACH;ENCODING=BASE64;VALUE=BINARY;FMTTYPE=application/pdf;{param}:cGRm\r\n"
+    "END:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+
+def test_binary_attach_filename(deserializer):
+    attach = deserializer.deserialize(_BINARY_ATTACH.format(param="FILENAME=a.pdf")).attachments[0]
+    assert (attach.data, attach.filename, attach.mime_type) == (b"pdf", "a.pdf", "application/pdf")
+
+
+def test_binary_attach_keeps_binary_bytes(deserializer):
+    text = _BINARY_ATTACH.format(param="FILENAME=a.png").replace(":cGRm", ":iVBORw0KGgo=")
+    assert deserializer.deserialize(text).attachments[0].data == b"\x89PNG\r\n\x1a\n"
+
+
+def test_binary_attach_apple_filename(deserializer):
+    attach = deserializer.deserialize(_BINARY_ATTACH.format(param="X-APPLE-FILENAME=b.pdf")).attachments[0]
+    assert attach.filename == "b.pdf"
+
+
 def test_example3_attendee(deserializer):
     event = deserializer.deserialize(ICAL_EXAMPLE_3)
     assert len(event.attendees) == 1

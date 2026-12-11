@@ -36,11 +36,13 @@ class ClientStorage(ABC):
         return value.startswith(ClientStorage.REFERENCE_PREFIX)
 
     @classmethod
-    def _make_reference(cls, key: str) -> str:
+    def make_reference(cls, key: str) -> str:
+        """Return the managed reference of a key of the store."""
         return f"{cls.REFERENCE_PREFIX}{key}"
 
     @classmethod
-    def _reference_key(cls, ref: str) -> str:
+    def reference_key(cls, ref: str) -> str:
+        """Return the key of the store a managed reference names."""
         return ref[len(cls.REFERENCE_PREFIX):]
 
     def save_all(self, previous: list[str], incoming: list[str], max_size_bytes: int) -> list[str]:

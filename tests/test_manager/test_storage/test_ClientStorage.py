@@ -28,12 +28,12 @@ class FakeClientStorage(ClientStorage):
         self._counter += 1
         key = f"k{self._counter}"
         self.blobs[key] = (data, content_type)
-        return self._make_reference(key)
+        return self.make_reference(key)
 
     def load(self, ref):
         if not self.is_reference(ref):
             return None
-        return self.blobs.get(self._reference_key(ref))
+        return self.blobs.get(self.reference_key(ref))
 
     def matches(self, ref, data):
         payload = self.load(ref)
@@ -42,10 +42,10 @@ class FakeClientStorage(ClientStorage):
     def delete(self, ref):
         if self.is_reference(ref):
             self.deleted.append(ref)
-            self.blobs.pop(self._reference_key(ref), None)
+            self.blobs.pop(self.reference_key(ref), None)
 
     def _all_references(self):
-        return {self._make_reference(key) for key in self.blobs}
+        return {self.make_reference(key) for key in self.blobs}
 
     def purge_older_than(self, max_age_seconds):
         return 0
@@ -228,7 +228,7 @@ def test_purge_orphans_deletes_unreferenced_blobs():
     removed = fa.purge_orphans({kept})
     assert removed == 1
     assert orphan in fa.deleted and kept not in fa.deleted
-    assert list(fa.blobs) == [fa._reference_key(kept)]
+    assert list(fa.blobs) == [fa.reference_key(kept)]
 
 
 def test_purge_orphans_keeps_everything_when_all_referenced():

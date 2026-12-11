@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 from app.module.calendar.serializer.CalAttachmentSerializerDict import CalAttachmentSerializerDict
 from app.module.calendar.serializer.CalAttendeeSerializerDict import CalAttendeeSerializerDict
 from app.module.calendar.serializer.CalConferenceDataSerializerDict import CalConferenceDataSerializerDict
+from app.module.calendar.serializer.CalEventFileSerializerDict import CalEventFileSerializerDict
 from app.module.calendar.serializer.CalEventRelationSerializerDict import CalEventRelationSerializerDict
 from app.module.calendar.serializer.CalEventSerializer import CalEventSerializer
 from app.module.calendar.serializer.CalOrganizerSerializerDict import CalOrganizerSerializerDict
@@ -32,6 +33,7 @@ class CalEventSerializerDict(CalEventSerializer[dict]):
         self._conference_serializer = CalConferenceDataSerializerDict()
         self._relation_serializer = CalEventRelationSerializerDict()
         self._attachment_serializer = CalAttachmentSerializerDict()
+        self._file_serializer = CalEventFileSerializerDict()
         self._recurrence_rule_serializer = CalRecurrenceRuleSerializerDict()
 
     def serialize(self, data: CalEvent) -> dict[str, Any]:
@@ -63,6 +65,7 @@ class CalEventSerializerDict(CalEventSerializer[dict]):
             "related_to": [self._relation_serializer.serialize(r) for r in data.related_to],
             "extra_properties": data.extra_properties,
             "attachments": [self._attachment_serializer.serialize(a) for a in data.attachments],
+            "files": [self._file_serializer.serialize(f) for f in data.files],
             "created_at": fmt_dt(data.created_at) if data.created_at else None,
             "updated_at": fmt_dt(data.updated_at) if data.updated_at else None,
             "component_type": data.component_type.value,

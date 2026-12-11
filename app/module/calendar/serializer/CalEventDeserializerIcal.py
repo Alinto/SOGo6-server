@@ -19,6 +19,7 @@ from app.module.calendar.serializer.ParserIcal import ParserIcal
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalEventRelation import CalEventRelation
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
@@ -34,6 +35,7 @@ from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventDeserializer import CalEventDeserializer
+from app.module.calendar.serializer.CalEventFileDeserializerIcal import CalEventFileDeserializerIcal
 from app.utils.datetime.DateTimeUtils import anchor_to_utc, to_utc
 from app.utils.errors import ERROR_CALENDAR_ICS_PARSE_FAILED
 from app.utils.exceptions import RequestException
@@ -138,6 +140,7 @@ class _ParticipantFields(NamedTuple):
     organizer: CalOrganizer | None
     attendees: list[CalAttendee]
     attachments: list[CalAttachment]
+    files_cited: list[CalEventFile]
     categories: list[str]
     related_to: list[CalEventRelation]
     extra_properties: dict[str, str]
@@ -164,13 +167,16 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
     X-SOGO-SPLIT-FROM handling), and the RFC 5545 mapping tables plus the icalendar dependency
     (confined to *Ical.py) stay cohesive in one place. Extracting only the few sub-objects that
     would decompose cleanly (organizer/attendee/rrule) would leave a less consistent layout than
-    one cohesive format deserializer.
+    one cohesive format deserializer. The files an ATTACH cites by MANAGED-ID are the exception:
+    CalEventFileDeserializerIcal reads them, as CalEventFileSerializerIcal writes them. Such an
+    ATTACH stays a link too: the file of another server is only that.
     """
 
     def __init__(self, default_timezone: str | None = None) -> None:
         """``default_timezone`` is the time zone of an event whose DTSTART names none: its floating dates are read in
         it (RFC 5545 section 3.3.5). Without it, such an event is in UTC, and every floating date is read in UTC."""
         self._default_timezone: str | None = default_timezone
+        self._file_deserializer: CalEventFileDeserializerIcal = CalEventFileDeserializerIcal()
 
     # Public interface
 
@@ -455,10 +461,12 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
                     relation_type=_RELTYPE_MAP.get(reltype, RelationType.PARENT),
                 ))
 
+        attach_props: list[Any] = self._get_multi(vevent, "attach")
         return _ParticipantFields(
             organizer=organizer,
             attendees=[self._parse_attendee(p) for p in self._get_multi(vevent, "attendee")],
-            attachments=[self._parse_attach(p) for p in self._get_multi(vevent, "attach")],
+            attachments=[self._parse_attach(p) for p in attach_props],
+            files_cited=[self._file_deserializer.deserialize(p) for p in attach_props if self._cites_file(p)],
             categories=self._extract_categories(vevent),
             related_to=related_to,
             extra_properties=self._extra_properties(vevent),
@@ -554,18 +562,34 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         Supports both URI-based and inline Base64-encoded binary attachments.
         """
         params = prop.params
-        encoding = params.get("ENCODING", "").upper()
-        value_type = params.get("VALUE", "").upper()
-        mime_type = params.get("FMTTYPE") or None
+        mime_type: str | None = self._single(params.get("FMTTYPE"))
 
-        if encoding == "BASE64" or value_type == "BINARY":
-            try:
-                data = bytes(prop)
-            except TypeError:
-                data = base64.b64decode(str(prop))
-            return CalAttachment(data=data, mime_type=mime_type)
+        if self._is_binary(prop):
+            # The value as written, BASE64 (RFC 5545 section 3.2.7): a vBinary cannot be converted to bytes
+            data: bytes = base64.b64decode(prop.to_ical())
+            # The name of an inline file: FILENAME (RFC 8607 section 4.2), or the parameter Apple writes
+            filename: str | None = self._single(params.get("FILENAME")) or self._single(params.get("X-APPLE-FILENAME"))
+            return CalAttachment(data=data, mime_type=mime_type, filename=filename)
 
         return CalAttachment(url=str(prop), mime_type=mime_type)
+
+    @staticmethod
+    def _is_binary(prop: Any) -> bool:
+        """Return whether an ATTACH property holds the bytes of a file (RFC 5545 section 3.8.1.1)."""
+        return prop.params.get("ENCODING", "").upper() == "BASE64" or prop.params.get("VALUE", "").upper() == "BINARY"
+
+    @staticmethod
+    def _cites_file(prop: Any) -> bool:
+        """Return whether an ATTACH property cites a file by its MANAGED-ID (RFC 8607 section 4.1): the URL of a file
+        a server stores, rather than the bytes of a file."""
+        return bool(CalEventDeserializerIcal._single(prop.params.get("MANAGED-ID"))) and not (
+            CalEventDeserializerIcal._is_binary(prop)
+        )
+
+    @staticmethod
+    def _single(value: Any) -> str | None:
+        """Return a parameter of one value, or None for one missing, empty or of several values (a list)."""
+        return value if isinstance(value, str) and value else None
 
     def _parse_rrule(self, prop: Any, floating_timezone: str | None) -> CalRecurrenceRule | None:
         """
@@ -681,6 +705,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             attendees=parts.attendees,
             reminders=alarms,
             attachments=parts.attachments,
+            files_cited=parts.files_cited,
             categories=parts.categories,
             related_to=parts.related_to,
             recurrence_rule=recur.rule,
@@ -728,6 +753,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             attendees=parts.attendees,
             reminders=alarms,
             attachments=parts.attachments,
+            files_cited=parts.files_cited,
             categories=parts.categories,
             related_to=parts.related_to,
             recurrence_rule=recur.rule,

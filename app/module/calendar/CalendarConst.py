@@ -43,6 +43,9 @@ MAX_EVENT_ICS_BYTES: int = 1024 * 1024
 # Maximum number of modified occurrences in such a calendar object: each one is a write of the calendar module.
 MAX_EVENT_ICS_OCCURRENCES: int = 500
 
+# Maximum number of files stored for an event, its series included (DAV max-attachments-per-resource, RFC 8607).
+MAX_EVENT_FILES: int = 20
+
 # Maximum size in bytes for a downloaded ICS feed.
 MAX_ICS_BYTES: int = 10 * 1024 * 1024
 

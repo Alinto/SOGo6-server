@@ -257,6 +257,10 @@ ERROR_CALENDAR_EVENT_TYPE_CHANGED            = E("S000632", "An Event Cannot Be 
 ERROR_CALENDAR_ICS_EVENTS_INVALID            = E("S000633", "ICS Must Hold One Event With Its Occurrences Or One Task", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED     = E("S000634", "These Occurrences Of An Event Cannot Be Written", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES   = E("S000635", "Too Many Attendees In The Free/Busy Request", HTTPStatus.BAD_REQUEST)
+ERROR_CALENDAR_EVENT_FILE_NOT_FOUND          = E("S000636", "Event File Not Found", HTTPStatus.NOT_FOUND)
+ERROR_CALENDAR_EVENT_FILES_TOO_MANY          = E("S000637", "Too Many Files In The Event", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_EVENT_FILE_GONE               = E("S000638", "Event File No Longer Stored", HTTPStatus.GONE)
+ERROR_CALENDAR_EVENT_FILE_UNKNOWN            = E("S000639", "Event File Cited Is Unknown", HTTPStatus.FORBIDDEN)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)

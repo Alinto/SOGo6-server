@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.serializer.CalEventFileSerializerIcal import CalEventFileSerializerIcal
     from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 
 # Dates of a component written in the time zone of its event
@@ -30,10 +31,17 @@ class CalObjectSerializerIcal(CalEventsSerializer[str]):
     VTIMEZONE: CalEventSerializerIcal, which the other writers share, keeps them in UTC. A client then computes the
     occurrences of a series in this time zone, as RruleEngine does, and finds its EXDATE and RECURRENCE-ID, written in
     UTC, in every season.
+
+    The files of an event (RFC 8607 managed attachments), which the other writers leave out, are written by the
+    injected CalEventFileSerializerIcal, which knows their URL under the object read.
     """
 
-    def __init__(self, events_serializer: CalEventsSerializerIcal) -> None:
+    def __init__(
+        self, events_serializer: CalEventsSerializerIcal, file_serializer: CalEventFileSerializerIcal | None = None
+    ) -> None:
+        """``file_serializer`` writes the ATTACH of each file of the events; without it, their files are not written."""
         self._events_serializer: CalEventsSerializerIcal = events_serializer
+        self._file_serializer: CalEventFileSerializerIcal | None = file_serializer
 
     def serialize(self, events: list[CalEvent]) -> str:  # pylint: disable=arguments-renamed
         """Wrap the components of the events in a VCALENDAR, with the VTIMEZONE of the time zones they name."""
@@ -44,6 +52,9 @@ class CalObjectSerializerIcal(CalEventsSerializer[str]):
                 component.add("dtstamp", event.updated_at)
             if not event.all_day:
                 self._localize(component=component, tz_name=event.timezone)
+            if self._file_serializer is not None:
+                for file in event.files:
+                    component.add("attach", self._file_serializer.serialize(file))
             vcalendar.add_component(component)
         EnvelopeIcal.add_timezones(vcalendar)
         return vcalendar.to_ical().decode("utf-8")

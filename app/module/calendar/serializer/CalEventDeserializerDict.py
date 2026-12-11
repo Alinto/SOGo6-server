@@ -12,6 +12,7 @@ from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalAttachmentDeserializerDict import CalAttachmentDeserializerDict
 from app.module.calendar.serializer.CalAttendeeDeserializerDict import CalAttendeeDeserializerDict
 from app.module.calendar.serializer.CalConferenceDataDeserializerDict import CalConferenceDataDeserializerDict
+from app.module.calendar.serializer.CalEventFileDeserializerDict import CalEventFileDeserializerDict
 from app.module.calendar.serializer.CalEventRelationDeserializerDict import CalEventRelationDeserializerDict
 from app.module.calendar.serializer.CalEventDeserializer import CalEventDeserializer
 from app.module.calendar.serializer.CalOrganizerDeserializerDict import CalOrganizerDeserializerDict
@@ -39,6 +40,7 @@ class CalEventDeserializerDict(CalEventDeserializer[dict]):
         self._conference_deserializer = CalConferenceDataDeserializerDict()
         self._relation_deserializer = CalEventRelationDeserializerDict()
         self._attachment_deserializer = CalAttachmentDeserializerDict()
+        self._file_deserializer = CalEventFileDeserializerDict()
         self._recurrence_deserializer = CalRecurrenceRuleDeserializerDict()
 
     def deserialize(self, data: dict[str, Any]) -> CalEvent:
@@ -76,6 +78,7 @@ class CalEventDeserializerDict(CalEventDeserializer[dict]):
             reminders=[self._reminder_deserializer.deserialize(r) for r in data.get("reminders", [])],
             conference_data=self._conference_deserializer.deserialize(conference_raw) if conference_raw else None,
             attachments=[self._attachment_deserializer.deserialize(a) for a in data.get("attachments", [])],
+            files=[self._file_deserializer.deserialize(f) for f in data.get("files", [])],
             url=data.get("url"),
             categories=data.get("categories", []),
             related_to=[self._relation_deserializer.deserialize(r) for r in data.get("related_to", [])],

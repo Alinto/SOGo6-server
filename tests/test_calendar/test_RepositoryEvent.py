@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import pytest
 
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventStatus import EventStatus
@@ -393,6 +394,25 @@ def test_find_sync_metadata_reads_the_object_name():
     db = FakeDB()
     db.select_result = [(1, "k1", "e@x", None, 0, None, "Abc.ics")]
     assert [meta.object_name for meta in RepositoryEvent(db).find_sync_metadata("cal-key-1")] == ["Abc.ics"]
+
+
+def test_find_sync_metadata_with_files_reads_files_and_organizer():
+    db = FakeDB()
+    blob = {
+        "organizer": {"email": "bob@example.com"},
+        "files": [{"key": "k1", "filename": "a.pdf", "mime_type": "application/pdf", "size": 3}],
+    }
+    db.select_result = [(1, "k1", "e@x", None, 0, None, "Abc.ics", blob)]
+    meta = RepositoryEvent(db).find_sync_metadata("cal-key-1", with_files=True)[0]
+    assert meta.files == [CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)]
+    assert meta.organizer.email == "bob@example.com"
+
+
+def test_find_sync_metadata_without_files():
+    db = FakeDB()
+    db.select_result = [(1, "k1", "e@x", None, 0, None, "Abc.ics")]
+    meta = RepositoryEvent(db).find_sync_metadata("cal-key-1")[0]
+    assert meta.files == [] and meta.organizer is None
 
 
 def test_update_requires_event_id():

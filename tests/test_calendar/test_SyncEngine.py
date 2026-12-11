@@ -7,7 +7,9 @@ import pytest
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalEventSyncMeta import CalEventSyncMeta
+from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalSyncResult import CalSyncResult
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
@@ -403,3 +405,43 @@ def test_apply_ics_keeps_attendees_by_default():
     engine.apply_ics(_make_calendar(), "ics", delete_missing=False)
 
     assert len(inserted[0].attendees) == 1
+
+
+# ========== files of an event replaced ==========
+
+def _replacing(stored_files, organizer=None):
+    engine, sources, _ = _build_engine()
+    mock_source = MagicMock()
+    meta = _make_meta("e1", sequence=1)
+    meta.files = stored_files
+    meta.organizer = organizer
+    mock_source.get_sync_metadata.return_value = [meta]
+    sources.get.return_value = mock_source
+    engine._deserializer = MagicMock()
+    engine._deserializer.deserialize.return_value.events = [_make_event("e1", sequence=2)]
+    return engine, mock_source
+
+
+def test_import_keeps_files_of_replaced_event():
+    stored = [CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)]
+    engine, mock_source = _replacing(stored)
+    engine.apply_ics(_make_calendar(), "ics", delete_missing=False, keep_files=True)
+    assert mock_source.update_event.call_args[0][0].files == stored
+    mock_source.get_sync_metadata.assert_called_once_with(with_files=True)
+    mock_source.get_event.assert_not_called()
+
+
+def test_sync_does_not_read_replaced_event():
+    engine, mock_source = _replacing([CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)])
+    engine.apply_ics(_make_calendar(), "ics", delete_missing=True)
+    assert mock_source.update_event.call_args[0][0].files == []
+    mock_source.get_sync_metadata.assert_called_once_with(with_files=False)
+
+
+def test_import_drops_files_of_another_organizer():
+    stored = [CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)]
+    engine, mock_source = _replacing(stored, organizer=CalOrganizer(email="bob@example.com"))
+    engine._deserializer.deserialize.return_value.events[0].organizer = CalOrganizer(email="alice@example.com")
+    engine.apply_ics(_make_calendar(), "ics", delete_missing=False, keep_files=True)
+    assert mock_source.update_event.call_args[0][0].files == []
+

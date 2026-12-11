@@ -89,6 +89,7 @@ class SyncEngine:
         delete_missing: bool, default_timezone: str | None = None,
         rewrite_owner_email: str | None = None,
         remove_attendees: bool = False,
+        keep_files: bool = False,
     ) -> CalSyncResult:
         """Parse an ICS payload and apply it to the calendar via the upsert/diff pipeline.
 
@@ -109,6 +110,8 @@ class SyncEngine:
         :param remove_attendees: When True, every parsed event has its ATTENDEE list cleared -
             used by the import flow when imported events must not carry over their original
             guest list. Defaults to False (attendees preserved).
+        :param keep_files: When True, an event replaced keeps the files stored for it, which no iCalendar carries -
+            used by the import flow. The events of a subscription have none: its sync does not read them.
         :return: Counters of inserted, updated and deleted rows.
         :raises RequestException: ERROR_CALENDAR_ICS_PARSE_FAILED if the payload exceeds
             ``MAX_ICS_EVENTS`` or cannot be deserialized.
@@ -127,20 +130,34 @@ class SyncEngine:
         if remove_attendees:
             for event in remote_events:
                 event.attendees = []
-        return self._apply_diff(calendar, remote_events, delete_missing=delete_missing, default_timezone=default_timezone)
+        return self._apply_diff(
+            calendar,
+            remote_events,
+            delete_missing=delete_missing,
+            default_timezone=default_timezone,
+            keep_files=keep_files,
+        )
+
+    @staticmethod
+    def _same_organizer(replaced: CalEventSyncMeta, remote: CalEvent) -> bool:
+        """Return whether an event replaced has no organizer or the one of the event replacing it."""
+        return replaced.organizer is None or (
+            remote.organizer is not None and replaced.organizer.email == remote.organizer.email
+        )
 
     def _apply_diff(  # pylint: disable=too-many-locals
         self, calendar: CalCalendar, remote_events: list[CalEvent], *,
-        delete_missing: bool, default_timezone: str | None = None,
+        delete_missing: bool, default_timezone: str | None = None, keep_files: bool = False,
     ) -> CalSyncResult:
         """Compare remote events with local DB and apply inserts/updates, plus optional deletes.
 
         The sync engine writes directly to the source, bypassing the module ACL checks.
         ``delete_missing`` controls whether local rows absent from the payload are removed.
         ``default_timezone`` anchors floating datetimes (no explicit TZ) when set.
+        ``keep_files`` keeps the files of a row replaced (see apply_ics).
         """
         source = self._sources.get(calendar)
-        local_metadata: list[CalEventSyncMeta] = source.get_sync_metadata()
+        local_metadata: list[CalEventSyncMeta] = source.get_sync_metadata(with_files=keep_files)
         local_by_key: dict[tuple[str, datetime | None], CalEventSyncMeta] = {
             (m.uid, m.recurrence_id): m for m in local_metadata
         }
@@ -182,6 +199,10 @@ class SyncEngine:
                     remote_evt.db_id = local_meta.db_id
                     # The name of the object of the row is not in the text read
                     remote_evt.object_name = local_meta.object_name
+                    # The files of its organizer only: an attendee importing over their copy, made its organizer by the
+                    # import, must not own the files of the organizer
+                    if keep_files and self._same_organizer(local_meta, remote_evt):
+                        remote_evt.files = local_meta.files
                     source.update_event(remote_evt)
                     updated += 1
 
