@@ -3,9 +3,14 @@ from typing import TYPE_CHECKING
 
 from http import HTTPStatus
 
-from app.dav.DavConst import DAV_AUTO_SCHEDULE_CLASS, DAV_COMPLIANCE_CLASSES
+from app.dav.DavConst import DAV_AUTO_SCHEDULE_CLASS, DAV_COMPLIANCE_CLASSES, DAV_MANAGED_ATTACHMENTS_CLASSES
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
+from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
+from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
+from app.dav.resource.DavCalendarResource import DavCalendarResource
+from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 
 if TYPE_CHECKING:
@@ -31,9 +36,18 @@ class DavOptionsHandler(DavHandler):
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path
         """
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
+        if isinstance(resource, DavCalendarFileResource):
+            # A file of a calendar object is served over plain HTTP: no WebDAV class (RFC 8607 section 3.8)
+            return DavResponse(status=HTTPStatus.OK, headers={"Allow": ", ".join(sorted(resource.methods()))})
         classes: tuple[str, ...] = DAV_COMPLIANCE_CLASSES
         if resource.schedules():
             classes += (DAV_AUTO_SCHEDULE_CLASS,)
+        # The files of the events are served from the home of the calendars down to their objects; the Apple clients
+        # read the classes of the server on the principal only
+        if isinstance(
+            resource, (DavPrincipalResource, DavCalendarHomeResource, DavCalendarResource, DavCalendarObjectResource)
+        ):
+            classes += DAV_MANAGED_ATTACHMENTS_CLASSES
         headers: dict[str, str] = {
             "DAV": ", ".join(classes),
             "Allow": ", ".join(sorted(resource.methods())),

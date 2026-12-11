@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from app.auth.User import User
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
@@ -19,6 +20,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     SCHEDULE_STATUS_SUCCESS,
     SCHEDULE_STATUS_UNAVAILABLE,
 )
+from app.manager.dav.protocol.model.DavFile import DavFile
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavScheduleRecipient import DavScheduleRecipient
 from app.manager.dav.protocol.model.DavScheduleResponse import DavScheduleResponse
@@ -36,6 +38,7 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalCalendarTimezoneDeserializerIcal import CalCalendarTimezoneDeserializerIcal
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
+from app.module.calendar.serializer.CalEventFileSerializerIcal import CalEventFileSerializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
@@ -61,6 +64,7 @@ if TYPE_CHECKING:
     from app.manager.dav.protocol.model.DavName import DavName
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.model.CalEventFile import CalEventFile
     from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
     from app.module.calendar.model.CalFreeBusyRequest import CalFreeBusyRequest
@@ -397,13 +401,19 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         path, or None for an unknown event (see get_all_events)."""
         return self.get_all_events(calendar_name=calendar_name, object_names=[object_name]).get(object_name)
 
-    def get_event_ics(self, calendar_name: str, object_name: str) -> str:
+    def get_event_ics(self, calendar_name: str, object_name: str, object_url: str | None = None) -> str:
         """Return an event found by get_all_events or get_event in the request, as a VCALENDAR holding its
-        components, from the ones already read."""
-        return self._ics_serializer.serialize(self._found_events(calendar_name=calendar_name, object_name=object_name))
+        components, from the ones already read. With ``object_url``, the absolute URL of the event, its files are
+        written as ATTACH under it (RFC 8607 section 4)."""
+        events: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
+        if object_url is None:
+            return self._ics_serializer.serialize(events)
+        return CalObjectSerializerIcal(
+            CalEventsSerializerIcal(CalEventSerializerIcal()), file_serializer=CalEventFileSerializerIcal(object_url)
+        ).serialize(events)
 
-    def get_event_instances_ics(
-        self, calendar_name: str, object_name: str, start: datetime, end: datetime
+    def get_event_instances_ics(  # pylint: disable=too-many-locals
+        self, calendar_name: str, object_name: str, start: datetime, end: datetime, object_url: str | None = None
     ) -> str | None:
         """
         Return an event found in the request as a VCALENDAR holding its instances over a time range, without
@@ -421,6 +431,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type start: datetime
         :param end: The end of the time range
         :type end: datetime
+        :param object_url: The absolute URL of the event, under which the files of its instances are written as ATTACH,
+            or None to write none
+        :type object_url: str | None
         :raises RequestException: ERROR_CALENDAR_DATE_RANGE_TOO_LARGE for a range longer than the calendar module
             expands
         :raises BugException: for an event not found in the request
@@ -458,9 +471,73 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         # The first component of the event is the master, or an occurrence of an unknown series
         series_all_day: bool | None = bool(first_event.all_day) if first_event.recurrence_id is None else None
         serializer: CalObjectInstancesSerializerIcal = CalObjectInstancesSerializerIcal(
-            CalObjectSerializerIcal(CalEventsSerializerIcal(CalEventSerializerIcal(), series_all_day=series_all_day))
+            CalObjectSerializerIcal(
+                CalEventsSerializerIcal(CalEventSerializerIcal(), series_all_day=series_all_day),
+                file_serializer=CalEventFileSerializerIcal(object_url) if object_url is not None else None,
+            )
         )
         return serializer.serialize(found)
+
+    def get_event_file(self, calendar_name: str, object_name: str, file_key: str) -> DavFile:
+        """Return a file of an event found in the request (RFC 8607 managed attachment), as the user sees the event:
+        through the series, or its first component (see ModuleCalendar.get_event_file).
+
+        :raises RequestException: ERROR_CALENDAR_EVENT_FILE_NOT_FOUND for a key the event does not show to the user,
+            ERROR_CALENDAR_EVENT_FILE_GONE when its bytes are no longer stored
+        """
+        event: CalEvent = self._found_events(calendar_name=calendar_name, object_name=object_name)[0]
+        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
+        file: CalEventFile
+        data: bytes
+        file, data = self.module.get_event_file(
+            calendar_user=calendar_user, event_key=event.require_key, file_key=file_key
+        )
+        return DavFile(key=file.key, filename=file.filename, content_type=file.mime_type, body=data)
+
+    def create_event_file(
+        self, calendar_name: str, object_name: str, data: bytes, filename: str, mime_type: str
+    ) -> str:
+        """Add a file to an event found in the request, for its organizer (see ModuleCalendar.create_event_file), and
+        return its key. No iMIP: a change of files makes no new revision."""
+        event: CalEvent = self._event_with_files(calendar_name=calendar_name, object_name=object_name)
+        stored: CalEventFile
+        _, stored = self.module.create_event_file(
+            calendar_user=self._calendar_user_for(self._require_calendar(calendar_name)),
+            event_key=event.require_key,
+            data=data,
+            filename=filename,
+            mime_type=mime_type,
+        )
+        del self._events_by_name[(calendar_name, object_name)]
+        return stored.key
+
+    def update_event_file(
+        self, calendar_name: str, object_name: str, file_key: str, data: bytes, filename: str, mime_type: str
+    ) -> str:
+        """Replace a file of an event found in the request by a new one, under a new key it returns (see
+        ModuleCalendar.update_event_file)."""
+        event: CalEvent = self._event_with_files(calendar_name=calendar_name, object_name=object_name)
+        stored: CalEventFile
+        _, stored = self.module.update_event_file(
+            calendar_user=self._calendar_user_for(self._require_calendar(calendar_name)),
+            event_key=event.require_key,
+            file_key=file_key,
+            data=data,
+            filename=filename,
+            mime_type=mime_type,
+        )
+        del self._events_by_name[(calendar_name, object_name)]
+        return stored.key
+
+    def delete_event_file(self, calendar_name: str, object_name: str, file_key: str) -> None:
+        """Remove a file from an event found in the request (see ModuleCalendar.delete_event_file)."""
+        event: CalEvent = self._event_with_files(calendar_name=calendar_name, object_name=object_name)
+        self.module.delete_event_file(
+            calendar_user=self._calendar_user_for(self._require_calendar(calendar_name)),
+            event_key=event.require_key,
+            file_key=file_key,
+        )
+        del self._events_by_name[(calendar_name, object_name)]
 
     def schedules(self) -> bool:
         """Return whether the server sends the iMIP messages of the writes of the user over DAV (RFC 6638): unless
@@ -549,7 +626,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         only what changed, and takes from an attendee only what an attendee may change, on each component. Its floating
         dates are read in the time zone of the event replaced. When the server schedules (see schedules), the iMIP
         messages are sent as by the REST API, by component: the CANCEL of an occurrence deleted, the REQUEST of a new
-        revision of an event the user organizes, the REPLY of a new answer of the user.
+        revision of an event the user organizes, the REPLY of a new answer of the user. The files of an event the user
+        organizes that it no longer cites are removed then (see _files_left_out).
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -574,6 +652,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         if events[0].component_type == ComponentType.TASK:
             self.module.update_task(calendar_user, events[0].require_key, events[0])
         else:
+            # Read before the writes: the calendar module resolves what the components cite
+            left_out: list[CalEventFile] = InterfaceDavCalendar._files_left_out(
+                calendar_user=calendar_user, stored=stored, events=events
+            )
             slots: set[datetime | None] = {event.recurrence_id for event in events}
             for occurrence in stored:
                 if occurrence.recurrence_id is None or occurrence.recurrence_id in slots:
@@ -614,6 +696,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                     InterfaceDavCalendar._message(
                         calendar_user=calendar_user, stored=by_slot.get(event.recurrence_id, stored[0]), written=written
                     )
+                )
+            for file in left_out:
+                self.module.delete_event_file(
+                    calendar_user=calendar_user, event_key=stored[0].require_key, file_key=file.key
                 )
         del self._events_by_name[(calendar_name, object_name)]
 
@@ -760,6 +846,38 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         return {
             object_name: self._events_serializer.serialize(components) for object_name, components in by_name.items()
         }
+
+    @staticmethod
+    def _files_left_out(
+        calendar_user: CalendarUser, stored: list[CalEvent], events: list[CalEvent]
+    ) -> list[CalEventFile]:
+        """Return the files of an event the user organizes that its series, or its only component, about to be written
+        cites no longer, by MANAGED-ID nor by their URL: Apple Calendar and Thunderbird remove a file that way (RFC 8607
+        section 3.9). A file belongs to the series, whose occurrences take it: an occurrence written without it removes
+        nothing, and one still citing it keeps nothing the series no longer cites."""
+        series: CalEvent = stored[0]
+        written: CalEvent = events[0]
+        if written.recurrence_id is not None:
+            return []
+        if series.organizer is not None and not calendar_user.organizes(series):
+            return []
+        cited: set[str] = {file.key for file in written.files_cited}
+        cited |= {
+            urlsplit(attachment.url).path.rstrip("/").rsplit("/", 1)[-1]
+            for attachment in written.attachments
+            if attachment.url
+        }
+        return [file for file in series.files if file.key not in cited]
+
+    def _event_with_files(self, calendar_name: str, object_name: str) -> CalEvent:
+        """Return the first component of an event found in the request, whose files are written: a task has none.
+
+        :raises RequestException: ERROR_DAV_ACTION_INVALID for a task
+        """
+        event: CalEvent = self._found_events(calendar_name=calendar_name, object_name=object_name)[0]
+        if event.component_type == ComponentType.TASK:
+            raise RequestException(error=err.ERROR_DAV_ACTION_INVALID)
+        return event
 
     def _found_events(self, calendar_name: str, object_name: str) -> list[CalEvent]:
         """Return the components of an event found by get_all_events or get_event in the request, never empty.

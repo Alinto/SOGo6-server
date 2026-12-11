@@ -1,7 +1,12 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE, DAV_OBJECT_REPORTS
+from app.dav.DavConst import (
+    DAV_ATTACHMENT_ADD,
+    DAV_ATTACHMENT_UPDATE,
+    DAV_CALENDAR_CONTENT_TYPE,
+    DAV_OBJECT_REPORTS,
+)
 from app.dav.DavPath import DavPath
 from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavResource import DavResource
@@ -59,7 +64,7 @@ class DavCalendarObjectResource(DavResource):
     def content(self) -> DavContent:
         """Return the object as a VCALENDAR, with the entity tag of its properties."""
         ics: str = self._calendar_interface.get_event_ics(
-            calendar_name=self._calendar_name, object_name=self._object_name
+            calendar_name=self._calendar_name, object_name=self._object_name, object_url=self._url()
         )
         etag: DavPropValue = self._properties.values[DAV_GETETAG]
         if not isinstance(etag, DavText):
@@ -72,12 +77,16 @@ class DavCalendarObjectResource(DavResource):
         """
         if expand is None:
             return self._calendar_interface.get_event_ics(
-                calendar_name=self._calendar_name, object_name=self._object_name
+                calendar_name=self._calendar_name, object_name=self._object_name, object_url=self._url()
             )
         if expand.start is None or expand.end is None:
             raise BugException("Expand read without both bounds")
         return self._calendar_interface.get_event_instances_ics(
-            calendar_name=self._calendar_name, object_name=self._object_name, start=expand.start, end=expand.end
+            calendar_name=self._calendar_name,
+            object_name=self._object_name,
+            start=expand.start,
+            end=expand.end,
+            object_url=self._url(),
         )
 
     def write(self, body: bytes, media_type: str, charset: str | None) -> None:
@@ -96,6 +105,68 @@ class DavCalendarObjectResource(DavResource):
                 raise
             raise DavPrivilegeException(
                 error=ex.error, href=DavHref(path=self.path), privilege=DAV_WRITE_CONTENT
+            ) from ex
+
+    def post(self, body: bytes, media_type: str, charset: str | None) -> bytes:
+        """Refuse a POST without action: an object receives only the actions on its files (see manage_file).
+
+        :raises RequestException: ERROR_DAV_ACTION_INVALID
+        """
+        raise RequestException(error=err.ERROR_DAV_ACTION_INVALID)
+
+    def manage_file(
+        self, action: str, managed_id: str | None, body: bytes, media_type: str, filename: str
+    ) -> str | None:
+        """
+        Add, replace or remove a file of the object (RFC 8607 section 3.3), for its organizer (see
+        InterfaceDavCalendar).
+
+        :param action: DAV_ATTACHMENT_ADD, DAV_ATTACHMENT_UPDATE or DAV_ATTACHMENT_REMOVE
+        :type action: str
+        :param managed_id: The key of the file to replace or to remove, None to add one
+        :type managed_id: str | None
+        :param body: The bytes of the file added or replacing
+        :type body: bytes
+        :param media_type: Their type, in lowercase without parameters (see DavRequest)
+        :type media_type: str
+        :param filename: The name of the file, from the Content-Disposition of the request, or empty
+        :type filename: str
+        :raises RequestException: ERROR_DAV_MANAGED_ID_INVALID for a key the object does not have, or the error of the
+            calendar module
+        :raises DavPrivilegeException: for an attendee or a user who may not modify the object, naming
+            DAV:write-content on it (RFC 3744 section 7.1.1)
+        :return: The key of the file added or replacing, None for a removal
+        :rtype: str | None
+        """
+        try:
+            if action == DAV_ATTACHMENT_ADD:
+                return self._calendar_interface.create_event_file(
+                    calendar_name=self._calendar_name,
+                    object_name=self._object_name,
+                    data=body,
+                    filename=filename,
+                    mime_type=media_type,
+                )
+            if action == DAV_ATTACHMENT_UPDATE:
+                return self._calendar_interface.update_event_file(
+                    calendar_name=self._calendar_name,
+                    object_name=self._object_name,
+                    file_key=managed_id or "",
+                    data=body,
+                    filename=filename,
+                    mime_type=media_type,
+                )
+            self._calendar_interface.delete_event_file(
+                calendar_name=self._calendar_name, object_name=self._object_name, file_key=managed_id or ""
+            )
+            return None
+        except RequestException as ex:
+            if ex.error is err.ERROR_CALENDAR_EVENT_FILE_NOT_FOUND:
+                raise RequestException(error=err.ERROR_DAV_MANAGED_ID_INVALID) from ex
+            if ex.error not in (err.ERROR_CALENDAR_NOT_ORGANIZER, err.ERROR_CALENDAR_ACCESS_DENIED):
+                raise
+            raise DavPrivilegeException(
+                error=err.ERROR_CALENDAR_ACCESS_DENIED, href=DavHref(path=self.path), privilege=DAV_WRITE_CONTENT
             ) from ex
 
     def delete(self, reply: bool = True) -> None:
@@ -144,6 +215,10 @@ class DavCalendarObjectResource(DavResource):
 
     def _own_properties(self) -> dict[DavName, DavPropValue]:
         return dict(self._properties.values)
+
+    def _url(self) -> str:
+        """Return the absolute URL of the object, under which its files are served (see DavCalendarFileResource)."""
+        return DavPath.url(account=self._account, path=self.path)
 
     def _resource_types(self) -> tuple[DavName, ...]:
         return ()

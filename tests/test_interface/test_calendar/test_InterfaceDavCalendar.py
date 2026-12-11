@@ -21,6 +21,8 @@ from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
+from app.manager.dav.protocol.model.DavFile import DavFile
 from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
@@ -1277,3 +1279,153 @@ def test_busy_times_end_not_after_start(busy, end):
     with pytest.raises(RequestException) as ex:
         busy.get_busy_times(_fb_request("mailto:bob@example.org", end=end))
     assert ex.value.error == err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST
+
+
+# ========== Tests for the files of the events (RFC 8607) ==========
+
+_FILE = CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)
+
+
+def test_get_event_ics_writes_the_files_under_the_object(interface):
+    interface.module.events = [replace(EVENTS[2], files=[_FILE])]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    url = "https://dav.example.org/dav/alice@example.org/Calendar/personal/single@example.org.ics"
+    ics = interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics", object_url=url)
+    assert "MANAGED-ID=k1" in ics
+    assert f"{url}/k1" in ics.replace("\r\n ", "")
+    assert "ATTACH" not in interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics")
+
+
+def test_get_event_file(interface):
+    calls = []
+
+    def get_event_file(calendar_user, event_key, file_key):
+        calls.append((calendar_user.owner.uid, event_key, file_key))
+        return _FILE, b"pdf"
+
+    interface.module.get_event_file = get_event_file
+    interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics")
+    found = interface.get_event_file(calendar_name="personal", object_name="weekly@example.org.ics", file_key="k1")
+    assert found == DavFile(key="k1", filename="a.pdf", content_type="application/pdf", body=b"pdf")
+    assert calls == [("alice@example.org", "k-master", "k1")]
+
+
+def test_event_files_written_on_the_series_and_read_again(interface):
+    calls = []
+    new = CalEventFile(key="k2", filename="b.txt", mime_type="text/plain", size=1)
+    interface.module.create_event_file = lambda **kwargs: calls.append(("add", kwargs)) or (EVENTS[1], _FILE)
+    interface.module.update_event_file = lambda **kwargs: calls.append(("update", kwargs)) or (EVENTS[1], new)
+    interface.module.delete_event_file = lambda **kwargs: calls.append(("remove", kwargs)) or EVENTS[1]
+    name = {"calendar_name": "personal", "object_name": "weekly@example.org.ics"}
+    interface.get_event(**name)
+    assert interface.create_event_file(**name, data=b"pdf", filename="a.pdf", mime_type="application/pdf") == "k1"
+    interface.get_event(**name)
+    replaced = interface.update_event_file(**name, file_key="k1", data=b"b", filename="b.txt", mime_type="text/plain")
+    assert replaced == "k2"
+    interface.get_event(**name)
+    interface.delete_event_file(**name, file_key="k2")
+    assert [(action, kwargs["event_key"], kwargs.get("file_key")) for action, kwargs in calls] == [
+        ("add", "k-master", None),
+        ("update", "k-master", "k1"),
+        ("remove", "k-master", "k2"),
+    ]
+    reads = len(interface.module.reads)
+    interface.get_event(**name)
+    assert len(interface.module.reads) > reads
+
+
+def test_files_of_a_task_refused(interface):
+    interface.get_event(calendar_name="personal", object_name="task@example.org.ics")
+    with pytest.raises(RequestException) as ex:
+        interface.create_event_file(
+            calendar_name="personal", object_name="task@example.org.ics", data=b"x", filename="a", mime_type=""
+        )
+    assert ex.value.error is err.ERROR_DAV_ACTION_INVALID
+
+
+def test_get_event_instances_ics_writes_the_files_under_the_object(interface):
+    interface.module.events = [replace(EVENTS[2], files=[_FILE])]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    url = "https://dav.example.org/dav/alice@example.org/Calendar/personal/single@example.org.ics"
+    ics = interface.get_event_instances_ics(
+        calendar_name="personal", object_name="single@example.org.ics", start=_at(1), end=_at(30), object_url=url
+    )
+    assert f"{url}/k1" in ics.replace("\r\n ", "")
+    assert "MANAGED-ID=k1" in ics
+
+
+def _object_ics(*attach_lines):
+    return "\r\n".join(
+        [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Test//EN",
+            "BEGIN:VEVENT",
+            "UID:single@example.org",
+            "DTSTART:20261103T090000Z",
+            "DTEND:20261103T100000Z",
+            *attach_lines,
+            "END:VEVENT",
+            "END:VCALENDAR",
+            "",
+        ]
+    )
+
+
+def _with_two_files(interface, organizer):
+    second = CalEventFile(key="k2", filename="b.txt", mime_type="text/plain", size=1)
+    interface.module.events = [replace(EVENTS[2], files=[_FILE, second], organizer=organizer)]
+    deleted = []
+    interface.module.delete_event_file = lambda **kwargs: deleted.append(kwargs["file_key"])
+    return deleted
+
+
+@pytest.mark.parametrize(
+    "attach_lines, deleted_keys",
+    [
+        ([], ["k1", "k2"]),
+        (["ATTACH;MANAGED-ID=k1:https://h/x.ics/k1"], ["k2"]),
+        (["ATTACH;MANAGED-ID=k1:https://h/x.ics/k1", "ATTACH:https://h/x.ics/k2"], []),
+    ],
+)
+def test_update_event_removes_the_files_left_out(interface, attach_lines, deleted_keys):
+    deleted = _with_two_files(interface, organizer=None)
+    _updated(interface, "single@example.org.ics", _object_ics(*attach_lines))
+    assert deleted == deleted_keys
+
+
+def test_update_event_of_an_invitation_keeps_the_files(interface):
+    deleted = _with_two_files(interface, organizer=CalOrganizer(email="bob@example.org"))
+    _updated(interface, "single@example.org.ics", _object_ics())
+    assert deleted == []
+
+
+@pytest.mark.parametrize(
+    "cited_by, deleted",
+    [("RRULE:FREQ=WEEKLY", []), ("RECURRENCE-ID:20261109T090000Z", [("k-master", "k1")])],
+)
+def test_update_series_files_decided_by_the_series(interface, cited_by, deleted):
+    moved = replace(EVENTS[0], date_start=_at(9, 11), date_end=_at(9, 12), files=[_FILE])
+    interface.module.events = [replace(EVENTS[1], files=[_FILE]), moved]
+    removed = []
+    interface.module.delete_event_file = lambda **kwargs: removed.append((kwargs["event_key"], kwargs["file_key"]))
+    attach = "ATTACH;MANAGED-ID=k1:https://h/x.ics/k1"
+    ics = _series_ics("weekly@example.org", 9).replace(cited_by, f"{cited_by}\r\n{attach}")
+    _updated(interface, "weekly@example.org.ics", ics)
+    assert removed == deleted
+
+
+def test_update_event_files_cited_read_before_the_write(interface):
+    deleted = _with_two_files(interface, organizer=None)
+    update_event = interface.module.update_event
+
+    def resolving(calendar_user, event_key, event_update, organizer):
+        # The calendar module resolves what the components cite, as EventFileProcessor.take_received does
+        event_update.files_cited = []
+        event_update.attachments = []
+        return update_event(calendar_user, event_key, event_update, organizer)
+
+    interface.module.update_event = resolving
+    ics = _object_ics("ATTACH;MANAGED-ID=k1:https://h/x.ics/k1", "ATTACH:https://h/x.ics/k2")
+    _updated(interface, "single@example.org.ics", ics)
+    assert deleted == []

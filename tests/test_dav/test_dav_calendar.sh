@@ -75,6 +75,9 @@ TEST COVERAGE:
   20  Free/busy: scheduling outbox and inbox, their privileges and reports, busy time requests as Thunderbird and
       Apple send them, what makes a person busy in its calendars and in the ones shared with it, preferences, range,
       REST, refused requests, the limit of attendees, invitations sent by the client, the attendee grid of Thunderbird
+  F   Files of the events (RFC 8607 managed attachments): announced with their limits, added, written in the object
+      and downloaded over DAV and REST, refused requests and limits, sent back by a client with or without MANAGED-ID,
+      copied, removed by a PUT without them, of an invitation, replaced and removed, of a series, in Thunderbird
 EOF
     exit 0
 }
@@ -567,13 +570,13 @@ for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
     if [ "$path" = /dav/ ]; then
         check_equal "DAV" "$(header DAV)" "1, calendar-access"
     else
-        check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule"
+        check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
     fi
 done
 CODE=$(dav OPTIONS "$CAL_PATH")
 check_code "OPTIONS of a calendar" "$CODE" "200"
 check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND PROPPATCH REPORT "
-check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule"
+check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
 
 step "7. Methods - refused and unknown"
 info "PUT and DELETE write a calendar object only, PROPPATCH the properties of a resource: the other writing methods, and PUT and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501. A resource refuses with 403 each property it does not write, and the others with 424: nothing is written (RFC 4918 section 9.2). Removing a property it does not have is not an error."
@@ -925,7 +928,7 @@ CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I -u "$USER:$PASS" 
 check_code "HEAD of the object" "$CODE" "200"
 check_equal "ETag" "$(header ETag)" "$FULL_ETAG"
 CODE=$(dav OPTIONS "$FULL_PATH")
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE GET HEAD OPTIONS PROPFIND PROPPATCH PUT REPORT "
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE GET HEAD OPTIONS POST PROPFIND PROPPATCH PUT REPORT "
 
 step "22. Calendar object - Thunderbird"
 info "What a user sees in the event."
@@ -2898,6 +2901,360 @@ CODE=$(req -X DELETE "$BASE/calendars/$FB_KEY" -H "$H_AUTH")
 check_code "DELETE /calendars of the busy time of the user" "$CODE" "200"
 
 # -- END -----------------------------------------------------------------------
+
+step "F1. Files - announced, with their limits"
+info "The home of the calendars and the calendars announce the managed attachments (RFC 8607 section 3.2, step 6). A
+  calendar gives the size and the number of files of an object, the home an empty server of the files: a client
+  keeps the scheme and the host of the home (section 6). They are answered when asked by name only."
+
+CODE=$(propfind "$CAL_PATH" 0 C:max-attachment-size C:max-attachments-per-resource)
+check_code "PROPFIND of the limits of the files" "$CODE" "207"
+check_equal "max-attachment-size" "$(prop "$CAL_PATH" max-attachment-size)" "10485760"
+check_equal "max-attachments-per-resource" "$(prop "$CAL_PATH" max-attachments-per-resource)" "20"
+CODE=$(propfind "$HOME_PATH" 0 C:managed-attachments-server-URL)
+check_equal "managed-attachments-server-URL" "$(prop_status "$HOME_PATH" managed-attachments-server-URL)" "HTTP/1.1 200 OK"
+CODE=$(dav PROPFIND "$CAL_PATH" -H "Depth: 0" -H "Content-Type: application/xml" -d "<D:propfind $XMLNS><D:allprop/></D:propfind>")
+check_not_contains "allprop of a calendar" "$(body)" "max-attachment-size"
+
+
+step "F2. Files - added, written in the object, downloaded"
+info "A POST attachment-add stores the file of its body, named after its Content-Disposition: 201 with its key
+  (Cal-Managed-ID) and the new entity tag of the object. The object writes it as an ATTACH with its MANAGED-ID,
+  FILENAME, SIZE and FMTTYPE, at a URL under the object, which serves it as an attachment, never listed and with no
+  DAV class. The REST API lists it with the event and serves the same bytes."
+
+FILE_RUN="${CAL_KEY:0:8}"
+FILE_OBJ="${CAL_PATH}files-$FILE_RUN.ics"
+CODE=$(put "$FILE_OBJ" "BEGIN:VEVENT
+UID:files-$FILE_RUN
+DTSTAMP:20370901T080000Z
+DTSTART:20370915T080000Z
+DTEND:20370915T090000Z
+SUMMARY:Files $FILE_RUN
+END:VEVENT")
+check_code "PUT of an event" "$CODE" "201"
+CODE=$(dav GET "$FILE_OBJ")
+FILE_ETAG=$(header ETag)
+printf 'hello' > "$WORKDIR/file.txt"
+CODE=$(dav POST "$FILE_OBJ?action=attachment-add" -H "Content-Type: text/plain" \
+    -H "Content-Disposition: attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.txt" --data-binary "@$WORKDIR/file.txt")
+check_code "POST attachment-add" "$CODE" "201"
+FILE_KEY=$(header Cal-Managed-ID)
+[ -n "$FILE_KEY" ] && ok "Cal-Managed-ID: $FILE_KEY" || fail "no Cal-Managed-ID"
+[ -n "$(header ETag)" ] && [ "$(header ETag)" != "$FILE_ETAG" ] && ok "new entity tag of the object" \
+    || fail "entity tag '$(header ETag)', before '$FILE_ETAG'"
+CODE=$(dav GET "$FILE_OBJ")
+check_code "GET of the object" "$CODE" "200"
+FILE_ATTACH=$(unfold < "$TMPFILE" | grep '^ATTACH' || true)
+check_contains "ATTACH" "$FILE_ATTACH" "MANAGED-ID=$FILE_KEY"
+check_contains "ATTACH" "$FILE_ATTACH" "résumé.txt"
+check_contains "ATTACH" "$FILE_ATTACH" "SIZE=5"
+check_contains "ATTACH" "$FILE_ATTACH" "FMTTYPE=text/plain"
+check_contains "ATTACH" "$FILE_ATTACH" ":$DAV$FILE_OBJ/$FILE_KEY"
+CODE=$(dav GET "$FILE_OBJ/$FILE_KEY")
+check_code "GET of the file" "$CODE" "200"
+cmp -s "$TMPFILE" "$WORKDIR/file.txt" && ok "bytes of the file" || fail "bytes of the file: '$(body)'"
+check_equal "Content-Type" "$(header Content-Type)" "text/plain"
+check_equal "Content-Disposition" "$(header Content-Disposition)" "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.txt"
+check_equal "X-Content-Type-Options" "$(header X-Content-Type-Options)" "nosniff"
+check_equal "Content-Security-Policy" "$(header Content-Security-Policy)" "sandbox"
+check_equal "Cache-Control" "$(header Cache-Control)" "private, no-store"
+check_equal "ETag of the file" "$(header ETag)" "\"$FILE_KEY\""
+CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I -u "$USER:$PASS" "$DAV$FILE_OBJ/$FILE_KEY")
+check_code "HEAD of the file" "$CODE" "200"
+CODE=$(dav OPTIONS "$FILE_OBJ/$FILE_KEY")
+check_equal "Allow of the file" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "GET HEAD OPTIONS "
+check_equal "no DAV class for a file" "$(header DAV)" ""
+CODE=$(propfind "$CAL_PATH" 1 D:getetag)
+check_not_contains "files never listed" "$(hrefs)" "$FILE_KEY"
+CODE=$(req "$BASE/calendars/$CAL_KEY/events?start_date_time=$(iso 20370915)&end_date_time=$(iso 20370916)" -H "$H_AUTH")
+FILE_EVENT_KEY=$(extract "[.data.events[] | select(.uid == \"files-$FILE_RUN\") | .key][0]")
+CODE=$(req "$BASE/events/$FILE_EVENT_KEY" -H "$H_AUTH")
+check_equal "file of the event over REST" "$(extract '[.data.files[] | .key + " " + .filename] | join(",")')" \
+    "$FILE_KEY résumé.txt"
+CODE=$(req "$BASE/events/$FILE_EVENT_KEY/files/$FILE_KEY" -H "$H_AUTH")
+check_code "GET of the file over REST" "$CODE" "200"
+cmp -s "$TMPFILE" "$WORKDIR/file.txt" && ok "bytes over REST" || fail "bytes over REST: '$(body)'"
+
+
+step "F3. Files - refused requests"
+info "A POST without action or with another one, with rid (no file of a single occurrence), with a managed-id it
+  should not have or lacks, or of an unknown file: 403 naming the condition (RFC 8607 section 3.11). A stale If-Match:
+  412. The URL of a file is only read: DELETE, PUT, PROPFIND and PROPPATCH 405. Another account does not reach it:
+  404. A file over 10 MB, a 21st file of an object or a file of a task: 403 max-attachment-size,
+  max-attachments-per-resource, valid-action. The files of an object deleted are gone."
+
+FILE_UNKNOWN="0b8a7c1e-3f2d-4b6a-9c5e-1d2f3a4b5c6d"
+for FILE_CASE in "|valid-action" "?action=attachment-move|valid-action" "?action=attachment-add&rid=M|valid-rid" \
+    "?action=attachment-add&managed-id=$FILE_KEY|valid-managed-id" "?action=attachment-remove|valid-managed-id" \
+    "?action=attachment-remove&managed-id=$FILE_UNKNOWN|valid-managed-id"; do
+    CODE=$(dav POST "$FILE_OBJ${FILE_CASE%%|*}" -H "Content-Type: text/plain" --data-binary "@$WORKDIR/file.txt")
+    check_code "POST $FILE_OBJ${FILE_CASE%%|*}" "$CODE" "403"
+    check_contains "condition" "$(body)" "${FILE_CASE#*|}"
+done
+CODE=$(dav POST "$FILE_OBJ?action=attachment-add" -H "Content-Type: text/plain" -H 'If-Match: "stale"' \
+    --data-binary "@$WORKDIR/file.txt")
+check_code "POST with a stale If-Match" "$CODE" "412"
+for FILE_METHOD in DELETE PUT; do
+    CODE=$(dav "$FILE_METHOD" "$FILE_OBJ/$FILE_KEY" --data-binary "@$WORKDIR/file.txt")
+    check_code "$FILE_METHOD of the file" "$CODE" "405"
+done
+CODE=$(propfind "$FILE_OBJ/$FILE_KEY" 0 D:getetag)
+check_code "PROPFIND of the file" "$CODE" "405"
+CODE=$(dav PROPPATCH "$FILE_OBJ/$FILE_KEY" -H "Content-Type: application/xml" \
+    -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>File</D:displayname></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the file" "$CODE" "405"
+CODE=$(dav GET "$FILE_OBJ/$FILE_UNKNOWN")
+check_code "GET of an unknown file" "$CODE" "404"
+CODE=$(curl -s -o "$TMPFILE" -w "%{http_code}" -u "$OTHER:$PASS" "$DAV$FILE_OBJ/$FILE_KEY")
+check_code "GET of the file by $OTHER" "$CODE" "404"
+head -c $((10 * 1024 * 1024 + 1)) /dev/zero > "$WORKDIR/large.bin"
+CODE=$(dav POST "$FILE_OBJ?action=attachment-add" -H "Content-Type: text/plain" -H "Expect:" \
+    --data-binary "@$WORKDIR/large.bin")
+check_code "POST of a file over 10 MB" "$CODE" "403"
+check_contains "condition" "$(body)" "max-attachment-size"
+CODE=$(dav GET "$FILE_OBJ")
+check_equal "files after the refusals" "$(unfold < "$TMPFILE" | grep -c '^ATTACH' || true)" "1"
+
+FILE_LIMITS="${CAL_PATH}limits-$FILE_RUN.ics"
+CODE=$(put "$FILE_LIMITS" "BEGIN:VEVENT
+UID:limits-$FILE_RUN
+DTSTAMP:20370901T080000Z
+DTSTART:20370917T080000Z
+DTEND:20370917T090000Z
+SUMMARY:Limits $FILE_RUN
+END:VEVENT")
+check_code "PUT of an event for the limits" "$CODE" "201"
+FILE_ADDED=0
+for _ in $(seq 20); do
+    CODE=$(dav POST "$FILE_LIMITS?action=attachment-add" -H "Content-Type: text/plain" --data-binary "@$WORKDIR/file.txt")
+    [ "$CODE" = "201" ] && FILE_ADDED=$((FILE_ADDED + 1))
+done
+check_equal "files added up to the limit" "$FILE_ADDED" "20"
+LIMITS_KEY=$(header Cal-Managed-ID)
+CODE=$(dav POST "$FILE_LIMITS?action=attachment-add" -H "Content-Type: text/plain" --data-binary "@$WORKDIR/file.txt")
+check_code "POST of a 21st file" "$CODE" "403"
+check_contains "condition" "$(body)" "max-attachments-per-resource"
+CODE=$(dav DELETE "$FILE_LIMITS")
+check_code "DELETE of the object" "$CODE" "204"
+CODE=$(dav GET "$FILE_LIMITS/$LIMITS_KEY")
+check_code "the files of the object deleted are gone" "$CODE" "404"
+
+CODE=$(put "${CAL_PATH}files-task-$FILE_RUN.ics" "BEGIN:VTODO
+UID:files-task-$FILE_RUN
+DTSTAMP:20370901T080000Z
+SUMMARY:Task $FILE_RUN
+END:VTODO")
+check_code "PUT of a task" "$CODE" "201"
+CODE=$(dav POST "${CAL_PATH}files-task-$FILE_RUN.ics?action=attachment-add" -H "Content-Type: text/plain" \
+    --data-binary "@$WORKDIR/file.txt")
+check_code "POST attachment-add on a task" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-action"
+
+
+step "F4. Files - sent back, copied, of an invitation"
+info "A client that writes the object back with the ATTACH it read, with or without its MANAGED-ID (Thunderbird keeps
+  the URL), keeps the file and makes no link of it. A new object citing the file gets a copy under a new key, which a
+  client removes by writing the object without it, as Apple and Thunderbird do; citing an unknown key: 403
+  valid-managed-id-parameter. The attendee reads the file of its copy, never writes one: written without it, its copy
+  removes nothing."
+
+CODE=$(dav GET "$FILE_OBJ")
+unfold < "$TMPFILE" > "$WORKDIR/sent-back.ics"
+CODE=$(put_file "$FILE_OBJ" "$WORKDIR/sent-back.ics")
+check_code "PUT of the object as read" "$CODE" "204"
+sed -E 's/;MANAGED-ID=[^;:]*//' "$WORKDIR/sent-back.ics" > "$WORKDIR/lost-id.ics"
+CODE=$(put_file "$FILE_OBJ" "$WORKDIR/lost-id.ics")
+check_code "PUT of the object without MANAGED-ID" "$CODE" "204"
+CODE=$(dav GET "$FILE_OBJ")
+check_equal "ATTACH after both PUT" "$(unfold < "$TMPFILE" | grep '^ATTACH' | grep -c "MANAGED-ID=$FILE_KEY" || true)" "1"
+check_equal "no link added" "$(unfold < "$TMPFILE" | grep -c '^ATTACH' || true)" "1"
+
+sed -e "s/files-$FILE_RUN/copy-$FILE_RUN/g" "$WORKDIR/sent-back.ics" > "$WORKDIR/copy.ics"
+CODE=$(put_file "${CAL_PATH}copy-$FILE_RUN.ics" "$WORKDIR/copy.ics")
+check_code "PUT of a copy citing the file" "$CODE" "201"
+CODE=$(dav GET "${CAL_PATH}copy-$FILE_RUN.ics")
+COPY_KEY=$(unfold < "$TMPFILE" | grep '^ATTACH' | sed -nE 's/.*MANAGED-ID=([^;:]*).*/\1/p' || true)
+[ -n "$COPY_KEY" ] && [ "$COPY_KEY" != "$FILE_KEY" ] && ok "the copy has its own file ($COPY_KEY)" \
+    || fail "file of the copy '$COPY_KEY', of the original '$FILE_KEY'"
+CODE=$(dav GET "${CAL_PATH}copy-$FILE_RUN.ics/$COPY_KEY")
+cmp -s "$TMPFILE" "$WORKDIR/file.txt" && ok "bytes of the copy" || fail "bytes of the copy: '$(body)'"
+grep -v '^ATTACH' "$WORKDIR/copy.ics" > "$WORKDIR/copy-without-file.ics"
+CODE=$(put_file "${CAL_PATH}copy-$FILE_RUN.ics" "$WORKDIR/copy-without-file.ics")
+check_code "PUT of the copy without its file" "$CODE" "204"
+CODE=$(dav GET "${CAL_PATH}copy-$FILE_RUN.ics")
+check_equal "file removed by the PUT" "$(unfold < "$TMPFILE" | grep -c '^ATTACH' || true)" "0"
+CODE=$(dav GET "${CAL_PATH}copy-$FILE_RUN.ics/$COPY_KEY")
+check_code "the file removed is gone" "$CODE" "404"
+sed -e "s/files-$FILE_RUN/unknown-$FILE_RUN/g" -e "s/$FILE_KEY/$FILE_UNKNOWN/g" "$WORKDIR/sent-back.ics" > "$WORKDIR/unknown.ics"
+CODE=$(put_file "${CAL_PATH}unknown-$FILE_RUN.ics" "$WORKDIR/unknown.ics")
+check_code "PUT citing an unknown file" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-managed-id-parameter"
+
+invite "Files invited $RUN" "2037-09-16T08:00:00Z" "2037-09-16T09:00:00Z"
+FILE_COPY="$PERSONAL$INVITED_UID.ics"
+printf 'agenda' > "$WORKDIR/agenda.txt"
+CODE=$(req -X POST "$BASE/events/$INVITED_KEY/files" -H "$H_OTHER" -F "file=@$WORKDIR/agenda.txt;filename=agenda.txt;type=text/plain")
+check_code "$OTHER adds a file over REST" "$CODE" "201"
+INVITED_FILE=$(extract '.data.key')
+CODE=$(dav GET "$FILE_COPY")
+check_contains "ATTACH of the copy" "$(unfold < "$TMPFILE" | grep '^ATTACH' || true)" "MANAGED-ID=$INVITED_FILE"
+check_contains "ATTACH of the copy" "$(unfold < "$TMPFILE" | grep '^ATTACH' || true)" ":$DAV$FILE_COPY/$INVITED_FILE"
+CODE=$(dav GET "$FILE_COPY/$INVITED_FILE")
+check_code "the attendee downloads the file of its copy" "$CODE" "200"
+cmp -s "$TMPFILE" "$WORKDIR/agenda.txt" && ok "bytes of the file of the copy" || fail "bytes: '$(body)'"
+CODE=$(dav POST "$FILE_COPY?action=attachment-add" -H "Content-Type: text/plain" --data-binary "@$WORKDIR/file.txt")
+check_code "the attendee adds a file" "$CODE" "403"
+check_contains "condition" "$(body)" "need-privileges"
+CODE=$(dav GET "$FILE_COPY")
+unfold < "$TMPFILE" | grep -v '^ATTACH' > "$WORKDIR/invited-without-file.ics"
+CODE=$(put_file "$FILE_COPY" "$WORKDIR/invited-without-file.ics")
+check_code "PUT of the copy without the file, by the attendee" "$CODE" "204"
+CODE=$(dav GET "$FILE_COPY/$INVITED_FILE")
+check_code "the attendee removes nothing" "$CODE" "200"
+CODE=$(req "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_equal "file of the organizer" "$(extract '[.data.files[].key] | join(",")')" "$INVITED_FILE"
+
+
+step "F5. Files - replaced, removed"
+info "attachment-update stores the new file under a new key (Cal-Managed-ID), the former one is gone; attachment-remove
+  answers 204 without key; removing it again names an unknown file."
+
+printf 'bye' > "$WORKDIR/bye.txt"
+CODE=$(dav POST "$FILE_OBJ?action=attachment-update&managed-id=$FILE_KEY" -H "Content-Type: text/plain" \
+    -H 'Content-Disposition: attachment; filename="bye.txt"' --data-binary "@$WORKDIR/bye.txt")
+check_code "POST attachment-update" "$CODE" "200"
+FILE_KEY_2=$(header Cal-Managed-ID)
+[ -n "$FILE_KEY_2" ] && [ "$FILE_KEY_2" != "$FILE_KEY" ] && ok "new key $FILE_KEY_2" || fail "key '$FILE_KEY_2'"
+CODE=$(dav GET "$FILE_OBJ/$FILE_KEY")
+check_code "the former file is gone" "$CODE" "404"
+CODE=$(dav GET "$FILE_OBJ/$FILE_KEY_2")
+cmp -s "$TMPFILE" "$WORKDIR/bye.txt" && ok "bytes of the new file" || fail "bytes: '$(body)'"
+CODE=$(dav POST "$FILE_OBJ?action=attachment-remove&managed-id=$FILE_KEY_2" -H "Content-Length: 0")
+check_code "POST attachment-remove" "$CODE" "204"
+check_equal "no Cal-Managed-ID" "$(header Cal-Managed-ID)" ""
+CODE=$(dav GET "$FILE_OBJ")
+check_equal "no ATTACH left" "$(unfold < "$TMPFILE" | grep -c '^ATTACH' || true)" "0"
+CODE=$(dav POST "$FILE_OBJ?action=attachment-remove&managed-id=$FILE_KEY_2" -H "Content-Length: 0")
+check_code "POST attachment-remove again" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-managed-id"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE of the invitation of $OTHER" "$CODE" "200"
+
+
+step "F6. Files - of a series"
+info "A file belongs to the series, whose occurrences take it: every instance expanded cites it under the object. An
+  occurrence written without it keeps it; the series written without it removes it, even still cited by an
+  occurrence."
+
+FILE_SERIES="${CAL_PATH}files-series-$FILE_RUN.ics"
+CODE=$(put "$FILE_SERIES" "BEGIN:VEVENT
+UID:files-series-$FILE_RUN
+DTSTAMP:20370901T080000Z
+DTSTART:20370920T080000Z
+DTEND:20370920T090000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Series $FILE_RUN
+END:VEVENT")
+check_code "PUT of a series" "$CODE" "201"
+CODE=$(dav POST "$FILE_SERIES?action=attachment-add" -H "Content-Type: text/plain" --data-binary "@$WORKDIR/file.txt")
+check_code "POST attachment-add on the series" "$CODE" "201"
+SERIES_KEY=$(header Cal-Managed-ID)
+CODE=$(multiget "$CAL_PATH" '<C:expand start="20370920T000000Z" end="20370923T000000Z"/>' "$FILE_SERIES")
+check_equal "every instance cites the file" \
+    "$(calendar_data | unfold | grep '^ATTACH' | grep -c ":$DAV$FILE_SERIES/$SERIES_KEY" || true)" "3"
+CODE=$(dav GET "$FILE_SERIES")
+unfold < "$TMPFILE" | awk -v uid="files-series-$FILE_RUN" '
+    /^END:VCALENDAR/ { print "BEGIN:VEVENT"; print "UID:" uid; print "DTSTAMP:20370901T080000Z"
+        print "RECURRENCE-ID:20370921T080000Z"; print "DTSTART:20370921T100000Z"; print "DTEND:20370921T110000Z"
+        print "SUMMARY:Moved"; print "END:VEVENT" }
+    { print }' > "$WORKDIR/series-moved.ics"
+CODE=$(put_file "$FILE_SERIES" "$WORKDIR/series-moved.ics")
+check_code "PUT of an occurrence moved without the file" "$CODE" "204"
+CODE=$(dav GET "$FILE_SERIES")
+check_equal "file kept, taken by the occurrence" \
+    "$(unfold < "$TMPFILE" | grep '^ATTACH' | grep -c "MANAGED-ID=$SERIES_KEY" || true)" "2"
+CODE=$(dav GET "$FILE_SERIES/$SERIES_KEY")
+check_code "the file of the series" "$CODE" "200"
+CODE=$(dav GET "$FILE_SERIES")
+unfold < "$TMPFILE" | awk '
+    /^BEGIN:VEVENT/ { inside = 1; count = 0; series = 1 }
+    inside {
+        lines[++count] = $0
+        if (/^RECURRENCE-ID/) series = 0
+        if (/^END:VEVENT/) {
+            for (i = 1; i <= count; i++) if (!(series && lines[i] ~ /^ATTACH/)) print lines[i]
+            inside = 0
+        }
+        next
+    }
+    { print }' > "$WORKDIR/series-without-file.ics"
+CODE=$(put_file "$FILE_SERIES" "$WORKDIR/series-without-file.ics")
+check_code "PUT of the series without the file, the occurrence citing it" "$CODE" "204"
+CODE=$(dav GET "$FILE_SERIES")
+check_equal "file removed by the series" "$(unfold < "$TMPFILE" | grep -c '^ATTACH' || true)" "0"
+CODE=$(dav GET "$FILE_SERIES/$SERIES_KEY")
+check_code "the file removed with the series is gone" "$CODE" "404"
+
+
+step "F7. Files - in Thunderbird"
+info "Thunderbird shows a file as a link to its URL, with its MANAGED-ID. It keeps it when it changes the event, and
+  removes it by writing the event without it. Removed from one occurrence of a series only, the file stays: it
+  belongs to the series."
+
+if $USE_THUNDERBIRD; then
+    FILE_TB="${CAL_PATH}files-tb-$FILE_RUN.ics"
+    CODE=$(put "$FILE_TB" "BEGIN:VEVENT
+UID:files-tb-$FILE_RUN
+DTSTAMP:20370901T080000Z
+DTSTART:20370918T080000Z
+DTEND:20370918T090000Z
+SUMMARY:Thunderbird files $FILE_RUN
+END:VEVENT")
+    check_code "PUT of an event" "$CODE" "201"
+    CODE=$(dav POST "$FILE_TB?action=attachment-add" -H "Content-Type: text/plain" --data-binary "@$WORKDIR/file.txt")
+    check_code "POST attachment-add" "$CODE" "201"
+    TB_FILE_KEY=$(header Cal-Managed-ID)
+    tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+    tb_check "file shown by Thunderbird" "$DAV$FILE_TB/$TB_FILE_KEY|$TB_FILE_KEY" \
+        attachments "$DAV$CAL_PATH" "files-tb-$FILE_RUN"
+    tb_check "Thunderbird changes the event" "PUT 204" \
+        modify "$DAV$CAL_PATH" "files-tb-$FILE_RUN" 20370918T100000Z 20370918T110000Z "Moved $FILE_RUN"
+    CODE=$(dav GET "$FILE_TB")
+    check_equal "file kept by Thunderbird" \
+        "$(unfold < "$TMPFILE" | grep '^ATTACH' | grep -c "MANAGED-ID=$TB_FILE_KEY" || true)" "1"
+    tb_check "Thunderbird removes the file" "PUT 204" remove_attachments "$DAV$CAL_PATH" "files-tb-$FILE_RUN"
+    CODE=$(dav GET "$FILE_TB/$TB_FILE_KEY")
+    check_code "the file removed by Thunderbird is gone" "$CODE" "404"
+
+    FILE_TB_SERIES="${CAL_PATH}files-tb-series-$FILE_RUN.ics"
+    CODE=$(put "$FILE_TB_SERIES" "BEGIN:VEVENT
+UID:files-tb-series-$FILE_RUN
+DTSTAMP:20370901T080000Z
+DTSTART:20370925T080000Z
+DTEND:20370925T090000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Thunderbird series $FILE_RUN
+END:VEVENT")
+    check_code "PUT of a series" "$CODE" "201"
+    CODE=$(dav POST "$FILE_TB_SERIES?action=attachment-add" -H "Content-Type: text/plain" \
+        --data-binary "@$WORKDIR/file.txt")
+    check_code "POST attachment-add on the series" "$CODE" "201"
+    TB_SERIES_KEY=$(header Cal-Managed-ID)
+    tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+    tb_check "Thunderbird removes the file of one occurrence" "PUT 204" \
+        remove_occurrence_attachments "$DAV$CAL_PATH" "files-tb-series-$FILE_RUN" 20370926T080000Z
+    CODE=$(dav GET "$FILE_TB_SERIES/$TB_SERIES_KEY")
+    check_code "the file of the series is kept" "$CODE" "200"
+    tb_do "Thunderbird syncs" sync "$DAV$CAL_PATH"
+    tb_check "Thunderbird removes the file of the series" "PUT 204" \
+        remove_attachments "$DAV$CAL_PATH" "files-tb-series-$FILE_RUN"
+    CODE=$(dav GET "$FILE_TB_SERIES/$TB_SERIES_KEY")
+    check_code "the file removed with the series is gone" "$CODE" "404"
+else
+    skip "files in Thunderbird"
+fi
+
 
 step "62. Delete - test calendar"
 info "Skipped without -d."

@@ -43,6 +43,9 @@ DAV_REMOVE: str = "{DAV:}remove"
 DAV_MULTISTATUS: str = "{DAV:}multistatus"
 DAV_RESPONSE: str = "{DAV:}response"
 DAV_HREF: str = "{DAV:}href"
+# Characters a path segment allows as they are in a URI path (RFC 3986 section 3.3): the others are percent-encoded,
+# the "@" of the logins staying readable.
+DAV_PATH_SAFE: str = "/@:!$&'()*+,;="
 DAV_PROPSTAT: str = "{DAV:}propstat"
 DAV_STATUS: str = "{DAV:}status"
 
@@ -170,6 +173,17 @@ CALDAV_MAX_RESOURCE_SIZE: DavName = DavName(namespace=NS_CALDAV, name="max-resou
 # Maximum number of attendees of a busy time request posted to the scheduling outbox, a property of the outbox and
 # the condition of a request over it (RFC 4791 sections 5.2.9 and 5.3.2.1, RFC 6638 sections 2.1 and 11.1)
 CALDAV_MAX_ATTENDEES_PER_INSTANCE: DavName = DavName(namespace=NS_CALDAV, name="max-attendees-per-instance")
+
+# Managed attachments (RFC 8607): the properties of a calendar and of the home of the calendars (section 6), each
+# limit being the condition of the POST that goes over it as well, and the other conditions of a POST adding,
+# replacing or removing a file, or of a PUT citing a file (section 3.11)
+CALDAV_MAX_ATTACHMENT_SIZE: DavName = DavName(namespace=NS_CALDAV, name="max-attachment-size")
+CALDAV_MAX_ATTACHMENTS_PER_RESOURCE: DavName = DavName(namespace=NS_CALDAV, name="max-attachments-per-resource")
+CALDAV_MANAGED_ATTACHMENTS_SERVER_URL: DavName = DavName(namespace=NS_CALDAV, name="managed-attachments-server-URL")
+CALDAV_VALID_ACTION: DavName = DavName(namespace=NS_CALDAV, name="valid-action")
+CALDAV_VALID_RID: DavName = DavName(namespace=NS_CALDAV, name="valid-rid")
+CALDAV_VALID_MANAGED_ID: DavName = DavName(namespace=NS_CALDAV, name="valid-managed-id")
+CALDAV_VALID_MANAGED_ID_PARAMETER: DavName = DavName(namespace=NS_CALDAV, name="valid-managed-id-parameter")
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never
 # answered by a PROPFIND (RFC 4791 sections 7.9 and 9.6).

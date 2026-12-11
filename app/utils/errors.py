@@ -339,6 +339,9 @@ ERROR_DAV_PROPERTY_VALUE_INVALID  = E("S001219", "Value Of The DAV Property Not 
 ERROR_DAV_CALDAV_DISABLED         = E("S001220", "CalDAV Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_DAV_ORGANIZER_NOT_OWNER     = E("S001221", "Organizer Is Not The Owner Of The Calendar", HTTPStatus.FORBIDDEN)
 ERROR_DAV_ORGANIZER_NOT_OUTBOX_OWNER = E("S001222", "Organizer Is Not The Owner Of The Outbox", HTTPStatus.FORBIDDEN)
+ERROR_DAV_ACTION_INVALID          = E("S001223", "Action Of The POST Missing Or Unknown", HTTPStatus.FORBIDDEN)
+ERROR_DAV_RID_NOT_SUPPORTED       = E("S001224", "Files Of A Single Occurrence Not Supported", HTTPStatus.FORBIDDEN)
+ERROR_DAV_MANAGED_ID_INVALID      = E("S001225", "Managed ID Missing, Unexpected Or Unknown", HTTPStatus.FORBIDDEN)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

@@ -84,6 +84,8 @@ class DavApp:
             secure=request.is_secure,
             media_type=request.mimetype,
             charset=request.mimetype_params.get("charset"),
+            query=request.args.to_dict(flat=False),
+            origin=request.host_url.rstrip("/"),
         )
         dav_response: DavResponse = self._dispatcher.dispatch(dav_request)
         response: Response = Response(

@@ -9,6 +9,7 @@ from app.dav.resource import DavCalendarObjectResource as object_resource_module
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContent import DavContent
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
@@ -21,6 +22,7 @@ from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
+from app.manager.dav.protocol.model.DavFile import DavFile
 from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavName import DavName
@@ -88,6 +90,7 @@ class FakeCalendarInterface:
         self.named = []
         self.queries = []
         self.read = []
+        self.urls = []
         self.deleted = []
         self.written = []
         # Whether the server sends the invitations of the user, which gives it its scheduling collections
@@ -118,11 +121,13 @@ class FakeCalendarInterface:
         self.queries.append((calendar_name, calendar_filter, timezone_ics, object_names))
         return self.objects
 
-    def get_event_instances_ics(self, calendar_name, object_name, start, end):
+    def get_event_instances_ics(self, calendar_name, object_name, start, end, object_url=None):
+        self.urls.append(object_url)
         return f"INSTANCES {object_name} {start.year}-{end.year}"
 
-    def get_event_ics(self, calendar_name, object_name):
+    def get_event_ics(self, calendar_name, object_name, object_url=None):
         self.read.append(object_name)
+        self.urls.append(object_url)
         return f"VCALENDAR {calendar_name} {object_name}"
 
     def get_freebusy_ics(self, calendar_name, start, end, objects):
@@ -515,7 +520,7 @@ def test_calendar_object():
         DavName(namespace="DAV:", name="getcontentlength"): DavText(value=str(len(b"VCALENDAR personal k-event.ics"))),
     }
     assert calendar_object.methods() == frozenset(
-        {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
+        {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
     )
     assert not calendar_object.children()
     assert calendar_object.content() == DavContent(
@@ -904,3 +909,131 @@ def test_calendar_object_deleted_without_reply():
     interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     _calendar_object(interface).delete(reply=False)
     assert interface.reply is False
+
+
+# ========== Tests for the files of the objects (RFC 8607) ==========
+
+MANAGED_SERVER_URL = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="managed-attachments-server-URL")
+MAX_ATTACHMENT_SIZE = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="max-attachment-size")
+MAX_ATTACHMENTS = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="max-attachments-per-resource")
+
+
+def test_calendar_home_managed_attachments_server_url_asked_only():
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert home.properties(frozenset({MANAGED_SERVER_URL}))[MANAGED_SERVER_URL] == DavHrefs(hrefs=())
+    assert MANAGED_SERVER_URL not in home.properties()
+
+
+def test_calendar_attachment_limits_asked_only():
+    calendar = DavCalendarResource(
+        account=ACCOUNT, name="k-work", properties=WORK_CALENDAR, calendar_interface=FakeCalendarInterface()
+    )
+    asked = calendar.properties(frozenset({MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS}))
+    assert (asked[MAX_ATTACHMENT_SIZE], asked[MAX_ATTACHMENTS]) == (DavText(value="10485760"), DavText(value="20"))
+
+
+def test_calendar_object_written_with_the_url_of_its_files():
+    interface = FakeCalendarInterface(objects={"a/b.ics": EVENT})
+    account = DavAccount(user=USER, alias=None, root="/dav/", origin="https://dav.example.org")
+    calendar_object = DavCalendarObjectResource(
+        account=account, calendar_name="personal", object_name="a/b.ics", properties=EVENT, calendar_interface=interface
+    )
+    calendar_object.content()
+    assert interface.urls == ["https://dav.example.org/dav/alice@example.org/Calendar/personal/a%252Fb.ics"]
+
+
+class FakeFileInterface(FakeCalendarInterface):
+    def get_event_file(self, calendar_name, object_name, file_key):
+        self.read.append((calendar_name, object_name, file_key))
+        return DavFile(key=file_key, filename='résumé "a".html', content_type="text/html", body=b"<b>")
+
+
+def test_calendar_file():
+    interface = FakeFileInterface()
+    calendar_file = DavCalendarFileResource(
+        account=ACCOUNT,
+        calendar_name="personal",
+        object_name="k-event.ics",
+        file_key="k1",
+        calendar_interface=interface,
+    )
+    assert calendar_file.path == PRINCIPAL + "Calendar/personal/k-event.ics/k1"
+    assert calendar_file.methods() == frozenset({"GET", "HEAD", "OPTIONS"})
+    assert calendar_file.content() == DavContent(
+        body=b"<b>",
+        content_type="text/html",
+        etag='"k1"',
+        headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22a%22.html",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "private, no-store",
+        },
+    )
+    assert interface.read == [("personal", "k-event.ics", "k1")]
+
+
+
+class FakeFileWritingInterface(FakeCalendarInterface):
+    def __init__(self, error=None, **kwargs):
+        super().__init__(**kwargs)
+        self.file_error = error
+        self.file_calls = []
+
+    def create_event_file(self, calendar_name, object_name, data, filename, mime_type):
+        return self._file_call(("add", calendar_name, object_name, data, filename, mime_type), "k-new")
+
+    def update_event_file(self, calendar_name, object_name, file_key, data, filename, mime_type):
+        return self._file_call(("update", object_name, file_key, data, filename, mime_type), "k-replaced")
+
+    def delete_event_file(self, calendar_name, object_name, file_key):
+        self._file_call(("remove", object_name, file_key), None)
+
+    def _file_call(self, call, result):
+        self.file_calls.append(call)
+        if self.file_error is not None:
+            raise RequestException(error=self.file_error)
+        return result
+
+
+@pytest.mark.parametrize(
+    "action, managed_id, call, result",
+    [
+        ("attachment-add", None, ("add", "personal", "k-event.ics", b"pdf", "a.pdf", "application/pdf"), "k-new"),
+        ("attachment-update", "k1", ("update", "k-event.ics", "k1", b"pdf", "a.pdf", "application/pdf"), "k-replaced"),
+        ("attachment-remove", "k1", ("remove", "k-event.ics", "k1"), None),
+    ],
+)
+def test_calendar_object_manages_its_files(action, managed_id, call, result):
+    interface = FakeFileWritingInterface(objects={"k-event.ics": EVENT})
+    found = _calendar_object(interface).manage_file(
+        action=action, managed_id=managed_id, body=b"pdf", media_type="application/pdf", filename="a.pdf"
+    )
+    assert (found, interface.file_calls) == (result, [call])
+
+
+def test_calendar_object_post_without_action_refused():
+    with pytest.raises(RequestException) as ex:
+        _calendar_object(FakeFileWritingInterface()).post(body=b"", media_type="", charset=None)
+    assert ex.value.error is err.ERROR_DAV_ACTION_INVALID
+
+
+def test_calendar_object_unknown_file_names_the_managed_id():
+    calendar_object = _calendar_object(FakeFileWritingInterface(error=err.ERROR_CALENDAR_EVENT_FILE_NOT_FOUND))
+    with pytest.raises(RequestException) as ex:
+        calendar_object.manage_file(action="attachment-remove", managed_id="k1", body=b"", media_type="", filename="")
+    assert ex.value.error is err.ERROR_DAV_MANAGED_ID_INVALID
+
+
+@pytest.mark.parametrize("error", [err.ERROR_CALENDAR_NOT_ORGANIZER, err.ERROR_CALENDAR_ACCESS_DENIED])
+def test_calendar_object_files_written_by_the_organizer_only(error):
+    calendar_object = _calendar_object(FakeFileWritingInterface(error=error))
+    with pytest.raises(DavPrivilegeException) as ex:
+        calendar_object.manage_file(action="attachment-add", managed_id=None, body=b"x", media_type="", filename="")
+    assert ex.value.error is err.ERROR_CALENDAR_ACCESS_DENIED
+    assert ex.value.href == DavHref(path=PRINCIPAL + "Calendar/personal/k-event.ics")
+
+
+def test_properties_asked_by_name_listed_by_propname():
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert MANAGED_SERVER_URL in home.property_names()

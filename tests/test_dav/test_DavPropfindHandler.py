@@ -2,6 +2,7 @@
 
 from http import HTTPStatus
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -11,6 +12,7 @@ from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.dav.model.DavRequest import DavRequest
 from app.dav.resource import DavResourceResolver as resolver_module
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
@@ -206,3 +208,26 @@ def test_allprop_webdav_and_included_properties():
             missing=(GETETAG,),
         ),
     )
+
+
+def test_propfind_of_a_file_not_allowed():
+    calendar_file = DavCalendarFileResource(
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
+        calendar_name="personal",
+        object_name="k-event.ics",
+        file_key="k1",
+        calendar_interface=None,
+    )
+    with patch("app.dav.handler.DavPropfindHandler.DavResourceResolver.resolve", return_value=calendar_file):
+        response = DavPropfindHandler(authenticator=None).process(
+            DavRequest(
+                method="PROPFIND",
+                path="alice@example.org/Calendar/personal/k-event.ics/k1",
+                headers={"depth": "0"},
+                body=b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>',
+            ),
+            context=None,
+        )
+    assert response.status == HTTPStatus.METHOD_NOT_ALLOWED
+    assert response.headers == {"Allow": "GET, HEAD, OPTIONS"}
+

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from app.dav.DavConst import (
     DAV_ACCOUNT_ALIAS_SEPARATOR,
@@ -10,6 +10,7 @@ from app.dav.DavConst import (
     DAV_SCHEDULE_INBOX,
     DAV_SCHEDULE_OUTBOX,
 )
+from app.manager.dav.protocol.DavProtocolConst import DAV_PATH_SAFE
 from app.utils.strings import lower_login_domain
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ class DavPath:
     <root><account>/Calendar/                   home of the calendars
     <root><account>/Calendar/<name>/            calendar
     <root><account>/Calendar/<name>/<object>    object of a calendar
+    <root><account>/Calendar/<name>/<object>/<key>   file of an object (RFC 8607 managed attachment)
     <root><account>/Contacts/                   home of the address books
 
     <root> is the DAV root the request went through: "/dav/", or "/SOGo/dav/" for the clients set up on SOGo 5.
@@ -107,3 +109,17 @@ class DavPath:
         the object."""
         name: str = object_name.replace("%", "%25").replace("/", "%2F")
         return f"{DavPath.calendar(account=account, name=calendar_name)}{name}"
+
+    @staticmethod
+    def calendar_file(account: DavAccount, calendar_name: str, object_name: str, file_key: str) -> str:
+        """Return the path of a file of an object of a calendar of an account, under the path of the object."""
+        calendar_object: str = DavPath.calendar_object(
+            account=account, calendar_name=calendar_name, object_name=object_name
+        )
+        return f"{calendar_object}/{file_key}"
+
+    @staticmethod
+    def url(account: DavAccount, path: str) -> str:
+        """Return the absolute URL of a path of the tree of an account: the origin of its request, then the path
+        percent-encoded as an href."""
+        return f"{account.origin}{quote(path, safe=DAV_PATH_SAFE)}"

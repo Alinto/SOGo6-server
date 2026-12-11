@@ -6,6 +6,7 @@ from http import HTTPStatus
 from app.dav.DavConst import DAV_XML_CONTENT_TYPE
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.DavHref import DavHref
@@ -60,6 +61,9 @@ class DavProppatchHandler(DavHandler):
         """
         proppatch: ProppatchRequest = self._deserializer.deserialize(request.body)
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
+        if isinstance(resource, DavCalendarFileResource):
+            # A file of a calendar object is no WebDAV resource, only read by GET (RFC 8607 section 3.8)
+            return self._not_allowed(resource)
         names: tuple[DavName, ...] = (
             *proppatch.props.values,
             *sorted(proppatch.props.removed, key=lambda name: name.clark),

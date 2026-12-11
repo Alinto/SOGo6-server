@@ -3,6 +3,7 @@
 import logging
 from http import HTTPStatus
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -12,6 +13,7 @@ from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.dav.model.DavRequest import DavRequest
 from app.dav.resource import DavResourceResolver as resolver_module
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.DavHref import DavHref
@@ -202,3 +204,29 @@ def test_refusal_logged_bounded(monkeypatch, caplog):
     assert "'{urn:x\\n0}ppp" in caplog.text
     assert "secret" not in caplog.text
     assert len(caplog.text) < 1000
+
+
+def test_proppatch_of_a_file_not_allowed():
+    calendar_file = DavCalendarFileResource(
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
+        calendar_name="personal",
+        object_name="k-event.ics",
+        file_key="k1",
+        calendar_interface=None,
+    )
+    with patch("app.dav.handler.DavProppatchHandler.DavResourceResolver.resolve", return_value=calendar_file):
+        response = DavProppatchHandler(authenticator=None).process(
+            DavRequest(
+                method="PROPPATCH",
+                path="alice@example.org/Calendar/personal/k-event.ics/k1",
+                headers={},
+                body=(
+                    b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><D:displayname>x</D:displayname></D:prop>'
+                    b"</D:set></D:propertyupdate>"
+                ),
+            ),
+            context=None,
+        )
+    assert response.status == HTTPStatus.METHOD_NOT_ALLOWED
+    assert response.headers == {"Allow": "GET, HEAD, OPTIONS"}
+

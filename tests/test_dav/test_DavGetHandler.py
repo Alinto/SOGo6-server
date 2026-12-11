@@ -65,3 +65,16 @@ def test_head_answered_as_get():
     response, _ = _process(handler, FakeResource(CONTENT))
     assert handler.method == "HEAD"
     assert response.headers["ETag"] == '"v1"'
+
+
+def test_get_content_with_its_headers():
+    content = DavContent(
+        body=b"pdf", content_type="application/pdf", etag='"k1"', headers={"X-Content-Type-Options": "nosniff"}
+    )
+    response, _ = _process(DavGetHandler(authenticator=None), resource=FakeResource(content))
+    assert response.headers == {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Type": "application/pdf",
+        "ETag": '"k1"',
+    }
+    assert response.body == b"pdf"

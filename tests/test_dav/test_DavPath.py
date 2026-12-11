@@ -55,3 +55,15 @@ def test_schedule_paths(account, home):
     assert DavPath.schedule_outbox(account) == home + "outbox/"
     assert DavPath.schedule_inbox(account) == home + "inbox/"
 
+
+
+def test_calendar_file():
+    path = DavPath.calendar_file(account=ACCOUNT, calendar_name="personal", object_name="a/b.ics", file_key="k1")
+    assert path == "/dav/alice@example.org/Calendar/personal/a%2Fb.ics/k1"
+
+
+def test_url_percent_encoded():
+    account = DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/", origin="https://h")
+    assert DavPath.url(account=account, path="/dav/alice@example.org/Calendar/my cal/a%2Fb.ics/k1") == (
+        "https://h/dav/alice@example.org/Calendar/my%20cal/a%252Fb.ics/k1"
+    )

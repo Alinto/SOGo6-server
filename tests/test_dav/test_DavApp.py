@@ -125,3 +125,15 @@ def test_unexpected_exception_empty_server_error():
     response = client.open("/dav/", method="OPTIONS")
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
     assert response.data == b""
+
+
+def test_query_and_origin_converted():
+    client, dispatcher = _client()
+    client.open(
+        "/dav/alice@example.org/Calendar/personal/a.ics?action=attachment-update&managed-id=k1&rid=M&rid=x",
+        method="POST",
+        base_url="https://dav.example.org:8443",
+    )
+    request = dispatcher.dispatch.call_args.args[0]
+    assert request.query == {"action": ["attachment-update"], "managed-id": ["k1"], "rid": ["M", "x"]}
+    assert request.origin == "https://dav.example.org:8443"

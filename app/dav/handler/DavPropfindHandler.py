@@ -6,6 +6,7 @@ from http import HTTPStatus
 from app.dav.DavConst import DAV_XML_CONTENT_TYPE
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.manager.dav.protocol.model.DavMultistatus import DavMultistatus
 from app.manager.dav.protocol.serializer.DavMultistatusSerializerXml import DavMultistatusSerializerXml
@@ -60,6 +61,9 @@ class DavPropfindHandler(DavHandler):
             raise RequestException(error=err.ERROR_DAV_DEPTH_INVALID)
         propfind: PropfindRequest = self._deserializer.deserialize(request.body)
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
+        if isinstance(resource, DavCalendarFileResource):
+            # A file of a calendar object is no WebDAV resource, only read by GET (RFC 8607 section 3.8)
+            return self._not_allowed(resource)
         resources: list[DavResource] = [resource]
         if depth == "1":
             resources.extend(resource.children())

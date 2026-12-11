@@ -10,6 +10,7 @@ from app.dav.model.DavContext import DavContext
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
@@ -275,3 +276,31 @@ def test_resolve_schedule_box_without_scheduling(monkeypatch, path):
         DavResourceResolver.resolve(path=path, context=CONTEXT)
     assert ex.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
 
+
+
+# ========== Tests for the files of the objects ==========
+
+FILE_KEY = "0b8a7c1e-3f2d-4b6a-9c5e-1d2f3a4b5c6d"
+
+
+def test_resolve_file_of_an_object():
+    resource = DavResourceResolver.resolve(
+        path=f"alice@example.org/Calendar/personal/k-event.ics/{FILE_KEY}", context=CONTEXT
+    )
+    assert isinstance(resource, DavCalendarFileResource)
+    assert resource.path == f"/dav/alice@example.org/Calendar/personal/k-event.ics/{FILE_KEY}"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"alice@example.org/Calendar/personal/unknown.ics/{FILE_KEY}",
+        f"alice@example.org/Calendar/personal/k-event/{FILE_KEY}",
+        f"alice@example.org/Calendar/personal/k-event.ics/{FILE_KEY.upper()}",
+        f"alice@example.org/Calendar/personal/k-event.ics/{FILE_KEY}/more",
+    ],
+)
+def test_resolve_file_not_found(path):
+    with pytest.raises(RequestException) as ex:
+        DavResourceResolver.resolve(path=path, context=CONTEXT)
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND

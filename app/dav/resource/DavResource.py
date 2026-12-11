@@ -47,7 +47,8 @@ class DavResource(ABC):
     @final
     def properties(self, names: frozenset[DavName] | None = None) -> dict[DavName, DavPropValue]:
         """Return the properties of the resource, by name: the ones of every resource, its own ones, then the length of
-        its content when it has one (RFC 4918 section 15.4).
+        its content when it has one (RFC 4918 section 15.4), and the ones answered only when asked by name (see
+        _asked_properties).
 
         :param names: The properties asked: the length, which reads the content, is computed only when it is asked,
             or for None, which stands for all the properties
@@ -60,6 +61,8 @@ class DavResource(ABC):
             content: DavContent | None = self.content()
             if content is not None:
                 properties[DAV_GETCONTENTLENGTH] = DavText(value=str(len(content.body)))
+        if names is not None:
+            properties.update({name: value for name, value in self._asked_properties().items() if name in names})
         return properties
 
     @final
@@ -69,7 +72,7 @@ class DavResource(ABC):
         names: tuple[DavName, ...] = tuple(self._properties_without_content())
         if self.has_content():
             names += (DAV_GETCONTENTLENGTH,)
-        return names
+        return names + tuple(self._asked_properties())
 
     @final
     def prop_response(
@@ -165,7 +168,8 @@ class DavResource(ABC):
 
     def post(self, body: bytes, media_type: str, charset: str | None) -> bytes:
         """Return the answer to a body posted to the resource, for a resource whose methods() hold POST: the
-        scheduling outbox. The body has the type and charset of the request (see DavRequest)."""
+        scheduling outbox, or a calendar object, which refuses a POST without action on its files (see
+        DavCalendarObjectResource.manage_file). The body has the type and charset of the request (see DavRequest)."""
         raise BugException(f"POST to {self.path}, which does not serve it")
 
     def delete(self, reply: bool = True) -> None:
@@ -196,6 +200,11 @@ class DavResource(ABC):
     def _own_properties(self) -> dict[DavName, DavPropValue]:
         """Return the properties specific to the resource, by name: properties() adds them to the ones of every
         resource."""
+        return {}
+
+    def _asked_properties(self) -> dict[DavName, DavPropValue]:
+        """Return the properties of the resource answered only when they are asked by name: neither by an allprop nor
+        by a propname, as the ones of the managed attachments (RFC 8607 section 6)."""
         return {}
 
     def _properties_without_content(self) -> dict[DavName, DavPropValue]:

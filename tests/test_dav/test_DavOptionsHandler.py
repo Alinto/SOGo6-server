@@ -1,10 +1,15 @@
 """Unit tests for DavOptionsHandler - the resolver is patched."""
 
 from http import HTTPStatus
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from app.auth.User import User
 from app.dav.handler.DavOptionsHandler import DavOptionsHandler
+from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavRequest import DavRequest
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
+from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
+from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 
 
 class FakeResource:
@@ -38,3 +43,49 @@ def test_options_announce_the_scheduling_of_the_server():
             DavRequest(method="OPTIONS", path="alice@example.org/Calendar/personal/"), context=None
         )
     assert response.headers["DAV"] == "1, calendar-access, calendar-auto-schedule"
+
+
+def test_options_announce_the_files_on_the_calendar_home():
+    interface = MagicMock()
+    interface.schedules.return_value = False
+    home = DavCalendarHomeResource(
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
+        calendar_interface=interface,
+    )
+    with patch("app.dav.handler.DavOptionsHandler.DavResourceResolver.resolve", return_value=home):
+        response = DavOptionsHandler(authenticator=None).process(
+            DavRequest(method="OPTIONS", path="alice@example.org/Calendar/"), context=None
+        )
+    assert response.headers["DAV"] == (
+        "1, calendar-access, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
+    )
+
+
+def test_options_announce_the_files_on_the_principal():
+    interface = MagicMock()
+    interface.schedules.return_value = False
+    principal = DavPrincipalResource(
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
+        calendar_interface=interface,
+    )
+    with patch("app.dav.handler.DavOptionsHandler.DavResourceResolver.resolve", return_value=principal):
+        response = DavOptionsHandler(authenticator=None).process(
+            DavRequest(method="OPTIONS", path="alice@example.org/"), context=None
+        )
+    assert "calendar-managed-attachments" in response.headers["DAV"]
+
+
+def test_options_of_a_file_without_dav_class():
+    calendar_file = DavCalendarFileResource(
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
+        calendar_name="personal",
+        object_name="k-event.ics",
+        file_key="k1",
+        calendar_interface=MagicMock(),
+    )
+    with patch("app.dav.handler.DavOptionsHandler.DavResourceResolver.resolve", return_value=calendar_file):
+        response = DavOptionsHandler(authenticator=None).process(
+            DavRequest(method="OPTIONS", path="alice@example.org/Calendar/personal/k-event.ics/k1"), context=None
+        )
+    assert response.headers == {"Allow": "GET, HEAD, OPTIONS"}
+

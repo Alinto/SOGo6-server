@@ -1,4 +1,5 @@
 """Unit tests for DavAuthenticator - the auth interface, the login limiter and the settings are fakes."""
+from dataclasses import replace
 
 from base64 import b64encode
 from types import SimpleNamespace
@@ -412,3 +413,8 @@ def test_account_domain_refusal_with_password_cached(env):
     assert ex.value.error is err.ERROR_LOGIN_FAILED
     assert not env.interface.checked
     assert not env.interface.onboarded
+
+
+def test_origin_kept(env):
+    request = replace(_request(), origin="https://dav.example.org")
+    assert _authenticator().authenticate(request, CACHE).account.origin == "https://dav.example.org"

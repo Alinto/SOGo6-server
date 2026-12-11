@@ -10,6 +10,8 @@ from app.manager.dav.protocol.DavFilterException import DavFilterException
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_ALLOWED_ATTENDEE_CHANGE,
+    CALDAV_MAX_ATTACHMENT_SIZE,
+    CALDAV_MAX_ATTACHMENTS_PER_RESOURCE,
     CALDAV_MAX_ATTENDEES_PER_INSTANCE,
     CALDAV_MAX_RESOURCE_SIZE,
     CALDAV_NO_UID_CONFLICT,
@@ -17,8 +19,12 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_SUPPORTED_FILTER,
     CALDAV_VALID_CALENDAR_DATA,
     CALDAV_VALID_CALENDAR_OBJECT_RESOURCE,
+    CALDAV_VALID_ACTION,
     CALDAV_VALID_FILTER,
+    CALDAV_VALID_MANAGED_ID,
+    CALDAV_VALID_MANAGED_ID_PARAMETER,
     CALDAV_VALID_ORGANIZER,
+    CALDAV_VALID_RID,
     CALDAV_VALID_SCHEDULING_MESSAGE,
     DAV_NEED_PRIVILEGES,
     DAV_PROPFIND_FINITE_DEPTH,
@@ -71,6 +77,13 @@ class DavDispatcher:
         err.ERROR_DAV_ORGANIZER_NOT_OUTBOX_OWNER: CALDAV_VALID_ORGANIZER,
         err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST: CALDAV_VALID_SCHEDULING_MESSAGE,
         err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES: CALDAV_MAX_ATTENDEES_PER_INSTANCE,
+        # The files of the calendar objects (RFC 8607 section 3.11)
+        err.ERROR_DAV_ACTION_INVALID: CALDAV_VALID_ACTION,
+        err.ERROR_DAV_RID_NOT_SUPPORTED: CALDAV_VALID_RID,
+        err.ERROR_DAV_MANAGED_ID_INVALID: CALDAV_VALID_MANAGED_ID,
+        err.ERROR_CALENDAR_EVENT_FILES_TOO_MANY: CALDAV_MAX_ATTACHMENTS_PER_RESOURCE,
+        err.ERROR_CALENDAR_EVENT_FILE_UNKNOWN: CALDAV_VALID_MANAGED_ID_PARAMETER,
+        err.ERROR_FILE_TOO_LARGE: CALDAV_MAX_ATTACHMENT_SIZE,
     }
     # Errors of the calendar module refusing the data of a client, the end of an event before its start, a text over
     # its limit or a busy time request over its attendees included: a failed precondition, answered with 403 rather
@@ -83,6 +96,7 @@ class DavDispatcher:
             err.ERROR_CALENDAR_JSON_PARSE_FAILED,
             err.ERROR_CALENDAR_ICS_EVENTS_INVALID,
             err.ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES,
+            err.ERROR_FILE_TOO_LARGE,
         }
     )
 

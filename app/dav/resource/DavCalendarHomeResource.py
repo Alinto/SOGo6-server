@@ -5,7 +5,12 @@ from app.dav.DavConst import DAV_CALENDAR_HOME
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavResource import DavResource
-from app.manager.dav.protocol.DavProtocolConst import DAV_COLLECTION, DAV_DISPLAYNAME
+from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_MANAGED_ATTACHMENTS_SERVER_URL,
+    DAV_COLLECTION,
+    DAV_DISPLAYNAME,
+)
+from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavText import DavText
 
 if TYPE_CHECKING:
@@ -38,6 +43,11 @@ class DavCalendarHomeResource(DavResource):
 
     def _own_properties(self) -> dict[DavName, DavPropValue]:
         return {DAV_DISPLAYNAME: DavText(value=DAV_CALENDAR_HOME)}
+
+    def _asked_properties(self) -> dict[DavName, DavPropValue]:
+        """Return the server of the files of the events, empty: a client reaches them with the scheme and the
+        authority of the home (RFC 8607 section 6.1), whatever URL a proxy wrote in their ATTACH."""
+        return {CALDAV_MANAGED_ATTACHMENTS_SERVER_URL: DavHrefs(hrefs=())}
 
     def _resource_types(self) -> tuple[DavName, ...]:
         return (DAV_COLLECTION,)

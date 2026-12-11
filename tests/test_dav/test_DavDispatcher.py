@@ -210,3 +210,20 @@ def test_privilege_lacking_named_in_body():
         b"<D:need-privileges><D:resource><D:href>/dav/alice@example.org/Calendar/k-ics/</D:href>"
         b"<D:privilege><D:bind /></D:privilege></D:resource></D:need-privileges>"
     ) in response.body
+
+
+@pytest.mark.parametrize(
+    "error, condition",
+    [
+        (err.ERROR_DAV_ACTION_INVALID, b"<C:valid-action />"),
+        (err.ERROR_DAV_RID_NOT_SUPPORTED, b"<C:valid-rid />"),
+        (err.ERROR_DAV_MANAGED_ID_INVALID, b"<C:valid-managed-id />"),
+        (err.ERROR_CALENDAR_EVENT_FILES_TOO_MANY, b"<C:max-attachments-per-resource />"),
+        (err.ERROR_CALENDAR_EVENT_FILE_UNKNOWN, b"<C:valid-managed-id-parameter />"),
+        (err.ERROR_FILE_TOO_LARGE, b"<C:max-attachment-size />"),
+    ],
+)
+def test_conditions_of_the_files_named_in_body(error, condition):
+    response = _dispatch(FakePropfindHandler(error=error), DavRequest(method="PROPFIND", path=""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert condition in response.body

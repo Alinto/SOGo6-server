@@ -1,13 +1,15 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_CALENDAR_REPORTS
+from app.dav.DavConst import DAV_CALENDAR_REPORTS, DAV_MAX_ATTACHMENT_SIZE
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR,
+    CALDAV_MAX_ATTACHMENT_SIZE,
+    CALDAV_MAX_ATTACHMENTS_PER_RESOURCE,
     CALDAV_READ_FREE_BUSY,
     DAV_BIND,
     DAV_COLLECTION,
@@ -24,6 +26,8 @@ from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
+from app.manager.dav.protocol.model.DavText import DavText
+from app.module.calendar.CalendarConst import MAX_EVENT_FILES
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -204,6 +208,13 @@ class DavCalendarResource(DavResource):
         properties: dict[DavName, DavPropValue] = dict(self._properties.values)
         properties[DAV_SUPPORTED_PRIVILEGE_SET] = DavCalendarResource._SUPPORTED_PRIVILEGES
         return properties
+
+    def _asked_properties(self) -> dict[DavName, DavPropValue]:
+        """Return the limits of the files of the events of the calendar (RFC 8607 sections 6.2 and 6.3)."""
+        return {
+            CALDAV_MAX_ATTACHMENT_SIZE: DavText(value=str(DAV_MAX_ATTACHMENT_SIZE)),
+            CALDAV_MAX_ATTACHMENTS_PER_RESOURCE: DavText(value=str(MAX_EVENT_FILES)),
+        }
 
     def _resource_types(self) -> tuple[DavName, ...]:
         return (DAV_COLLECTION, CALDAV_CALENDAR)

@@ -1,9 +1,10 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_DEFAULT_COLLECTION
+from app.dav.DavConst import DAV_DEFAULT_COLLECTION, DAV_FILE_KEY
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
+from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
@@ -108,9 +109,10 @@ class DavResourceResolver:
     @staticmethod
     def _resolve_calendar(
         path: str, account: DavAccount, calendar_interface: InterfaceDavCalendar
-    ) -> DavCalendarResource | DavCalendarObjectResource:
-        """Return the calendar, or the object of a calendar, of a path below the home of the calendars, without its
-        final "/": the home followed by "<calendar>" or "<calendar>/<object>" (see InterfaceDavCalendar.get_calendar).
+    ) -> DavCalendarResource | DavCalendarObjectResource | DavCalendarFileResource:
+        """Return the calendar, the object of a calendar or a file of an object, of a path below the home of the
+        calendars, without its final "/": the home followed by "<calendar>", "<calendar>/<object>" or
+        "<calendar>/<object>/<key>", the key of a file being a UUID (see InterfaceDavCalendar.get_calendar).
 
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar or object, or a deeper path
         """
@@ -138,4 +140,19 @@ class DavResourceResolver:
                         properties=object_properties,
                         calendar_interface=calendar_interface,
                     )
+        if len(segments) == 3 and DAV_FILE_KEY.fullmatch(segments[2]):
+            file_object_name: str | None = DavPath.calendar_object_name(
+                account=account, calendar_name=segments[0], path=path.rpartition("/")[0]
+            )
+            if (
+                file_object_name is not None
+                and calendar_interface.get_event(calendar_name=segments[0], object_name=file_object_name) is not None
+            ):
+                return DavCalendarFileResource(
+                    account=account,
+                    calendar_name=segments[0],
+                    object_name=file_object_name,
+                    file_key=segments[2],
+                    calendar_interface=calendar_interface,
+                )
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)

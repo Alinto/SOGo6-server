@@ -126,7 +126,7 @@ class DavAuthenticator:
             process_settings=self._process_settings,
             system_settings=system_settings,
             user_domain_settings=user_domain_settings,
-            account=DavAccount(user=user_found, alias=account_alias, root=request.root),
+            account=DavAccount(user=user_found, alias=account_alias, root=request.root, origin=request.origin),
             cache=cache,
         )
 

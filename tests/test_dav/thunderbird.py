@@ -21,6 +21,9 @@ One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <me
     acknowledge_alarm <url> <uid>               dismiss the alarms of an event, as the alarm window does
     transparency <url> <uid> <transp>           show the time of an event as busy or free: TRANSP OPAQUE or TRANSPARENT
     delete_occurrence <url> <uid> <rid>                delete one occurrence of a series
+    attachments <url> <uid>                     "url|MANAGED-ID" of the attachments of an event, of a series its own
+    remove_attachments <url> <uid>              remove the attachments of an event, as its dialog
+    remove_occurrence_attachments <url> <uid> <rid>    remove the attachments of one occurrence of a series
     freebusy <url> <mail> <from> <to>           "TYPE|start|end" of the busy time of an address between two days
                                                 (YYYYMMDD), asked by the free/busy service as the attendee grid
     requests                    "METHOD status" of the requests sent since the last call
@@ -215,6 +218,27 @@ if (!globalThis.dav) {
     const series = occurrence.parentItem.clone();
     series.recurrenceInfo.removeOccurrenceAt(occurrence.recurrenceId);
     return dav.write(() => dav.calendars[url].modifyItem(series, occurrence.parentItem));
+  };
+
+  dav.attachments = async (url, uid) => {
+    const item = await dav.item(url, uid);
+    return item.getAttachments().map((a) => [a.uri ? a.uri.spec : "", a.getParameter("MANAGED-ID") || ""].join("|"));
+  };
+
+  // As the attachments of the event dialog: the event written without them
+  dav.removeAttachments = async (url, uid) => {
+    const item = await dav.item(url, uid);
+    const changed = item.clone();
+    changed.removeAllAttachments();
+    return dav.write(() => dav.calendars[url].modifyItem(changed, item));
+  };
+
+  // The same in "this occurrence": the occurrence becomes a component of its own, without them
+  dav.removeOccurrenceAttachments = async (url, uid, rid) => {
+    const occurrence = await dav.occurrence(url, uid, rid);
+    const changed = occurrence.clone();
+    changed.removeAllAttachments();
+    return dav.write(() => dav.calendars[url].modifyItem(changed, occurrence));
   };
 
   // As the invitation bar of Thunderbird: the status of the attendee, and the attendee who answered.
@@ -503,6 +527,10 @@ def run(thunderbird: Thunderbird, line: str) -> list[str]:
         return thunderbird.call("setTransparency", *rest.split(" "))
     if command == "delete_occurrence":
         return thunderbird.call("removeOccurrence", *rest.split(" "))
+    if command in ("attachments", "remove_attachments"):
+        return thunderbird.call("attachments" if command == "attachments" else "removeAttachments", *rest.split(" "))
+    if command == "remove_occurrence_attachments":
+        return thunderbird.call("removeOccurrenceAttachments", *rest.split(" "))
     if command == "freebusy":
         return thunderbird.call("freebusy", *rest.split(" "))
     if command == "requests":

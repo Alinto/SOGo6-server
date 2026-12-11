@@ -17,7 +17,8 @@ if TYPE_CHECKING:
 
 class DavGetHandler(DavHandler):
     """Answer GET with the content of the resource of the path, typed and tagged with its entity tag: the
-    iCalendar of a calendar object. A collection has no content: GET on it is answered 405 (RFC 4918 section 9.4).
+    iCalendar of a calendar object, or the bytes of one of its files with the headers of a download. A collection has
+    no content: GET on it is answered 405 (RFC 4918 section 9.4).
 
     ``method`` is GET, or HEAD for DavHeadHandler, which answers the same headers without the body.
     """
@@ -36,6 +37,6 @@ class DavGetHandler(DavHandler):
             return self._not_allowed(resource)
         return DavResponse(
             status=HTTPStatus.OK,
-            headers={"Content-Type": content.content_type, "ETag": content.etag},
+            headers={**content.headers, "Content-Type": content.content_type, "ETag": content.etag},
             body=content.body,
         )

@@ -4,6 +4,8 @@ Protocol invariants shared by the WSGI application and the handlers. Tunable kno
 settings, not here.
 """
 
+import re
+
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR_MEDIA_TYPE,
     CALDAV_CALENDAR_MULTIGET,
@@ -75,9 +77,22 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
 DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"ACL", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT"})
 # The scheduling outbox also receives the busy time requests (RFC 6638 section 5).
 DAV_OUTBOX_METHODS: frozenset[str] = DAV_COLLECTION_METHODS | frozenset({"POST"})
+# A calendar object also receives the POST that adds, replaces or removes one of its files (RFC 8607 section 3.3).
 DAV_OBJECT_METHODS: frozenset[str] = frozenset(
-    {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
+    {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
 )
+# A file of a calendar object is only read: its content changes by a POST on its object, never by a PUT or a DELETE
+# on its own URL (RFC 8607 sections 3.8 and 3.9).
+DAV_FILE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+# Key of a file in the path of its object, a UUID as the storage writes it: another segment names no file.
+DAV_FILE_KEY: re.Pattern[str] = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Headers of a file downloaded, besides its type and its name, as the REST API serves it: saved rather than shown,
+# never sniffed, run in a sandbox if a browser opens it anyway, kept out of every cache.
+DAV_FILE_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox",
+    "Cache-Control": "private, no-store",
+}
 
 # Reports served on every resource, on a calendar object, for itself, and on a calendar, listed in their
 # supported-report-set (RFC 3253 section 3.1.5, RFC 4791 section 7). free-busy-query runs on a collection only (RFC
@@ -105,6 +120,27 @@ DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access")
 # server. The scheduling outbox answers only the busy time requests, the scheduling inbox stays empty; there is no
 # Schedule-Tag and no SCHEDULE-STATUS on the attendees (RFC 6638 sections 2, 3.2.10 and 7.3).
 DAV_AUTO_SCHEDULE_CLASS: str = "calendar-auto-schedule"
+
+# Compliance classes of the managed attachments (RFC 8607 section 3.2), announced by the home of the calendars and the
+# resources below it: the files of an event belong to its whole series, none to one of its occurrences.
+DAV_MANAGED_ATTACHMENTS_CLASSES: tuple[str, ...] = (
+    "calendar-managed-attachments",
+    "calendar-managed-attachments-no-recurrence",
+)
+
+# Parameters of the query string of a POST on a calendar object, its actions on the files of the object, and the
+# header naming the file an action wrote (RFC 8607 sections 3.3 and 5.1)
+DAV_ACTION_PARAMETER: str = "action"
+DAV_MANAGED_ID_PARAMETER: str = "managed-id"
+DAV_RID_PARAMETER: str = "rid"
+DAV_ATTACHMENT_ADD: str = "attachment-add"
+DAV_ATTACHMENT_UPDATE: str = "attachment-update"
+DAV_ATTACHMENT_REMOVE: str = "attachment-remove"
+DAV_MANAGED_ID_HEADER: str = "Cal-Managed-ID"
+
+# Largest file a client adds (RFC 8607 section 6.2): the request limit (MAX_HTTP_REQUEST_BYTES) without the margin it
+# keeps for the framing of a multipart body.
+DAV_MAX_ATTACHMENT_SIZE: int = 10 * 1024 * 1024
 
 # Protection space announced in the Basic challenge (RFC 7617 section 2).
 DAV_AUTH_REALM: str = "SOGo"
