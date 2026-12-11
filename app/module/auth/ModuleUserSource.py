@@ -599,12 +599,14 @@ class ModuleUserSource:
                 #It happends if the conf for domains visibility says the user can't see anything.
                 continue
 
-            #Get client
+            #Get client. Ask each source only for what is left of the overall limit, without the total
+            #count: autocompletion does not use it and counting every match is the costly part.
             client_us = self._get_manager_for_user_source(us_settings)
             search_iter = client_us.search_user(search, search_cond,
-                                                        limit, offset=0, sort="", order="",
-                                                        username=user.uid, domain=user.domain, password=user.password)
-            total = next(search_iter)
+                                                        tmp_limit, offset=0, sort=us_settings.US_FIELD_CN, order="asc",
+                                                        username=user.uid, domain=user.domain, password=user.password,
+                                                        with_total=False)
+            next(search_iter)  # total placeholder, not computed
             for record in search_iter:
                 #TODO it's the interface that should do this not the module
                 tmp_user: dict = {}
@@ -652,7 +654,7 @@ class ModuleUserSource:
         #Get client
         client_us = self._get_manager_for_user_source(us_settings)
         search_iter = client_us.search_user(search, search_cond,
-                                            limit, offset=offset, sort="", order="",
+                                            limit, offset=offset, sort=us_settings.US_FIELD_CN, order="asc",
                                             username=user.uid, domain=user.domain, password=user.password)
         total = next(search_iter)
         for record in search_iter:

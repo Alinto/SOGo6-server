@@ -10,9 +10,6 @@ DEFAULT_DISPLAY_NAME: str = "Unnamed Contact"
 # Name given to the personal address book provisioned for a user at first login.
 DEFAULT_ADDRESSBOOK_NAME: str = "Personal contacts"
 
-# Maximum number of contacts scanned for a recipient autocompletion query on the local books.
-AUTOCOMPLETE_DEFAULT_LIMIT: int = 25
-
 # Maximum size of an inline file embedded in a contact (e.g. a photo), in kilobytes. The file layer
 # rejects a larger inline payload when saved, before it is offloaded to storage.
 FILE_MAX_SIZE_KB: int = 2048

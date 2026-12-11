@@ -144,7 +144,8 @@ class ClientSQLUserSource(ClientUserSource):
                     order:str,
                     username:str,
                     domain:str,
-                    password:str) -> Generator[dict[str, list[str]]]:
+                    password:str,
+                    with_total: bool = True) -> Generator[dict[str, list[str]]]:
         """
         Search users for autocompletion, max 100 entries
 
@@ -152,6 +153,9 @@ class ClientSQLUserSource(ClientUserSource):
         :type search: str
         :param extra_condition: extra conditions for autocompletion
         :type extra_condition: Condition
+        :param sort: Column to sort by, ignored if empty or not a column of the table
+        :param order: "asc" or "desc"
+        :param with_total: Run the COUNT for the first yield, else yield {"total": None}
         :return: infos of the user
         :rtype: dict[str, list[str]]
         """
@@ -166,9 +170,16 @@ class ClientSQLUserSource(ClientUserSource):
             extra_condition = Condition.AndCondition(self.db_filter, extra_condition)
         us_col_uid = Column(self.uid_field, data_type="str")
         us_table = Table(self.db_table, columns=[us_col_uid])
-        total = self.client_sql.count_row_in_table(us_table.name, condition=extra_condition)
-        yield {"total": total}
-        raws = self.client_sql.select_from_table(us_table, columns=[], condition=extra_condition, limit=limit, offset=offset)
+        if with_total:
+            yield {"total": self.client_sql.count_row_in_table(us_table.name, condition=extra_condition)}
+        else:
+            yield {"total": None}
+        # Without ORDER BY, LIMIT returns any matching rows and pages are not stable. A sort field
+        # missing from the table (source misconfigured) is skipped rather than failing the query.
+        sort_by: str | None = sort if sort in table_info else None
+        sort_order: Condition.Order = Condition.Order.DESC if order == "desc" else Condition.Order.ASC
+        raws = self.client_sql.select_from_table(us_table, columns=[], condition=extra_condition, limit=limit, offset=offset,
+                                                 sort_by=sort_by, order=sort_order)
         for record in raws:
             user = dict(zip(columns_name, record))
             yield parse_db_user_record(user)

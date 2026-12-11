@@ -637,6 +637,7 @@ class UserModuleSettings(SogoSchema):
     
     SOGO_D_AUTOCOMPLETION_MIN_LEN          = fields.Integer(load_default=3, dump_default=3, validate=validate.Range(min=2)) #Number of chars needed to trigger the autocompletion search. At 3 it will trigger for the third char.
                                                                                                                             #TODO make sure that the front wait for a bit before doing the search, like waiting for the user to have ending its typing
+    SOGO_D_AUTOCOMPLETION_LIMIT            = fields.Integer(load_default=25, dump_default=25, validate=validate.Range(min=1, max=100)) #Max number of suggestions returned by each autocompletion source: personal contacts, lists, global address books (all user sources together)
     #SOGO_D_API_MAX_REQUEST: max api request a user can make during SOGO_D_API_MAX_REQUEST_INTERVAL second. If limit is reach, it will be block for
     #SOGO_D_API_MAX_REQUEST_BLOCK_INTERVAL seconds. SOGO_D_API_MAX_REQUEST = 0 disable any checking.
     #Beware that a user can make many request naturally, only used to block bot/ddos with value of ~100
@@ -671,6 +672,7 @@ class UserModuleSettingsObj(SettingsObj):
     SOGO_D_FOLDER_DISABLE_SHARING: list[str] = ['mail', 'calendar', 'contact']
     SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH: list[str] = ['mail', 'calendar', 'contact']
     SOGO_D_AUTOCOMPLETION_MIN_LEN: int = 3
+    SOGO_D_AUTOCOMPLETION_LIMIT: int = 25
     SOGO_D_API_MAX_REQUEST: int = 0
     SOGO_D_API_MAX_REQUEST_INTERVAL: int = 30
     SOGO_D_API_MAX_REQUEST_BLOCK_INTERVAL: int = 300
