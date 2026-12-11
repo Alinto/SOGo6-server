@@ -7,6 +7,7 @@ import json
 
 import mysql.connector
 from mysql.connector import Error, ProgrammingError  # pylint: disable=no-name-in-module
+from mysql.connector.constants import ClientFlag
 
 from app.utils.db.Table import Table, Column, REX_VALID_NAMES
 from app.utils.db.Condition import (Condition, EqualCondition, NotEqualCondition, AndCondition, OrCondition,
@@ -328,6 +329,13 @@ class ClientMySQL(ClientSQL):
             "connection_timeout": 5,
             "use_pure": True,
             "charset": db_enc,
+            # rowcount of UPDATE = rows matched, not rows changed (as PostgreSQL): an UPDATE
+            # writing the same value must not look like "no row found"
+            "client_flags": [ClientFlag.FOUND_ROWS],
+            # Unbuffered cursors: a select generator closed before its last row (caller error,
+            # early stop) must discard the unread rows, not raise "Unread result found" on close
+            # and leave them on the connection for the next query
+            "consume_results": True,
             **get_ssl_config(db_ssl, db_check_cert, db_ca_path),
         }
         self.require_tls = db_ssl
@@ -694,22 +702,22 @@ class ClientMySQL(ClientSQL):
 
         if self.db_conn is not None:
             cursor = self.db_conn.cursor()
+            # Unbuffered cursor: rowcount is -1 until every row is read, so count while reading.
+            # Logged in finally to also cover a caller that stops before the last row.
+            rows_fetched = 0
             try:
                 cursor.execute(sql_query, tuple(params))
-                rows_fetched = cursor.rowcount
-                if rows_fetched == 0:
-                    logger_sql.info("QUERY RESULT: empty")
-                else:
-                    logger_sql.info("QUERY RESULT: fetch %s rows", rows_fetched)
                 converters = _row_converters(columns)
-                while True:
-                    record = cursor.fetchone()
-                    if record is None:
-                        break
+                while (record := cursor.fetchone()) is not None:
+                    rows_fetched += 1
                     yield _convert_row(record, converters)
             except Error as e:
                 logger_sql.error("Error when selecting table %s: %s", table.name, e)
             finally:
+                if rows_fetched == 0:
+                    logger_sql.info("QUERY RESULT: empty")
+                else:
+                    logger_sql.info("QUERY RESULT: fetch %s rows", rows_fetched)
                 cursor.close()
 
     def select_from_several_table(  # pylint: disable=too-many-locals
@@ -739,35 +747,35 @@ class ClientMySQL(ClientSQL):
         order_clause = f" ORDER BY {_col_ref(sort_by)} {'ASC' if order == Order.ASC else 'DESC'}" if sort_by else ""
         limit_clause = f" LIMIT {limit}" if limit > 0 else ""
 
-        #Build list of columns wiht proper name for join request:
-        columns_list: list[Column] = []
-        for table_name, columns in columns_dict.items():
-            for col in columns:
-                new_column = Column(name=f"{table_name}.{col.name}", data_type=col.data_type)
-                columns_list.append(new_column)
+        # Qualified names (table.column) for the join; a dotted name is not a valid Column name
+        qualified_names: list[str] = [
+            f"{table_name}.{col.name}" for table_name, columns in columns_dict.items() for col in columns
+        ]
+        # Same order as qualified_names: the row converters go by position and data_type
+        selected_columns: list[Column] = [col for columns in columns_dict.values() for col in columns]
 
-        sql_query = (f"SELECT {', '.join(_col_ref(c.name) for c in columns_list)} "
+        sql_query = (f"SELECT {', '.join(_col_ref(name) for name in qualified_names)} "
                      f"FROM `{table.name}`{''.join(join_parts)} {cond_sql}{order_clause}{limit_clause}")
 
         logger_sql.info("QUERY JOIN: %s -- params=%s", sql_query, params)
 
         if self.db_conn is not None:
             cursor = self.db_conn.cursor()
+            # Unbuffered cursor: rowcount is -1 until every row is read, so count while reading
+            rows_fetched = 0
             try:
                 cursor.execute(sql_query, tuple(params))
-                if cursor.rowcount == 0:
-                    logger_sql.info("QUERY JOIN RESULT: empty")
-                else:
-                    logger_sql.info("QUERY JOIN RESULT: fetch %s rows", cursor.rowcount)
-                converters = _row_converters(columns_list)
-                while True:
-                    record = cursor.fetchone()
-                    if record is None:
-                        break
+                converters = _row_converters(selected_columns)
+                while (record := cursor.fetchone()) is not None:
+                    rows_fetched += 1
                     yield _convert_row(record, converters)
             except Error as e:
                 logger_sql.error("Error in select_from_several_table: %s", e)
             finally:
+                if rows_fetched == 0:
+                    logger_sql.info("QUERY JOIN RESULT: empty")
+                else:
+                    logger_sql.info("QUERY JOIN RESULT: fetch %s rows", rows_fetched)
                 cursor.close()
 
     def count_row_in_table(self, table_name: str, condition: Condition, column_name: str = "*") -> int:

@@ -62,7 +62,7 @@ logger_mfa = getLogger("sogolog.mfa") #Audit log of MFA events. Never log a code
 
 logger_imap.setLevel(WARNING)
 # logger_cache.setLevel(DEBUG)
-logger_sql.setLevel(WARNING)
+logger_sql.setLevel(DEBUG)
 # logger_sql.setLevel(ERROR)
 logger_cache.setLevel(WARNING)
 logger_api.setLevel(WARNING)

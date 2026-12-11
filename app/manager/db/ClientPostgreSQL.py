@@ -695,15 +695,13 @@ class ClientPostgreSQL(ClientSQL):
             )
         limit_clause = SQL(" LIMIT {n}").format(n=Literal(limit)) if limit > 0 else Composed([SQL("")])
 
-        #Build list of columns wiht proper name for join request:
-        columns_list: list[Column] = []
-        for table_name, columns in columns_dict.items():
-            for col in columns:
-                new_column = Column(name=f"{table_name}.{col.name}", data_type=col.data_type)
-                columns_list.append(new_column)
+        # Qualified names (table.column) for the join; a dotted name is not a valid Column name
+        qualified_names: list[str] = [
+            f"{table_name}.{col.name}" for table_name, columns in columns_dict.items() for col in columns
+        ]
 
         sql_query = SQL("SELECT {columns} FROM {table}{joins} {where}{order}{limit}").format(
-            columns=SQL(", ").join(_col_ref(c.name) for c in columns_list),
+            columns=SQL(", ").join(_col_ref(name) for name in qualified_names),
             table=Identifier(table.name),
             joins=join_sql,
             where=condition_to_query(condition, add_where=True),
