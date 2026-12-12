@@ -10,7 +10,6 @@ from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
-from app.module.calendar.model.enums.CalUserType import CalUserType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
@@ -206,19 +205,20 @@ def test_process_attendee_edit_ignores_the_answer_of_the_attendee():
     assert result.attendees[0].status == AttendeeStatus.NEEDS_ACTION
 
 
-def test_process_attendee_edit_ignores_the_parameters_a_client_rewrites():
-    """Apple Calendar answers with CUTYPE=UNKNOWN and without RSVP on the attendees of its copy."""
-    attendees = [CalAttendee(email="me@example.com", rsvp=True), CalAttendee(email="other@example.com", rsvp=True)]
-    master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=attendees)
-    rewritten = [
-        CalAttendee(email="me@example.com", status=AttendeeStatus.ACCEPTED, cutype=CalUserType.UNKNOWN),
-        CalAttendee(email="other@example.com", cutype=CalUserType.UNKNOWN),
-    ]
-    update = _merge_update(master, attendees=rewritten)
+def test_process_attendee_edit_ignores_the_email_parameters_a_client_drops():
+    """Outlook and Thunderbird answer without the EMAIL parameters and the CUTYPE Apple Calendar wrote on the copy."""
+    organizer = CalOrganizer(email="boss@example.com", email_param="boss@example.com")
+    attendees = [CalAttendee(email="me@example.com", email_param="me@example.com", cutype_explicit=True)]
+    master = _make_event(organizer=organizer, attendees=attendees)
+    update = _merge_update(
+        master,
+        organizer=CalOrganizer(email="boss@example.com"),
+        attendees=[CalAttendee(email="me@example.com", status=AttendeeStatus.ACCEPTED)],
+    )
     result = RecurrenceScopeProcessor.process_attendee_edit(
         FakeSource(), master, update, attendee_email="me@example.com"
     )
-    assert result.attendees == attendees
+    assert (result.organizer, result.attendees) == (organizer, attendees)
 
 
 def test_process_attendee_edit_rejects_the_answer_of_another_attendee():
@@ -302,6 +302,19 @@ def test_process_personal_changes_without_revision():
     scope_result = RecurrenceScopeProcessor.process(source, master, update)
     assert (scope_result.result.sequence, scope_result.touched) == (2, [])
     assert source.updated[-1].extra_properties == {"X-MOZ-LASTACK": "20260601T080000Z"}
+
+
+def test_process_client_parameters_without_revision():
+    """Thunderbird sends back without the EMAIL parameters and the CUTYPE Apple Calendar wrote: no new revision, no
+    invitation sent again."""
+    attendees = [CalAttendee(email="bob@example.com", email_param="bob@example.com", cutype_explicit=True)]
+    organizer = CalOrganizer(email="boss@example.com", email_param="boss@example.com")
+    master = _make_event(key="evt-key", sequence=2, organizer=organizer, attendees=attendees)
+    update = _merge_update(
+        master, organizer=CalOrganizer(email="boss@example.com"), attendees=[CalAttendee(email="bob@example.com")]
+    )
+    scope_result = RecurrenceScopeProcessor.process(FakeSource(), master, update)
+    assert (scope_result.result.sequence, scope_result.touched) == (2, [])
 
 
 def test_process_show_as_without_revision():

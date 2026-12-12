@@ -316,6 +316,30 @@ def test_valarm_converted(deserializer, trigger, minutes_before):
     assert event.reminders[0].minutes_before == minutes_before
 
 
+def test_valarm_none_kept(deserializer):
+    """The alarm Apple Calendar writes when the default alarm is off (RFC 9074): ACTION:NONE at a date."""
+    ics = ICAL_VALARM.replace("ACTION:DISPLAY", "ACTION:NONE").replace(
+        "TRIGGER:-PT15M", "TRIGGER;VALUE=DATE-TIME:19760401T005545Z"
+    )
+    reminder = deserializer.deserialize(ics).reminders[0]
+    assert reminder.method == ReminderMethod.NONE
+    assert reminder.trigger_at == datetime(1976, 4, 1, 0, 55, 45, tzinfo=timezone.utc)
+
+
+def test_email_and_cutype_parameters_kept(deserializer):
+    """Apple Calendar writes EMAIL (RFC 7986) on the organizer and the attendees, and CUTYPE=INDIVIDUAL."""
+    ics = ICAL_VALARM.replace(
+        "SUMMARY:Meeting with Alarm\r\n",
+        "SUMMARY:Meeting with Alarm\r\n"
+        'ORGANIZER;CN="Didy";EMAIL="dude@example.org":mailto:dude@example.org\r\n'
+        'ATTENDEE;CN="Bob";CUTYPE=INDIVIDUAL;EMAIL="bob@example.org":mailto:bob@example.org\r\n'
+        "ATTENDEE:mailto:carol@example.org\r\n",
+    )
+    event = deserializer.deserialize(ics)
+    assert event.organizer.email_param == "dude@example.org"
+    assert [(a.email_param, a.cutype_explicit) for a in event.attendees] == [("bob@example.org", True), (None, False)]
+
+
 def test_valarm_of_a_task_without_start(deserializer):
     task = deserializer.deserialize(ICAL_EXAMPLE_4)
     trigger = task.date_start - timedelta(minutes=task.reminders[0].minutes_before)

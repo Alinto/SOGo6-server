@@ -87,6 +87,7 @@ _FREQ_OUT: dict[RecurrenceFrequency, str] = {
 _ACTION_OUT: dict[ReminderMethod, str] = {
     ReminderMethod.POPUP: "DISPLAY",
     ReminderMethod.EMAIL: "EMAIL",
+    ReminderMethod.NONE: "NONE",
 }
 
 _STATUS_OUT_VTODO: dict[EventStatus, str] = {
@@ -361,7 +362,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
         ATTENDEE (recipient) in addition to ACTION/TRIGGER/DESCRIPTION. The alarm uses the
         event's title for SUMMARY/DESCRIPTION and routes ATTENDEEs to the event attendees,
         falling back to the organizer. An EMAIL alarm with no resolvable recipient is
-        downgraded to DISPLAY (otherwise the message could not be delivered).
+        downgraded to DISPLAY (otherwise the message could not be delivered). An alarm that never fires (ACTION:NONE,
+        RFC 9074) is written as read, without DESCRIPTION: its TRIGGER at a date when it had one.
         """
         for reminder in event.reminders:
             action: str = _ACTION_OUT.get(reminder.method, "DISPLAY")
@@ -378,8 +380,12 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
 
             alarm: Alarm = Alarm()
             alarm.add("action", action)
-            alarm.add("trigger", timedelta(minutes=-reminder.require_minutes_before))
-            alarm.add("description", event.title or "Reminder")
+            if reminder.trigger_at is not None:
+                alarm.add("trigger", reminder.trigger_at, parameters={"VALUE": "DATE-TIME"})
+            else:
+                alarm.add("trigger", timedelta(minutes=-reminder.require_minutes_before))
+            if action != "NONE":
+                alarm.add("description", event.title or "Reminder")
             if action == "EMAIL":
                 alarm.add("summary", event.title or "Reminder")
                 for recipient in recipients:
@@ -403,18 +409,21 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             addr.params["DIR"] = organizer.dir_ref
         if organizer.schedule_agent != ScheduleAgent.SERVER:
             addr.params["SCHEDULE-AGENT"] = _SCHEDULE_AGENT_OUT[organizer.schedule_agent]
+        if organizer.email_param:
+            addr.params["EMAIL"] = organizer.email_param
         return addr
 
     @staticmethod
     def _format_attendee(attendee: CalAttendee) -> vCalAddress:
-        """Format a CalAttendee as a vCalAddress with parameters."""
+        """Format a CalAttendee as a vCalAddress with parameters. CUTYPE is written when it is not the default,
+        INDIVIDUAL, or when the client wrote it: Apple Calendar reads a missing CUTYPE as UNKNOWN."""
         addr: vCalAddress = vCalAddress(f"mailto:{attendee.email}")
         if attendee.name:
             addr.params["CN"] = attendee.name
         addr.params["ROLE"] = _ROLE_OUT.get(attendee.role, "REQ-PARTICIPANT")
         addr.params["PARTSTAT"] = _PARTSTAT_OUT.get(attendee.status, "NEEDS-ACTION")
         cutype = _CUTYPE_OUT.get(attendee.cutype, "INDIVIDUAL")
-        if cutype != "INDIVIDUAL":
+        if cutype != "INDIVIDUAL" or attendee.cutype_explicit:
             addr.params["CUTYPE"] = cutype
         if attendee.rsvp:
             addr.params["RSVP"] = "TRUE"
@@ -428,6 +437,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             addr.params["DIR"] = attendee.dir_ref
         if attendee.schedule_agent != ScheduleAgent.SERVER:
             addr.params["SCHEDULE-AGENT"] = _SCHEDULE_AGENT_OUT[attendee.schedule_agent]
+        if attendee.email_param:
+            addr.params["EMAIL"] = attendee.email_param
         return addr
 
     @staticmethod

@@ -36,6 +36,10 @@ class CalAttendee:  # pylint: disable=too-many-instance-attributes
     dir_ref: str | None = None
     # RFC 6638 §7.1 SCHEDULE-AGENT parameter - who sends the scheduling messages to this attendee
     schedule_agent: ScheduleAgent = field(default=ScheduleAgent.SERVER)
+    # RFC 7986 §6.2 EMAIL parameter - the address of the attendee as its client wrote it, Apple Calendar always does
+    email_param: str | None = None
+    # The CUTYPE parameter was written by the client, INDIVIDUAL included: written back as read
+    cutype_explicit: bool = False
 
     # Organizer-side bookkeeping mandated by RFC 5546 §2.1.5: the SEQUENCE and DTSTAMP of this
     # attendee's last applied response, so an earlier response delivered out of order can be

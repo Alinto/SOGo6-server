@@ -9,3 +9,5 @@ class ReminderMethod(Enum):
     """
     POPUP = "popup"
     EMAIL = "email"
+    # ACTION:NONE (RFC 9074): an alarm that never fires, the one Apple Calendar writes when its default alarm is off
+    NONE = "none"

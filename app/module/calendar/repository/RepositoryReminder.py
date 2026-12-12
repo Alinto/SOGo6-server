@@ -32,6 +32,9 @@ class RepositoryReminder:
             return
         now: datetime = datetime.now(timezone.utc)
         for reminder in event.reminders:
+            # An alarm that never fires (ACTION:NONE) has no reminder to send
+            if reminder.method == ReminderMethod.NONE:
+                continue
             trigger_at: datetime = event.date_start - timedelta(minutes=reminder.require_minutes_before)
             self._db.insert_in_table(
                 table_name=tbl.TABLE_REMINDER.name,

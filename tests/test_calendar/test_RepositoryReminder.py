@@ -118,6 +118,17 @@ def test_upsert_multiple_reminders():
     assert len(db.inserted_rows) == 2
 
 
+def test_upsert_skips_an_alarm_that_never_fires():
+    db = FakeDB()
+    repo = RepositoryReminder(db)
+    event = _make_event(reminders=[
+        CalReminder(method=ReminderMethod.NONE, minutes_before=0),
+        CalReminder(method=ReminderMethod.POPUP, minutes_before=15),
+    ])
+    repo.upsert(event)
+    assert [row["vals"][0][1] for row in db.inserted_rows] == ["popup"]
+
+
 def test_upsert_no_reminders_only_deletes():
     db = FakeDB()
     repo = RepositoryReminder(db)

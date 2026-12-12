@@ -116,6 +116,7 @@ _MS_BUSYSTATUS_MAP: dict[str, ShowAs] = {
 _ALARM_ACTION_MAP: dict[str, ReminderMethod] = {
     "DISPLAY": ReminderMethod.POPUP,
     "EMAIL": ReminderMethod.EMAIL,
+    "NONE": ReminderMethod.NONE,
     # AUDIO has no direct equivalent; treat as POPUP.
     "AUDIO": ReminderMethod.POPUP,
 }
@@ -534,6 +535,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             sent_by=self._strip_mailto(sent_by_raw) if sent_by_raw else None,
             dir_ref=params.get("DIR") or None,
             schedule_agent=_SCHEDULE_AGENT_MAP.get(params.get("SCHEDULE-AGENT", "SERVER").upper(), ScheduleAgent.NONE),
+            email_param=self._single(params.get("EMAIL")),
         )
 
     def _parse_attendee(self, prop: Any) -> CalAttendee:
@@ -554,6 +556,8 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             sent_by=self._strip_mailto(sent_by_raw) if sent_by_raw else None,
             dir_ref=params.get("DIR") or None,
             schedule_agent=_SCHEDULE_AGENT_MAP.get(params.get("SCHEDULE-AGENT", "SERVER").upper(), ScheduleAgent.NONE),
+            email_param=self._single(params.get("EMAIL")),
+            cutype_explicit="CUTYPE" in params,
         )
 
     def _parse_attach(self, prop: Any) -> CalAttachment:
@@ -655,7 +659,8 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         """
         Build a CalReminder from a VALARM sub-component (RFC 5545 §3.6.6): its TRIGGER as minutes before the start
         (date_start). A TRIGGER at a date (VALUE=DATE-TIME) is converted, a CalReminder being relative to the start;
-        a TRIGGER of another type gives 0 minutes. RELATED=END is not read: the duration is taken from the start.
+        a TRIGGER of another type gives 0 minutes. RELATED=END is not read: the duration is taken from the start. An
+        alarm that never fires (ACTION:NONE, RFC 9074) also keeps its TRIGGER at a date, written back as read.
         """
         action = self._get_str(alarm, "action", "DISPLAY").upper()
         method = _ALARM_ACTION_MAP.get(action, ReminderMethod.POPUP)
@@ -666,12 +671,18 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         trigger_val = trigger_prop.dt
         minutes_before: int = 0
+        trigger_at: datetime | None = None
         if isinstance(trigger_val, timedelta):
             minutes_before = int(-trigger_val.total_seconds() / 60)
         elif isinstance(trigger_val, date):
             minutes_before = int((date_start - to_utc(trigger_val)).total_seconds() / 60)
+            if method == ReminderMethod.NONE and isinstance(trigger_val, datetime):
+                trigger_at = to_utc(trigger_val)
         return CalReminder(
-            method=method, minutes_before=minutes_before, extra_properties=self._alarm_properties(alarm)
+            method=method,
+            minutes_before=minutes_before,
+            extra_properties=self._alarm_properties(alarm),
+            trigger_at=trigger_at,
         )
 
     # CalEvent assembler

@@ -184,9 +184,10 @@ class RecurrenceScopeProcessor:
         it excludes from the series, which it declines (see declined_occurrences), which the caller applies. The X-
         properties, which the client of the attendee writes in its copy as the state of its alarms, are kept when the
         edit targets the row itself: the ones of an occurrence do not replace the ones of its series. The SCHEDULE-AGENT
-        of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is kept. The CUTYPE and the
-        RSVP of the attendees are the ones a client rewrites on its copy, Apple Calendar answering with CUTYPE=UNKNOWN
-        and without RSVP: compared as stored, they are never taken from the edit.
+        of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is kept. The EMAIL
+        parameter of the attendees and of the organizer, and whether the CUTYPE was written (RFC 7986 section 6.2), are
+        the way a client writes them, which another client of the attendee or the REST API does not: compared as stored,
+        they are never taken from the edit.
         """
         baseline: CalEvent = original
         compared: CalEvent = event_update
@@ -220,15 +221,19 @@ class RecurrenceScopeProcessor:
                         if stored_answer is not None and attendee.email == attendee_email
                         else attendee.status
                     ),
-                    cutype=stored_attendees[attendee.email].cutype,
-                    rsvp=stored_attendees[attendee.email].rsvp,
+                    cutype_explicit=stored_attendees[attendee.email].cutype_explicit,
+                    email_param=stored_attendees[attendee.email].email_param,
                 )
                 if attendee.email in stored_attendees
                 else attendee
                 for attendee in event_update.attendees
             ],
             organizer=(
-                dataclasses.replace(compared.organizer, schedule_agent=baseline.organizer.schedule_agent)
+                dataclasses.replace(
+                    compared.organizer,
+                    schedule_agent=baseline.organizer.schedule_agent,
+                    email_param=baseline.organizer.email_param,
+                )
                 if compared.organizer is not None and baseline.organizer is not None
                 else compared.organizer
             ),

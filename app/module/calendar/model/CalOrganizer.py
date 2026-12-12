@@ -8,7 +8,7 @@ from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 
 
 @dataclass
-class CalOrganizer:
+class CalOrganizer:  # pylint: disable=too-many-instance-attributes
     """
     Organizer of a calendar event (RFC 5545 §3.8.4.3 ORGANIZER).
     """
@@ -26,3 +26,5 @@ class CalOrganizer:
     dir_ref: str | None = None
     # RFC 6638 §7.1 SCHEDULE-AGENT parameter - on the copy of an attendee, who sends its replies to the organizer
     schedule_agent: ScheduleAgent = ScheduleAgent.SERVER
+    # RFC 7986 §6.2 EMAIL parameter - the address of the organizer as its client wrote it, Apple Calendar always does
+    email_param: str | None = None

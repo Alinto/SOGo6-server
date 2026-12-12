@@ -441,10 +441,23 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
 
     def has_revision_changes(self, other: CalEvent) -> bool:
         """Return True if a field that makes a new revision for the attendees differs: the content of the organizer but
-        its X- properties, extensions of its client such as the state of its alarms."""
+        its X- properties, extensions of its client such as the state of its alarms, and the parameters a client writes
+        for itself on the organizer and the attendees, the EMAIL parameter and the CUTYPE written by Apple Calendar,
+        that another client of the organizer drops."""
+        mine: CalEvent = self._without_client_parameters()
+        theirs: CalEvent = other._without_client_parameters()  # pylint: disable=protected-access
         return any(
-            getattr(self, field_name) != getattr(other, field_name)
+            getattr(mine, field_name) != getattr(theirs, field_name)
             for field_name in self._MUTABLE_FIELDS - self._PERSONAL_FIELDS - {"extra_properties"}
+        )
+
+    def _without_client_parameters(self) -> CalEvent:
+        """Return a copy without the EMAIL parameters of the organizer and the attendees, and with the CUTYPE of the
+        attendees not marked as written by the client."""
+        return replace(
+            self,
+            organizer=replace(self.organizer, email_param=None) if self.organizer else None,
+            attendees=[replace(attendee, email_param=None, cutype_explicit=False) for attendee in self.attendees],
         )
 
     def has_scheduling_changes(self, other: CalEvent) -> bool:

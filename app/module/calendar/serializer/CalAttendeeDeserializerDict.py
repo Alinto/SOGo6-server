@@ -31,4 +31,6 @@ class CalAttendeeDeserializerDict(Deserializer[dict[str, Any], CalAttendee]):
             schedule_agent=ScheduleAgent(data["schedule_agent"]) if "schedule_agent" in data else ScheduleAgent.SERVER,
             reply_sequence=data.get("reply_sequence"),
             reply_dtstamp=to_utc(datetime.fromisoformat(data["reply_dtstamp"])) if data.get("reply_dtstamp") else None,
+            email_param=data.get("email_param"),
+            cutype_explicit=bool(data.get("cutype_explicit")),
         )

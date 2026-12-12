@@ -23,6 +23,7 @@ class CalOrganizerDeserializerDict(Deserializer[dict[str, Any], CalOrganizer]):
             sent_by=data.get("sent_by"),
             dir_ref=data.get("dir_ref"),
             schedule_agent=self._parse_enum(ScheduleAgent, data.get("schedule_agent")) or ScheduleAgent.SERVER,
+            email_param=data.get("email_param"),
         )
 
     @staticmethod

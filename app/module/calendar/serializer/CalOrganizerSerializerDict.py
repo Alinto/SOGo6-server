@@ -12,7 +12,8 @@ class CalOrganizerSerializerDict(Serializer[CalOrganizer, dict[str, Any]]):
 
     def serialize(self, data: CalOrganizer) -> dict[str, Any]:
         """Convert a CalOrganizer to its dict representation. SCHEDULE-AGENT is written only when it is not the default,
-        SERVER: the stored form of the events, and the entity tags computed from it, do not change."""
+        SERVER, the EMAIL parameter only when set: the stored form of the events, and the entity tags computed from it,
+        do not change."""
         organizer: dict[str, Any] = {
             "email": data.email,
             "name": data.name,
@@ -23,4 +24,6 @@ class CalOrganizerSerializerDict(Serializer[CalOrganizer, dict[str, Any]]):
         }
         if data.schedule_agent != ScheduleAgent.SERVER:
             organizer["schedule_agent"] = data.schedule_agent.value
+        if data.email_param:
+            organizer["email_param"] = data.email_param
         return organizer

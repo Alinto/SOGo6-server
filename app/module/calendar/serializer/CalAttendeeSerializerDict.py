@@ -13,7 +13,8 @@ class CalAttendeeSerializerDict(Serializer[CalAttendee, dict[str, Any]]):
 
     def serialize(self, data: CalAttendee) -> dict[str, Any]:
         """Convert a CalAttendee to its dict representation. SCHEDULE-AGENT is written only when it is not the default,
-        SERVER: the stored form of the events, and the entity tags computed from it, do not change."""
+        SERVER, the EMAIL parameter and the CUTYPE written by the client only when set: the stored form of the events,
+        and the entity tags computed from it, do not change."""
         attendee: dict[str, Any] = {
             "email": data.email,
             "name": data.name,
@@ -30,4 +31,8 @@ class CalAttendeeSerializerDict(Serializer[CalAttendee, dict[str, Any]]):
         }
         if data.schedule_agent != ScheduleAgent.SERVER:
             attendee["schedule_agent"] = data.schedule_agent.value
+        if data.email_param:
+            attendee["email_param"] = data.email_param
+        if data.cutype_explicit:
+            attendee["cutype_explicit"] = True
         return attendee

@@ -607,6 +607,43 @@ def test_valarm_display(serializer):
     assert _has_line(output, "END:VALARM")
 
 
+def test_valarm_none_written_as_read(serializer):
+    reminder = CalReminder(
+        method=ReminderMethod.NONE, minutes_before=0, trigger_at=datetime(1976, 4, 1, 0, 55, 45, tzinfo=timezone.utc)
+    )
+    event = CalEvent(
+        uid="alarm@test.com",
+        title="Meeting",
+        date_start=datetime(2024, 1, 1, 9, 0, tzinfo=timezone.utc),
+        date_end=datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc),
+        reminders=[reminder],
+    )
+    output = serializer.serialize(event)
+    assert _has_line(output, "ACTION:NONE")
+    assert _has_line(output, "TRIGGER;VALUE=DATE-TIME:19760401T005545Z")
+    assert "DESCRIPTION" not in output
+
+
+def test_email_and_cutype_parameters_written_as_read(serializer):
+    event = CalEvent(
+        uid="params@test.com",
+        title="Meeting",
+        date_start=datetime(2024, 1, 1, 9, 0, tzinfo=timezone.utc),
+        date_end=datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc),
+        organizer=CalOrganizer(email="dude@example.org", email_param="dude@example.org"),
+        attendees=[
+            CalAttendee(email="bob@example.org", email_param="bob@example.org", cutype_explicit=True),
+            CalAttendee(email="carol@example.org"),
+        ],
+    )
+    lines = _unfolded_lines(serializer.serialize(event))
+    organizer = next(line for line in lines if line.startswith("ORGANIZER"))
+    attendees = [line for line in lines if line.startswith("ATTENDEE")]
+    assert "EMAIL=dude@example.org" in organizer
+    assert "CUTYPE=INDIVIDUAL" in attendees[0] and "EMAIL=bob@example.org" in attendees[0]
+    assert "CUTYPE" not in attendees[1] and "EMAIL" not in attendees[1]
+
+
 def test_valarm_email(serializer):
     # ACTION=EMAIL needs at least one ATTENDEE (RFC 5545 §3.6.6).
     event = CalEvent(

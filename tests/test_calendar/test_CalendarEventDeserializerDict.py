@@ -16,7 +16,11 @@ from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDese
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
+from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalOrganizer import CalOrganizer
+from app.module.calendar.model.CalReminder import CalReminder
+from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 
 FULL_EVENT = {
     "key": "evt_001",
@@ -272,6 +276,34 @@ def test_object_name_roundtrip():
     blob = CalEventSerializerDict().serialize(event)
     assert blob["object_name"] == "R.ics"
     assert CalEventDeserializerDict().deserialize(blob).object_name == "R.ics"
+
+
+def test_reminder_trigger_at_roundtrip():
+    at = datetime(1976, 4, 1, 0, 55, 45, tzinfo=timezone.utc)
+    reminders = [CalReminder(method=ReminderMethod.NONE, minutes_before=0, trigger_at=at),
+                 CalReminder(method=ReminderMethod.POPUP, minutes_before=15)]
+    event = CalEvent(uid="r@example.com", date_start=datetime(2026, 3, 2, 9, tzinfo=timezone.utc), reminders=reminders)
+    blob = CalEventSerializerDict().serialize(event)
+    # The stored form of the other reminders does not change
+    assert "trigger_at" not in blob["reminders"][1]
+    assert CalEventDeserializerDict().deserialize(blob).reminders == reminders
+
+
+def test_email_and_cutype_parameters_roundtrip():
+    organizer = CalOrganizer(email="dude@example.org", email_param="dude@example.org")
+    attendees = [
+        CalAttendee(email="bob@example.org", email_param="bob@example.org", cutype_explicit=True),
+        CalAttendee(email="carol@example.org"),
+    ]
+    event = CalEvent(
+        uid="r@example.com", date_start=datetime(2026, 3, 2, 9, tzinfo=timezone.utc), organizer=organizer,
+        attendees=attendees,
+    )
+    blob = CalEventSerializerDict().serialize(event)
+    # The stored form of the other attendees does not change
+    assert not {"email_param", "cutype_explicit"} & set(blob["attendees"][1])
+    restored = CalEventDeserializerDict().deserialize(blob)
+    assert (restored.organizer, restored.attendees) == (organizer, attendees)
 
 
 def test_update_keeps_the_object_name(deserializer):

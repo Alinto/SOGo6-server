@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.utils.exceptions import BugException
+
+if TYPE_CHECKING:
+    from datetime import datetime
 
 
 @dataclass
@@ -20,6 +24,9 @@ class CalReminder:
     # The other properties of the VALARM, as its client wrote them (see CalEvent.extra_properties): ACKNOWLEDGED and UID
     # of an alarm dismissed (RFC 9074), REPEAT, DURATION, X- properties
     extra_properties: dict[str, str] = field(default_factory=dict)
+    # The TRIGGER at a date (VALUE=DATE-TIME) of an alarm that never fires (ReminderMethod.NONE), written back as read:
+    # Apple Calendar recognizes its alarm by it. None for the other alarms, relative to the start.
+    trigger_at: datetime | None = None
 
     @property
     def require_minutes_before(self) -> int:
