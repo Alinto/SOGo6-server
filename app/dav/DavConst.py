@@ -117,8 +117,9 @@ DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access")
 
 # Compliance class announced by the calendar resources when the server sends the iMIP messages of the writes of the
 # user (RFC 6638 section 2), unless the user lets its client send them: a client then leaves the scheduling to the
-# server. The scheduling outbox answers only the busy time requests, the scheduling inbox stays empty; there is no
-# Schedule-Tag and no SCHEDULE-STATUS on the attendees (RFC 6638 sections 2, 3.2.10 and 7.3).
+# server. The scheduling outbox answers only the busy time requests, the scheduling inbox stays empty; a scheduling
+# object has a Schedule-Tag (see DavTag.schedule_tag), and its attendees no SCHEDULE-STATUS (RFC 6638 sections 2,
+# 3.2.10 and 7.3).
 DAV_AUTO_SCHEDULE_CLASS: str = "calendar-auto-schedule"
 
 # Compliance classes of the managed attachments (RFC 8607 section 3.2), announced by the home of the calendars and the

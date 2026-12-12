@@ -26,3 +26,50 @@ def test_resource_tag_changes_with_any_row():
     tag = DavTag.resource_tag([MASTER, MOVED])
     assert tag != DavTag.resource_tag([MASTER, {**MOVED, "title": "Weekly, renamed"}])
     assert tag != DavTag.resource_tag([MASTER])
+
+
+# ========== Tests for schedule_tag ==========
+
+ORGANIZED = {
+    "key": "k-master",
+    "title": "Weekly",
+    "updated_at": "2026-12-12T10:00:00.000Z",
+    "attendees": [{"email": "bob@example.org", "status": "needs-action", "reply_sequence": None}],
+}
+
+
+def test_schedule_tag_ignores_the_answers_and_the_files():
+    """The answers the server applies, the files added and the time of the writing change no schedule tag (RFC 6638
+    section 3.2.10): a client writing on the version it read keeps it."""
+    answered = {
+        **ORGANIZED,
+        "updated_at": "2026-12-12T11:00:00.000Z",
+        "attendees": [
+            {
+                "email": "bob@example.org",
+                "status": "accepted",
+                "reply_sequence": 0,
+                "reply_dtstamp": "2026-12-12T11:00:00.000Z",
+            }
+        ],
+        "files": [{"key": "f1", "filename": "a.pdf"}],
+    }
+    tag = DavTag.schedule_tag([ORGANIZED])
+    assert tag.startswith('"') and tag.endswith('"')
+    assert tag == DavTag.schedule_tag([answered])
+
+
+def test_schedule_tag_changes_with_the_content():
+    tag = DavTag.schedule_tag([ORGANIZED])
+    assert tag != DavTag.schedule_tag([{**ORGANIZED, "title": "Weekly, moved"}])
+    assert tag != DavTag.schedule_tag([{**ORGANIZED, "attendees": [{"email": "carol@example.org"}]}])
+
+
+def test_schedule_tag_changes_with_the_answer_of_the_owner():
+    """The answer of the owner of the copy is written by its client: another client of the owner on the version
+    before it gets a 412 instead of erasing it (RFC 6638 section 3.2.10)."""
+    accepted = {**ORGANIZED, "attendees": [{"email": "bob@example.org", "status": "accepted"}]}
+    owner = frozenset({"bob@example.org"})
+    assert DavTag.schedule_tag([ORGANIZED], owner) != DavTag.schedule_tag([accepted], owner)
+    assert DavTag.schedule_tag([ORGANIZED]) == DavTag.schedule_tag([accepted])
+

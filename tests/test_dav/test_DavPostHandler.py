@@ -110,14 +110,40 @@ def test_post_attachment_add():
     disposition = {"content-disposition": "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"}
     response, resource = _post_file({"action": ["attachment-add"]}, headers=disposition)
     assert response.status == HTTPStatus.CREATED
-    assert response.headers == {"ETag": '"v1"', "Cal-Managed-ID": "k-new"}
+    assert response.headers == {
+        "ETag": '"v1"',
+        "Cal-Managed-ID": "k-new",
+        "Location": "/dav/alice@example.org/Calendar/personal/k-event.ics/k-new",
+    }
     assert resource.managed == [("attachment-add", None, b"pdf", "application/pdf", "résumé.pdf")]
+
+
+@pytest.mark.parametrize("schedule_tag, status", [('"s1"', HTTPStatus.CREATED), ('"s0"', None)])
+def test_post_attachment_with_the_schedule_tag(schedule_tag, status):
+    """A file is added on the version of the schedule tag of a scheduling object (RFC 6638 section 8.3)."""
+    resource = FakeFileObject()
+    resource._properties = DavProps(
+        values={
+            **resource._properties.values,
+            DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-tag"): DavText(value='"s1"'),
+        }
+    )
+    headers = {"if-schedule-tag-match": schedule_tag}
+    if status is None:
+        with pytest.raises(RequestException) as ex:
+            _post_file({"action": ["attachment-add"]}, resource=resource, headers=headers)
+        assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED
+    else:
+        response, _ = _post_file({"action": ["attachment-add"]}, resource=resource, headers=headers)
+        assert response.status == status
 
 
 def test_post_attachment_update():
     disposition = {"content-disposition": 'attachment; filename="b.pdf"'}
     response, resource = _post_file({"action": ["attachment-update"], "managed-id": ["k1"]}, headers=disposition)
     assert (response.status, response.headers["Cal-Managed-ID"]) == (HTTPStatus.OK, "k-new")
+    # Apple Calendar reads the URL of the file in Location, which CalendarServer gives, and fails without it
+    assert response.headers["Location"] == "/dav/alice@example.org/Calendar/personal/k-event.ics/k-new"
     assert resource.managed == [("attachment-update", "k1", b"pdf", "application/pdf", "b.pdf")]
 
 

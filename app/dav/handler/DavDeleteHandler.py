@@ -31,7 +31,7 @@ class DavDeleteHandler(DavHandler):
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
         if self.method not in resource.methods():
             return self._not_allowed(resource)
-        self._check_conditions(request=request, etag=self._etag(resource))
+        self._check_conditions(request=request, etag=self._etag(resource), schedule_tag=self._schedule_tag(resource))
         # Schedule-Reply: F asks an attendee removing its copy not to reply to the organizer (RFC 6638 section 8.1)
         resource.delete(reply=request.headers.get("schedule-reply", "T").strip().upper() != "F")
         return DavResponse(status=HTTPStatus.NO_CONTENT)

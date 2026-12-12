@@ -92,9 +92,11 @@ CALDAV_SUPPORTED_CALENDAR_COMPONENT_SET: DavName = DavName(namespace=NS_CALDAV, 
 CALDAV_COMP: str = "{urn:ietf:params:xml:ns:caldav}comp"
 CALENDARSERVER_GETCTAG: DavName = DavName(namespace=NS_CALENDARSERVER, name="getctag")
 APPLE_ICAL_CALENDAR_COLOR: DavName = DavName(namespace=NS_APPLE_ICAL, name="calendar-color")
+APPLE_ICAL_CALENDAR_ORDER: DavName = DavName(namespace=NS_APPLE_ICAL, name="calendar-order")
 
 # Whether the objects of a calendar make its owner busy, and its two values (RFC 6638 section 9.1).
 CALDAV_SCHEDULE_CALENDAR_TRANSP: DavName = DavName(namespace=NS_CALDAV, name="schedule-calendar-transp")
+CALDAV_SCHEDULE_TAG: DavName = DavName(namespace=NS_CALDAV, name="schedule-tag")
 CALDAV_OPAQUE: str = "{urn:ietf:params:xml:ns:caldav}opaque"
 CALDAV_TRANSPARENT: str = "{urn:ietf:params:xml:ns:caldav}transparent"
 

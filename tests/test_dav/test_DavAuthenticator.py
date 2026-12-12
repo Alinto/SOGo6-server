@@ -12,6 +12,7 @@ from app.config.settings.DomainSettings import AuthSettings, CalendarContactSett
 from app.config.settings.SystemSettings import SystemSettings
 from app.dav.DavAuthenticator import DavAuthenticator
 from app.dav.model.DavRequest import DavRequest
+from app.manager.dav.protocol.model.enums.DavClient import DavClient
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -256,6 +257,13 @@ def test_context_with_filled_user(env):
     assert context.account.root == "/dav/"
     assert env.interface.onboarded == [("example.org", CACHE)]
     assert env.interface_class.call_args.kwargs["default_domain"] is USER_DOMAIN
+
+
+def test_context_with_the_client_of_the_request(env):
+    request = _request()
+    request.headers["user-agent"] = "CalDavSynchronizer/4.7"
+    assert _authenticator().authenticate(request, CACHE).client == DavClient.OUTLOOK
+    assert _authenticator().authenticate(_request(), CACHE).client == DavClient.GENERIC
 
 
 def test_identity_provider_domain_refused(env):

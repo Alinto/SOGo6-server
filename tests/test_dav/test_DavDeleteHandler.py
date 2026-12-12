@@ -13,6 +13,7 @@ from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 GETETAG = DavName(namespace="DAV:", name="getetag")
+SCHEDULE_TAG = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-tag")
 
 
 class FakeResource:
@@ -50,6 +51,26 @@ def test_delete_of_the_version_read():
     resource = FakeResource()
     assert _process(resource, headers={"if-match": '"v1"'}).status == HTTPStatus.NO_CONTENT
     assert resource.deleted
+
+
+class FakeScheduledResource(FakeResource):
+    def properties(self, names=None):
+        return {**super().properties(names), SCHEDULE_TAG: DavText(value='"s1"')}
+
+
+def test_delete_of_the_schedule_tag_read():
+    resource = FakeScheduledResource()
+    assert _process(resource, headers={"if-schedule-tag-match": '"s1"'}).status == HTTPStatus.NO_CONTENT
+    assert resource.deleted
+
+
+@pytest.mark.parametrize("resource", [FakeScheduledResource(), FakeResource()])
+def test_delete_with_another_schedule_tag(resource):
+    """A schedule tag changed since, or on a resource without one, fails the condition (RFC 6638 section 3.2.10.2)."""
+    with pytest.raises(RequestException) as ex:
+        _process(resource, headers={"if-schedule-tag-match": '"s0"'})
+    assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED
+    assert not resource.deleted
 
 
 def test_delete_changed_since_read():

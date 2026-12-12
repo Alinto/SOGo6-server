@@ -145,9 +145,10 @@ class DavResource(ABC):
         """Return the content of the resource, answered by GET, or None for a collection, which has none."""
         return None
 
-    def write(self, body: bytes, media_type: str, charset: str | None) -> None:
+    def write(self, body: bytes, media_type: str, charset: str | None, keep_answers: bool = False) -> None:
         """Replace the content of the resource, for a resource whose methods() hold PUT, by a body of the type and
-        charset of the request (see DavRequest)."""
+        charset of the request (see DavRequest). ``keep_answers`` asks a scheduling object to keep the answers of the
+        attendees the server applied since the version the client read (RFC 6638 section 3.2.10.1)."""
         raise BugException(f"PUT of {self.path}, which does not serve it")
 
     def create_member(self, name: str, body: bytes, media_type: str, charset: str | None) -> None:

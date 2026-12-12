@@ -9,6 +9,8 @@ import pytest
 from app.auth.User import User
 from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
+from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalendarOutlook
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.DavName import DavName
@@ -20,6 +22,7 @@ from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
+from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalEventFile import CalEventFile
 from app.manager.dav.protocol.model.DavFile import DavFile
@@ -101,6 +104,8 @@ class FakeModuleCalendar:
         # The calendar the events are read in, and the owner of the calendar of each deletion
         self.event_calendar = "k-default"
         self.deleted_owners = []
+        # The answers of the user recorded, by key of the event
+        self.answers = []
 
     def get_all_owned_calendars(self, user):
         self.users.append(user)
@@ -140,6 +145,9 @@ class FakeModuleCalendar:
     def delete_event(self, calendar_user, event_key):
         self.deleted.append(("event", calendar_user.user, event_key))
         self.deleted_owners.append(calendar_user.owner.uid)
+
+    def set_attendance_status(self, calendar_user, event_key, status, sequence, recurrence_id=None):
+        self.answers.append((event_key, status))
 
     def delete_task(self, calendar_user, task_key):
         self.deleted.append(("task", calendar_user.user, task_key))
@@ -231,13 +239,13 @@ class FakeMailOutgoing:
         self.sent.append((message["To"], message["Subject"]))
 
 
-@pytest.fixture
-def interface(monkeypatch):
+def _built(monkeypatch, interface_class=InterfaceDavCalendar):
+    """Return an interface of the class of a vendor, on the fakes of the modules."""
     module = FakeModuleCalendar([DEFAULT, ICS])
     monkeypatch.setattr(interface_module, "ModuleCalendar", lambda process_setting, cache: module)
     monkeypatch.setattr(interface_module, "ModuleMailOutgoing", lambda user, settings: FakeMailOutgoing())
     monkeypatch.setattr(interface_module, "ModuleUserProfile", lambda process_setting, settings: FakeUserProfile())
-    return InterfaceDavCalendar(
+    return interface_class(
         process_setting=None,
         user=USER,
         user_domain_settings={"MAIL_SETTINGS": {}},
@@ -247,6 +255,11 @@ def interface(monkeypatch):
         events_serializer=FakeEventsSerializer(),
         default_calendar_name="personal",
     )
+
+
+@pytest.fixture
+def interface(monkeypatch):
+    return _built(monkeypatch)
 
 
 def _timezone(calendar):
@@ -694,6 +707,103 @@ def test_update_event(interface, monkeypatch):
         interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics")
 
 
+# The VTIMEZONE Outlook writes, under the Windows name of Europe/Paris
+_WINDOWS_TIMEZONE = "\r\n".join([
+    "BEGIN:VTIMEZONE",
+    "TZID:Romance Standard Time",
+    "BEGIN:STANDARD",
+    "DTSTART:19701025T030000",
+    "RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10",
+    "TZOFFSETFROM:+0200",
+    "TZOFFSETTO:+0100",
+    "END:STANDARD",
+    "BEGIN:DAYLIGHT",
+    "DTSTART:19700329T020000",
+    "RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3",
+    "TZOFFSETFROM:+0100",
+    "TZOFFSETTO:+0200",
+    "END:DAYLIGHT",
+    "END:VTIMEZONE",
+])
+
+
+def _rewritten_by_outlook(uid):
+    """The copy of an invitation of bob as Outlook with CalDav Synchronizer writes it back once alice accepts it."""
+    return _ics(_WINDOWS_TIMEZONE, _component(
+        "VEVENT",
+        uid,
+        "DTSTART;TZID=Romance Standard Time:20261103T100000",
+        "DTEND;TZID=Romance Standard Time:20261103T110000",
+        "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:bob@example.org",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;SCHEDULE-AGENT=CLIENT:mailto:bob@example.org",
+        "ATTENDEE;CN=alice@example.org;PARTSTAT=ACCEPTED;SCHEDULE-AGENT=CLIENT:mailto:alice@example.org",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=CHAIR;RSVP=TRUE;SCHEDULE-AGENT=CLIENT:mailto:bob@example.org",
+        "PRIORITY:5",
+        "DESCRIPTION:bob@example.org invites you to the meeting",
+    ))
+
+
+def _invitation_of_bob():
+    attendees = [
+        CalAttendee(email="bob@example.org", status=AttendeeStatus.ACCEPTED),
+        CalAttendee(email="alice@example.org", name="Alice", status=AttendeeStatus.NEEDS_ACTION, rsvp=True),
+    ]
+    return replace(
+        EVENTS[2],
+        timezone="Europe/Paris",
+        description="Agenda",
+        organizer=CalOrganizer(email="bob@example.org"),
+        attendees=attendees,
+    )
+
+
+@pytest.mark.parametrize(
+    "interface_class, priority, description",
+    [
+        (InterfaceDavCalendarOutlook, 0, "Agenda"),
+        (InterfaceDavCalendar, 5, "bob@example.org invites you to the meeting"),
+    ],
+)
+def test_update_event_of_an_invitation_read_by_the_class_of_the_client(
+    monkeypatch, interface_class, priority, description
+):
+    """The copy of an invitation Outlook rewrites is given back what it rewrites (CalObjectDeserializerIcalOutlook),
+    another client's is taken as written: the calendar module refuses its change."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface = _built(monkeypatch, interface_class)
+    interface.module.events = [_invitation_of_bob()]
+    ((_, _, event, _),) = _updated(interface, "single@example.org.ics", _rewritten_by_outlook("single@example.org"))
+    assert (event.priority, event.description) == (priority, description)
+
+
+@pytest.mark.parametrize(
+    "keep_answers, answer", [(True, AttendeeStatus.ACCEPTED), (False, AttendeeStatus.NEEDS_ACTION)]
+)
+def test_update_event_keeps_the_answers_applied_since(interface, monkeypatch, keep_answers, answer):
+    """A client writing on the version of its schedule tag keeps the answers the server applied since: the one of bob
+    arrived after alice read the event (RFC 6638 section 3.2.10.1)."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    attendees = [
+        CalAttendee(email="alice@example.org", status=AttendeeStatus.ACCEPTED),
+        CalAttendee(email="bob@example.org", status=AttendeeStatus.ACCEPTED),
+    ]
+    stored = replace(EVENTS[2], organizer=CalOrganizer(email="alice@example.org"), attendees=attendees)
+    interface.module.events = [stored]
+    ics = _event_ics(
+        "single@example.org",
+        "SUMMARY:Renamed",
+        "ORGANIZER:mailto:alice@example.org",
+        "ATTENDEE;PARTSTAT=ACCEPTED:mailto:alice@example.org",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org",
+    )
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.update_event(
+        calendar_name="personal", object_name="single@example.org.ics", body=ics, keep_answers=keep_answers
+    )
+    ((_, _, event, _),) = interface.module.written
+    assert (event.title, event.attendance_status_for("bob@example.org")) == ("Renamed", answer)
+
+
 def test_update_task(interface):
     ics = _ics(_component("VTODO", "task@example.org", "STATUS:COMPLETED"))
     ((written, key, task),) = _updated(interface, "task@example.org.ics", ics)
@@ -912,6 +1022,67 @@ def test_delete_event_organized_sends_cancel(interface, monkeypatch):
     assert _sent(interface) == [("bob@example.org", "Cancelled: k-single")]
 
 
+@pytest.mark.parametrize("reply, answers", [(True, [("k-single", AttendeeStatus.DECLINED)]), (False, [])])
+def test_delete_invitation_records_the_decline(interface, monkeypatch, reply, answers):
+    """An attendee removing its copy declines, as Outlook does: the organizer reads the answer on its event, as one
+    written by PUT (RFC 6638 section 3.2.2.4), unless its client asked for no reply."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    invited = replace(
+        EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[CalAttendee(email="alice@example.org")]
+    )
+    interface.module.events = [invited]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics", reply=reply)
+    assert interface.module.answers == answers
+    assert interface.module.deleted == [("event", USER, "k-single")]
+
+
+def test_delete_invitation_by_a_delegate_without_the_right_to_answer(interface, monkeypatch):
+    """A delegate allowed to delete but not to answer still deletes: no answer is recorded."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    invited = replace(
+        EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[CalAttendee(email="alice@example.org")]
+    )
+    interface.module.events = [invited]
+
+    def refuse(calendar_user, event_key, status, sequence, recurrence_id=None):
+        raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+
+    monkeypatch.setattr(interface.module, "set_attendance_status", refuse)
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert interface.module.deleted == [("event", USER, "k-single")]
+
+
+def test_delete_invitation_refused_records_no_decline(interface, monkeypatch):
+    """A delegate who may answer but not delete: the deletion is refused, and no decline reaches the organizer."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    shared = replace(DEFAULT, permissions=replace(CalendarPermissions.owner(), can_delete=False))
+    interface.module.calendars = [shared]
+    invited = replace(
+        EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[CalAttendee(email="alice@example.org")]
+    )
+    interface.module.events = [invited]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert interface.module.answers == []
+
+
+def test_delete_invitation_from_outlook_sends_no_reply(monkeypatch):
+    """CalDav Synchronizer sends the answer of Outlook by mail itself: the server records it, and sends no second
+    one."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface = _built(monkeypatch, InterfaceDavCalendarOutlook)
+    invited = replace(
+        EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[CalAttendee(email="alice@example.org")]
+    )
+    interface.module.events = [invited]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert interface.module.answers == [("k-single", AttendeeStatus.DECLINED)]
+    assert _sent(interface) == []
+
+
 def test_delete_invitation_without_reply(interface, monkeypatch):
     monkeypatch.setattr(USER, "mail", "alice@example.org")
     answered = CalAttendee(email="alice@example.org", status=AttendeeStatus.ACCEPTED)
@@ -1088,6 +1259,31 @@ def test_shared_calendar_property_sent_unchanged_accepted(interface):
     props = DavProps(values={DISPLAYNAME: DavText(value="My team"), COLOR: DavText(value="#3B82F6")})
     interface.update_calendar(calendar_name=SHARED_TEAM, props=props)
     assert interface._user_module.renamed[3] == "My team"
+
+
+def test_shared_calendar_order_accepted_without_being_kept(monkeypatch):
+    """Apple Calendar writes the position of every calendar of the account: on a calendar shared with the user it is
+    accepted, the subscription keeping only a name."""
+    interface = _built(monkeypatch, InterfaceDavCalendarApple)
+    interface.module.subscribed = [BOB_TEAM]
+    interface._calendar_deserializer = MagicMock(
+        deserialize_with_update=lambda origin, update: replace(origin, display_order=2)
+    )
+    order = DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")
+    interface.update_calendar(calendar_name=SHARED_TEAM, props=DavProps(values={order: DavText(value="2")}))
+    assert not hasattr(interface._user_module, "renamed")
+    assert interface.module.written == []
+
+
+def test_shared_calendar_order_refused_to_another_client(interface):
+    """Only the class of Apple accepts the position of a calendar it does not keep."""
+    interface.module.subscribed = [BOB_TEAM]
+    interface._calendar_deserializer = MagicMock(
+        deserialize_with_update=lambda origin, update: replace(origin, display_order=2)
+    )
+    order = DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")
+    with pytest.raises(DavPropertyException):
+        interface.update_calendar(calendar_name=SHARED_TEAM, props=DavProps(values={order: DavText(value="2")}))
 
 
 def test_shared_calendar_not_subscribed_not_renamed(interface):

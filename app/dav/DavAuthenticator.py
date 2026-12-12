@@ -18,6 +18,7 @@ from app.dav.DavLoginLimiter import DavLoginLimiter
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.interface.auth.InterfaceAuthUser import InterfaceAuthUser
+from app.manager.dav.protocol.model.enums.DavClient import DavClient
 from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -53,7 +54,7 @@ class DavAuthenticator:
         CalDAV.
 
         A login "<login>!<alias>" signs in as the login. The alias is kept in the account of the context, with the
-        root the request went through.
+        root the request went through. The context names the vendor of the client, by its User-Agent (see DavClient).
 
         :param request: The DAV request
         :type request: DavRequest
@@ -128,6 +129,7 @@ class DavAuthenticator:
             user_domain_settings=user_domain_settings,
             account=DavAccount(user=user_found, alias=account_alias, root=request.root, origin=request.origin),
             cache=cache,
+            client=DavClient.from_user_agent(request.headers.get("user-agent", "")),
         )
 
     @staticmethod

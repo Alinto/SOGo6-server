@@ -54,13 +54,15 @@ class RepositoryCalendar:
             default_event_duration_min=prefs.get("default_event_duration_min"),
             default_alarm_duration_min=prefs.get("default_alarm_duration_min"),
             default_type=EventVisibility(default_type_raw) if default_type_raw else None,
+            display_order=prefs.get("display_order"),
             created_at=d["created_at"],
             updated_at=d["updated_at"],
         )
 
     @staticmethod
     def _pack_preferences(cal: CalCalendar) -> dict | None:
-        """Group the calendar's new-event UI defaults into the preferences JSON column, or None when all unset."""
+        """Group the calendar's new-event UI defaults and its position among the calendars of its owner into the
+        preferences JSON column, or None when all unset."""
         prefs: dict[str, object] = {}
         if cal.default_event_duration_min is not None:
             prefs["default_event_duration_min"] = cal.default_event_duration_min
@@ -68,6 +70,8 @@ class RepositoryCalendar:
             prefs["default_alarm_duration_min"] = cal.default_alarm_duration_min
         if cal.default_type is not None:
             prefs["default_type"] = cal.default_type.value
+        if cal.display_order is not None:
+            prefs["display_order"] = cal.display_order
         return prefs or None
 
     def insert(self, cal: CalCalendar) -> CalCalendar:

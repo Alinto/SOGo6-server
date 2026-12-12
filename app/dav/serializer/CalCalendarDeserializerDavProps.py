@@ -8,6 +8,7 @@ from typing import Any
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (
     APPLE_ICAL_CALENDAR_COLOR,
+    APPLE_ICAL_CALENDAR_ORDER,
     CALDAV_CALENDAR_DESCRIPTION,
     CALDAV_CALENDAR_TIMEZONE,
     CALDAV_SCHEDULE_CALENDAR_TRANSP,
@@ -30,8 +31,9 @@ if TYPE_CHECKING:
 
 class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
     """Apply to a calendar the properties a PROPPATCH sets and removes, the counterpart of
-    CalCalendarSerializerDavProps: its name, its color, its description, its time zone and whether its objects make
-    its owner busy (RFC 4791 section 5.2, RFC 6638 section 9.1). All of them or none (RFC 4918 section 9.2). The time
+    CalCalendarSerializerDavProps: its name, its color, its description, its time zone, whether its objects make its
+    owner busy (RFC 4791 section 5.2, RFC 6638 section 9.1) and its position among the calendars of the account, which
+    Apple Calendar writes. All of them or none (RFC 4918 section 9.2). The time
     zone is read by the calendar module, and must be an IANA one: the module computes the dates in it. The xml:lang of
     a description is not kept, a gap with RFC 4791 section 5.2.1.
     """
@@ -39,13 +41,21 @@ class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
     # Color as #RRGGBB, or as #RRGGBBAA, which the Apple clients send, whose alpha the calendar does not keep
     _COLOR: re.Pattern[str] = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
     _COLOR_CHARS: int = 7
+    # Position of a calendar, of 9 ASCII digits at most
+    _ORDER: re.Pattern[str] = re.compile(r"[0-9]{1,9}")
     # Length of a name at most, as the REST API allows it
     _NAME_MAX_CHARS: int = 255
     # Time zone of the calendar model, taken again when the property is removed
     _DEFAULT_TIMEZONE: str = "UTC"
     # Properties whose value is a text
     _TEXT_PROPERTIES: frozenset[DavName] = frozenset(
-        {DAV_DISPLAYNAME, APPLE_ICAL_CALENDAR_COLOR, CALDAV_CALENDAR_DESCRIPTION, CALDAV_CALENDAR_TIMEZONE}
+        {
+            DAV_DISPLAYNAME,
+            APPLE_ICAL_CALENDAR_COLOR,
+            APPLE_ICAL_CALENDAR_ORDER,
+            CALDAV_CALENDAR_DESCRIPTION,
+            CALDAV_CALENDAR_TIMEZONE,
+        }
     )
 
     def __init__(self) -> None:
@@ -110,6 +120,8 @@ class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
             return "color", CalCalendarDeserializerDavProps._color(value.value)
         if name == CALDAV_CALENDAR_DESCRIPTION:
             return "description", value.value or None
+        if name == APPLE_ICAL_CALENDAR_ORDER:
+            return "display_order", CalCalendarDeserializerDavProps._order(value.value)
         return "timezone", self._timezone(value.value)
 
     @staticmethod
@@ -123,11 +135,20 @@ class CalCalendarDeserializerDavProps(Deserializer[DavProps, CalCalendar]):
             return "color", None
         if name == CALDAV_CALENDAR_DESCRIPTION:
             return "description", None
+        if name == APPLE_ICAL_CALENDAR_ORDER:
+            return "display_order", None
         if name == CALDAV_CALENDAR_TIMEZONE:
             return "timezone", CalCalendarDeserializerDavProps._DEFAULT_TIMEZONE
         if name == CALDAV_SCHEDULE_CALENDAR_TRANSP:
             return "include_in_freebusy", True
         raise RequestException(error=err.ERROR_DAV_PROPERTY_NOT_WRITABLE)
+
+    @staticmethod
+    def _order(order: str) -> int:
+        """Return the position of the calendar, a number of 9 digits at most."""
+        if not CalCalendarDeserializerDavProps._ORDER.fullmatch(order.strip()):
+            raise RequestException(error=err.ERROR_DAV_PROPERTY_VALUE_INVALID)
+        return int(order)
 
     @staticmethod
     def _name(name: str) -> str:

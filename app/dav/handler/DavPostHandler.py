@@ -63,8 +63,10 @@ class DavPostHandler(DavHandler):
         """Add, replace or remove a file of a calendar object, when the object still has the entity tag of If-Match:
         a single action, no file of a single occurrence (rid), the key of the file to replace or to remove and only
         then, a file of DAV_MAX_ATTACHMENT_SIZE at most, named after the Content-Disposition of the request. The
-        body of a removal is ignored. The answer carries the new entity tag of the object, read again, and the key of
-        the file added or replacing (Cal-Managed-ID); no body, the client reads the object again.
+        body of a removal is ignored. The answer carries the new entity tag of the object, read again, the key of the
+        file added or replacing (Cal-Managed-ID) and its URL (Location), which CalendarServer gives and Apple Calendar
+        reads to link its file to the one of the server, failing without it; no body, the client reads the object
+        again.
 
         :raises RequestException: ERROR_DAV_ACTION_INVALID, ERROR_DAV_RID_NOT_SUPPORTED, ERROR_DAV_MANAGED_ID_INVALID,
             ERROR_FILE_TOO_LARGE, ERROR_DAV_PRECONDITION_FAILED, or the error of the object
@@ -81,7 +83,7 @@ class DavPostHandler(DavHandler):
         body: bytes = b"" if action == DAV_ATTACHMENT_REMOVE else request.body
         if len(body) > DAV_MAX_ATTACHMENT_SIZE:
             raise RequestException(error=err.ERROR_FILE_TOO_LARGE)
-        self._check_conditions(request=request, etag=self._etag(resource))
+        self._check_conditions(request=request, etag=self._etag(resource), schedule_tag=self._schedule_tag(resource))
         key: str | None = resource.manage_file(
             action=action,
             managed_id=managed_ids[0] if managed_ids else None,
@@ -93,6 +95,7 @@ class DavPostHandler(DavHandler):
         headers: dict[str, str] = {"ETag": self._etag(written)}
         if key is not None:
             headers[DAV_MANAGED_ID_HEADER] = key
+            headers["Location"] = resource.file_url(key)
         return DavResponse(status=DavPostHandler._ACTION_STATUS[action], headers=headers)
 
     @staticmethod

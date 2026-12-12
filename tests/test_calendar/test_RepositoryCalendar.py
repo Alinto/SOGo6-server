@@ -64,6 +64,12 @@ def test_pack_then_unpack_round_trip():
     assert restored.default_type == EventVisibility.PUBLIC
 
 
+def test_pack_then_unpack_display_order():
+    packed = RepositoryCalendar._pack_preferences(_cal(display_order=2))
+    assert packed == {"display_order": 2}
+    assert RepositoryCalendar._row_to_calendar(_row(preferences=packed)).display_order == 2
+
+
 # ========== increment_ctag and update ==========
 
 

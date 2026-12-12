@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from app.module.calendar.model.CalAttendee import CalAttendee
+    from app.module.calendar.model.CalendarUser import CalendarUser
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
 
@@ -20,11 +21,17 @@ if TYPE_CHECKING:
 class CalObjectDeserializerIcal(CalEventsDeserializer[str]):
     """Deserializes the VCALENDAR of one event and its modified occurrences, or of one task, as a client of a calendar
     keeps it (RFC 4791 section 4.1): the reverse of CalObjectSerializerIcal. Delegates the components to an injected
-    CalEventsDeserializerIcal.
+    CalEventsDeserializerIcal. A client that rewrites the copy of an attendee without the user changing it has its
+    own subclass, which overrides _keep_rewritten_by_attendee (see CalObjectDeserializerIcalApple,
+    CalObjectDeserializerIcalOutlook): this one reads the iCalendar of the RFCs.
     """
 
-    def __init__(self, events_deserializer: CalEventsDeserializerIcal) -> None:
+    def __init__(
+        self, events_deserializer: CalEventsDeserializerIcal, calendar_user: CalendarUser | None = None
+    ) -> None:
         self._events_deserializer: CalEventsDeserializerIcal = events_deserializer
+        # The user writing the object, who organizes it or answers on its copy: None for an object read alone
+        self._calendar_user: CalendarUser | None = calendar_user
 
     def deserialize(self, text: str) -> list[CalEvent]:  # pylint: disable=arguments-renamed
         """
@@ -106,10 +113,13 @@ class CalObjectDeserializerIcal(CalEventsDeserializer[str]):
         if not with_series:
             if any(component.recurrence_id not in by_slot for component in received):
                 raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
-            return [
-                CalObjectDeserializerIcal._applied(stored=by_slot[component.recurrence_id], received=component)
-                for component in received
-            ]
+            return self._given_back(
+                stored=stored,
+                updated=[
+                    CalObjectDeserializerIcal._applied(stored=by_slot[component.recurrence_id], received=component)
+                    for component in received
+                ],
+            )
         series: CalEvent = stored[0]
         if len(stored) > 1 and received[0].date_start != series.date_start:
             raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
@@ -124,7 +134,33 @@ class CalObjectDeserializerIcal(CalEventsDeserializer[str]):
         if set(exceptions) == set(series.recurrence_exceptions):
             exceptions = list(series.recurrence_exceptions)
         updated[0].recurrence_exceptions = exceptions
+        return self._given_back(stored=stored, updated=updated)
+
+    def _given_back(self, stored: list[CalEvent], updated: list[CalEvent]) -> list[CalEvent]:
+        """Give back to each component of the copy of an attendee what its client rewrites (see
+        _keep_rewritten_by_attendee), compared with the stored one of its RECURRENCE-ID, or the series for a new
+        occurrence. The components of an object the user organizes, or of an object read without user, are taken as
+        received."""
+        if self._calendar_user is None:
+            return updated
+        by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
+        for component in updated:
+            replaced: CalEvent = by_slot.get(component.recurrence_id, stored[0])
+            if replaced.organizer is not None and not self._calendar_user.organizes(replaced):
+                self._keep_rewritten_by_attendee(stored=replaced, written=component)
         return updated
+
+    # pylint: disable-next=unused-argument
+    def _keep_rewritten_by_attendee(self, stored: CalEvent, written: CalEvent) -> None:
+        """Give back to a component of the copy of an attendee what its client rewrites without the user changing it,
+        the calendar module refusing any change of the content of the organizer (RFC 6638 section 3.2.2.1). A client
+        writing the iCalendar of the RFCs rewrites nothing: the subclass of a client that does overrides this.
+
+        :param stored: The component replaced, or the series for a new occurrence
+        :type stored: CalEvent
+        :param written: The component the client writes, changed in place
+        :type written: CalEvent
+        """
 
     @staticmethod
     def _applied(stored: CalEvent, received: CalEvent) -> CalEvent:

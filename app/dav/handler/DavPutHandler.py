@@ -36,9 +36,15 @@ class DavPutHandler(DavHandler):
             return self._create(request=request, context=context)
         if self.method not in resource.methods():
             return self._not_allowed(resource)
-        self._check_conditions(request=request, etag=self._etag(resource))
-        resource.write(body=request.body, media_type=request.media_type, charset=request.charset)
-        return DavResponse(status=HTTPStatus.NO_CONTENT)
+        self._check_conditions(request=request, etag=self._etag(resource), schedule_tag=self._schedule_tag(resource))
+        resource.write(
+            body=request.body,
+            media_type=request.media_type,
+            charset=request.charset,
+            keep_answers="if-schedule-tag-match" in request.headers,
+        )
+        headers: dict[str, str] = self._written_headers(request=request, context=context)
+        return DavResponse(status=HTTPStatus.NO_CONTENT, headers=headers)
 
     def _create(self, request: DavRequest, context: DavContext) -> DavResponse:
         """Create the resource of the path in its collection."""
@@ -48,4 +54,11 @@ class DavPutHandler(DavHandler):
             raise RequestException(error=err.ERROR_DAV_PARENT_NOT_FOUND)
         self._check_conditions(request=request, etag=None)
         parent.create_member(name=name, body=request.body, media_type=request.media_type, charset=request.charset)
-        return DavResponse(status=HTTPStatus.CREATED)
+        return DavResponse(status=HTTPStatus.CREATED, headers=self._written_headers(request=request, context=context))
+
+    def _written_headers(self, request: DavRequest, context: DavContext) -> dict[str, str]:
+        """Return the headers of the response to a write: the schedule tag of a scheduling object written (RFC 6638
+        section 3.2.10), read again since the calendar module stores what it receives its own way."""
+        written: DavResource | None = DavResourceResolver.find(path=request.path, context=context)
+        schedule_tag: str | None = self._schedule_tag(written) if written is not None else None
+        return {"Schedule-Tag": schedule_tag} if schedule_tag else {}

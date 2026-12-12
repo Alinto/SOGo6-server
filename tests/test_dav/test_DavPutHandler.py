@@ -13,22 +13,29 @@ from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 GETETAG = DavName(namespace="DAV:", name="getetag")
+SCHEDULE_TAG = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-tag")
 CALENDAR = "alice@example.org/Calendar/personal"
 
 
 class FakeResource:
-    def __init__(self, methods=frozenset({"GET", "PUT"})):
+    def __init__(self, methods=frozenset({"GET", "PUT"}), schedule_tag=None):
         self._methods = methods
+        self._schedule_tag = schedule_tag
         self.written = []
+        self.kept_answers = None
 
     def methods(self):
         return self._methods
 
     def properties(self, names=None):
-        return {GETETAG: DavText(value='"v1"')}
+        properties = {GETETAG: DavText(value='"v1"')}
+        if self._schedule_tag is not None:
+            properties[SCHEDULE_TAG] = DavText(value=self._schedule_tag)
+        return properties
 
-    def write(self, body, media_type, charset):
+    def write(self, body, media_type, charset, keep_answers=False):
         self.written.append((body, media_type, charset))
+        self.kept_answers = keep_answers
 
     def create_member(self, name, body, media_type, charset):
         self.written.append((name, body, media_type, charset))
@@ -95,3 +102,46 @@ def test_put_collection_not_allowed():
     assert response.status == HTTPStatus.METHOD_NOT_ALLOWED
     assert response.headers == {"Allow": "OPTIONS, PROPFIND"}
     assert not calendar.written
+
+
+# ========== Tests for the schedule tag ==========
+
+
+def test_put_with_the_schedule_tag():
+    """A client writes on the version of its schedule tag: the answers the server applied since are kept, and the
+    response gives the schedule tag of the object written (RFC 6638 section 3.2.10)."""
+    resource = FakeResource(schedule_tag='"s1"')
+    response = _process({f"{CALENDAR}/e.ics": resource}, headers={"if-schedule-tag-match": '"s1"'})
+    assert (response.status, response.headers) == (HTTPStatus.NO_CONTENT, {"Schedule-Tag": '"s1"'})
+    assert resource.kept_answers
+
+
+def test_put_without_the_schedule_tag_keeps_no_answer():
+    resource = FakeResource(schedule_tag='"s1"')
+    response = _process({f"{CALENDAR}/e.ics": resource}, headers={"if-match": '"v1"'})
+    assert response.headers == {"Schedule-Tag": '"s1"'}
+    assert resource.kept_answers is False
+
+
+@pytest.mark.parametrize("schedule_tag", ['"s0"', None])
+def test_put_schedule_tag_condition_failed(schedule_tag):
+    resource = FakeResource(schedule_tag=schedule_tag)
+    with pytest.raises(RequestException) as ex:
+        _process({f"{CALENDAR}/e.ics": resource}, headers={"if-schedule-tag-match": '"s1"'})
+    assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED
+    assert not resource.written
+
+
+def test_put_creates_with_the_schedule_tag():
+    """The response to the creation of a scheduling object gives its schedule tag (RFC 6638 section 3.2.10)."""
+    calendar = FakeResource(methods=frozenset({"PUT", "MKCOL"}))
+    created = FakeResource(schedule_tag='"s1"')
+    resources = {CALENDAR: calendar}
+
+    def create_member(name, body, media_type, charset):
+        resources[f"{CALENDAR}/{name}"] = created
+
+    calendar.create_member = create_member
+    response = _process(resources, path=f"{CALENDAR}/new.ics")
+    assert (response.status, response.headers) == (HTTPStatus.CREATED, {"Schedule-Tag": '"s1"'})
+

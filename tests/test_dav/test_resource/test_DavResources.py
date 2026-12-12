@@ -142,9 +142,10 @@ class FakeCalendarInterface:
         self._refuse()
         self.written.append(("create", calendar_name, object_name, body))
 
-    def update_event(self, calendar_name, object_name, body):
+    def update_event(self, calendar_name, object_name, body, keep_answers=False):
         self._refuse()
         self.written.append(("update", calendar_name, object_name, body))
+        self.kept_answers = keep_answers
 
     def update_calendar(self, calendar_name, props):
         self._refuse()
@@ -528,6 +529,24 @@ def test_calendar_object():
     )
 
 
+def test_calendar_object_content_with_its_schedule_tag():
+    """GET answers the schedule tag of a scheduling object (RFC 6638 section 3.2.10)."""
+    scheduled = DavProps(
+        values={**EVENT.values, DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-tag"): DavText(
+            value='"s1"'
+        )}
+    )
+    interface = FakeCalendarInterface(objects={"k-event.ics": scheduled})
+    calendar_object = DavCalendarObjectResource(
+        account=ACCOUNT,
+        calendar_name="personal",
+        object_name="k-event.ics",
+        properties=scheduled,
+        calendar_interface=interface,
+    )
+    assert calendar_object.content().headers == {"Schedule-Tag": '"s1"'}
+
+
 def test_calendar_object_content_read_only_for_its_length():
     interface = FakeCalendarInterface(objects={"k-event.ics": EVENT})
     calendar_object = _calendar_object(interface)
@@ -783,6 +802,12 @@ def test_write_calendar_object():
     interface = FakeCalendarInterface()
     _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset="utf-8")
     assert interface.written == [("update", "personal", "k-event.ics", "VCALENDAR")]
+
+
+def test_write_calendar_object_keeping_the_answers():
+    interface = FakeCalendarInterface()
+    _calendar_object(interface).write(body=b"VCALENDAR", media_type="text/calendar", charset=None, keep_answers=True)
+    assert interface.kept_answers
 
 
 def test_create_calendar_object():

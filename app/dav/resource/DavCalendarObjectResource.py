@@ -13,6 +13,7 @@ from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR_MEDIA_TYPE,
+    CALDAV_SCHEDULE_TAG,
     DAV_GETETAG,
     DAV_UNBIND,
     DAV_WRITE_CONTENT,
@@ -62,14 +63,21 @@ class DavCalendarObjectResource(DavResource):
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
 
     def content(self) -> DavContent:
-        """Return the object as a VCALENDAR, with the entity tag of its properties."""
+        """Return the object as a VCALENDAR, with the entity tag of its properties, and the schedule tag of a
+        scheduling object (RFC 6638 section 3.2.10)."""
         ics: str = self._calendar_interface.get_event_ics(
             calendar_name=self._calendar_name, object_name=self._object_name, object_url=self._url()
         )
         etag: DavPropValue = self._properties.values[DAV_GETETAG]
         if not isinstance(etag, DavText):
             raise BugException("getetag read without a text")
-        return DavContent(body=ics.encode("utf-8"), content_type=DAV_CALENDAR_CONTENT_TYPE, etag=etag.value)
+        schedule_tag: DavPropValue | None = self._properties.values.get(CALDAV_SCHEDULE_TAG)
+        return DavContent(
+            body=ics.encode("utf-8"),
+            content_type=DAV_CALENDAR_CONTENT_TYPE,
+            etag=etag.value,
+            headers={"Schedule-Tag": schedule_tag.value} if isinstance(schedule_tag, DavText) else {},
+        )
 
     def calendar_data(self, expand: DavTimeRange | None) -> str | None:
         """Return the VCALENDAR of the object, or of its instances over the time range of an expand, None without
@@ -89,8 +97,9 @@ class DavCalendarObjectResource(DavResource):
             object_url=self._url(),
         )
 
-    def write(self, body: bytes, media_type: str, charset: str | None) -> None:
-        """Replace the object by the iCalendar received (see read_body and InterfaceDavCalendar.update_event).
+    def write(self, body: bytes, media_type: str, charset: str | None, keep_answers: bool = False) -> None:
+        """Replace the object by the iCalendar received (see read_body and InterfaceDavCalendar.update_event), keeping
+        the answers of the attendees the server applied since the version the client read when asked.
 
         :raises DavPrivilegeException: when the calendar module refuses it for lack of rights, naming DAV:write-content
             on the object (RFC 3744 section 7.1.1)
@@ -98,7 +107,7 @@ class DavCalendarObjectResource(DavResource):
         ics: str = DavCalendarObjectResource.read_body(body=body, media_type=media_type, charset=charset)
         try:
             self._calendar_interface.update_event(
-                calendar_name=self._calendar_name, object_name=self._object_name, body=ics
+                calendar_name=self._calendar_name, object_name=self._object_name, body=ics, keep_answers=keep_answers
             )
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
@@ -219,6 +228,18 @@ class DavCalendarObjectResource(DavResource):
     def _url(self) -> str:
         """Return the absolute URL of the object, under which its files are served (see DavCalendarFileResource)."""
         return DavPath.url(account=self._account, path=self.path)
+
+    def file_url(self, file_key: str) -> str:
+        """Return the absolute URL of a file of the object, the one its ATTACH gives (see DavCalendarFileResource)."""
+        return DavPath.url(
+            account=self._account,
+            path=DavPath.calendar_file(
+                account=self._account,
+                calendar_name=self._calendar_name,
+                object_name=self._object_name,
+                file_key=file_key,
+            ),
+        )
 
     def _resource_types(self) -> tuple[DavName, ...]:
         return ()

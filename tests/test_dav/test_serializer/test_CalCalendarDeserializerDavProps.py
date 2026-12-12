@@ -19,6 +19,7 @@ COLOR = DavName(namespace="http://apple.com/ns/ical/", name="calendar-color")
 DESCRIPTION = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-description")
 TIMEZONE = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-timezone")
 TRANSP = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-calendar-transp")
+ORDER = DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")
 CALENDAR = CalCalendar(
     user_uid="alice@example.org",
     name="Work",
@@ -82,6 +83,21 @@ def test_properties_removed():
     assert updated == replace(CALENDAR, color=None, description=None, timezone="UTC", include_in_freebusy=True)
 
 
+def test_order():
+    """Apple Calendar writes the position of the calendar among the ones of the account."""
+    assert _update(values={ORDER: DavText(value="1")}) == replace(CALENDAR, display_order=1)
+    assert _deserializer.deserialize_with_update(
+        replace(CALENDAR, display_order=3), DavProps(values={}, removed=frozenset({ORDER}))
+    ).display_order is None
+
+
+@pytest.mark.parametrize("value", ["first", "-1", "", "\u00b2", "1" * 10])
+def test_order_invalid(value):
+    with pytest.raises(DavPropertyException) as exc:
+        _update(values={ORDER: DavText(value=value)})
+    assert exc.value.refused == {ORDER: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
+
+
 def test_empty_description_removed():
     assert _update({DESCRIPTION: DavText(value="")}).description is None
 
@@ -110,7 +126,7 @@ def test_opaque():
         ({TRANSP: DavText(value="opaque")}, (), err.ERROR_DAV_PROPERTY_VALUE_INVALID),
         # A property the calendar does not store, or a protected one
         (
-            {DavName(namespace="http://apple.com/ns/ical/", name="calendar-order"): DavText(value="2")},
+            {DavName(namespace="http://apple.com/ns/ical/", name="refreshrate"): DavText(value="PT1H")},
             (),
             err.ERROR_DAV_PROPERTY_NOT_WRITABLE,
         ),

@@ -1780,7 +1780,8 @@ sed "s/^SUMMARY:.*/SUMMARY:Changed by the attendee/" "$WORKDIR/answer.ics" > "$W
 CODE=$(put_file "$COPY" "$WORKDIR/changed.ics")
 check_code "PUT of the copy changed by the user" "$CODE" "403"
 check_contains "condition" "$(body)" "allowed-attendee-scheduling-object-change"
-# Apple Calendar answers with CUTYPE=UNKNOWN on the attendee: no change of the organizer
+# Apple Calendar answers with CUTYPE=UNKNOWN on the attendee: no change of the organizer, its User-Agent makes the
+# server read it as Apple Calendar writes it
 CODE=$(dav GET "$COPY")
 unfold < "$TMPFILE" | awk -v user="$USER" '
     /^ATTENDEE/ && index($0, "mailto:" user) {
@@ -1788,7 +1789,8 @@ unfold < "$TMPFILE" | awk -v user="$USER" '
         next
     }
     { print }' > "$WORKDIR/answer-apple.ics"
-CODE=$(put_file "$COPY" "$WORKDIR/answer-apple.ics" -H "If-Match: $(header etag)")
+CODE=$(put_file "$COPY" "$WORKDIR/answer-apple.ics" -H "If-Match: $(header etag)" \
+    -A "macOS/27.2 (26B123) dataaccessd/1.0")
 check_code "PUT of the answer as Apple Calendar writes it" "$CODE" "204"
 check_equal "answer of Apple read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "declined"
 
@@ -1838,7 +1840,7 @@ CODE=$(dav GET "$PERSONAL$INVITED_UID.ics")
 check_code "GET of the copy of the deleted series" "$CODE" "404"
 
 step "43. Invitations - organized over DAV, answered over REST"
-info "The user invites $OTHER from a DAV client: the server writes the copy of $OTHER, who answers from the REST API. The organizer reads the answer, moves the event, then deletes it."
+info "The user invites $OTHER from a DAV client: the server writes the copy of $OTHER, who answers from the REST API. The organizer reads the answer, moves the event, then deletes it. An attendee the client schedules (SCHEDULE-AGENT=CLIENT) gets no copy."
 
 ORGANIZED="BEGIN:VEVENT
 UID:organized-$CAL_KEY
@@ -1877,6 +1879,18 @@ CODE=$(dav DELETE "${CAL_PATH}organized.ics")
 check_code "DELETE of the event by the organizer" "$CODE" "204"
 CODE=$(req "$BASE/events/$OTHER_COPY" -H "$H_OTHER")
 check_code "GET /events of the copy of the deleted event" "$CODE" "404"
+# Outlook by CalDav Synchronizer sends its invitations itself, SCHEDULE-AGENT=CLIENT on the attendee: a copy written
+# by the server would be a second invitation (RFC 6638 sections 3.2.1.1 and 7.1)
+CLIENT_SCHEDULED="${ORGANIZED//organized-$CAL_KEY/client-$CAL_KEY}"
+CLIENT_SCHEDULED="${CLIENT_SCHEDULED//Organized $RUN/Client $RUN}"
+CLIENT_SCHEDULED="${CLIENT_SCHEDULED//ATTENDEE;PARTSTAT/ATTENDEE;SCHEDULE-AGENT=CLIENT;PARTSTAT}"
+CODE=$(put "${CAL_PATH}client-scheduled.ics" "$CLIENT_SCHEDULED")
+check_code "PUT of an event whose client schedules the attendee" "$CODE" "201"
+req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2037-08-20T00:00:00Z&end_date_time=2037-08-30T00:00:00Z" \
+    -H "$H_OTHER" > /dev/null
+check_equal "no copy written for $OTHER" "$(extract "[.data.events[] | select(.title == \"Client $RUN\")] | length")" "0"
+CODE=$(dav DELETE "${CAL_PATH}client-scheduled.ics")
+check_code "DELETE of the event" "$CODE" "204"
 
 step "44. iMIP - the mails of the invitations"
 info "With a real mail server, the invitation, the answer and the cancellation reach the mailbox of their recipient, read with the REST API, for the writes of the REST API and of the DAV server. The harness of the DAV server has no mailbox: skipped there."
@@ -2141,10 +2155,10 @@ check_contains "calendar-timezone" "$(prop "$CAL_PATH" calendar-timezone)" "TZID
 CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" --data-binary "<D:propertyupdate $XMLNS><D:set><D:prop><C:calendar-timezone>${NEW_YORK/America\/New_York/US-Eastern}</C:calendar-timezone></D:prop></D:set></D:propertyupdate>")
 check_contains "a time zone that is not an IANA one" "$(prop_status "$CAL_PATH" calendar-timezone)" "409"
 
-CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Not written</D:displayname><IC:calendar-color>red</IC:calendar-color><IC:calendar-order>2</IC:calendar-order></D:prop></D:set><D:remove><D:prop><CS:getctag/></D:prop></D:remove></D:propertyupdate>")
+CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Not written</D:displayname><IC:calendar-color>red</IC:calendar-color><IC:refreshrate>PT1H</IC:refreshrate></D:prop></D:set><D:remove><D:prop><CS:getctag/></D:prop></D:remove></D:propertyupdate>")
 check_code "PROPPATCH with properties refused" "$CODE" "207"
 check_contains "color that is not one" "$(prop_status "$CAL_PATH" calendar-color)" "409"
-check_contains "calendar-order, not stored" "$(prop_status "$CAL_PATH" calendar-order)" "403"
+check_contains "refreshrate, not stored" "$(prop_status "$CAL_PATH" refreshrate)" "403"
 check_contains "getctag, protected" "$(prop_status "$CAL_PATH" getctag)" "403"
 check_contains "displayname, valid" "$(prop_status "$CAL_PATH" displayname)" "424"
 CODE=$(dav PROPPATCH "$CAL_PATH" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:remove><D:prop><D:displayname/></D:prop></D:remove></D:propertyupdate>")

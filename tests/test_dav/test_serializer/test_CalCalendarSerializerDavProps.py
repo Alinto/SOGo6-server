@@ -61,6 +61,13 @@ def test_serialize_without_color_and_description():
     assert DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-description") not in properties
 
 
+def test_serialize_order():
+    order = DavName(namespace="http://apple.com/ns/ical/", name="calendar-order")
+    assert order not in _serializer.serialize(CalCalendar(user_uid="alice@example.org", name="Work")).values
+    properties = _serializer.serialize(CalCalendar(user_uid="alice@example.org", name="Work", display_order=2)).values
+    assert properties[order] == DavText(value="2")
+
+
 def test_serialize_privileges():
     calendar = CalCalendar(user_uid="alice@example.org", name="Work", permissions=CalendarPermissions.owner())
     writes = tuple(

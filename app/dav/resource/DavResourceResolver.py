@@ -16,8 +16,12 @@ from app.dav.serializer.CalCalendarDeserializerDavProps import CalCalendarDeseri
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
 from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
+from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalendarOutlook
+from app.manager.dav.protocol.model.enums.DavClient import DavClient
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
+from app.utils.strings import lower_addresses
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
@@ -32,8 +36,14 @@ class DavResourceResolver:
     The calendar interface is built for every request from its context: the root and the principal need it to
     build their members, down to the home of the calendars. It is given the choices of the DAV server: the
     serializers of the properties of a calendar and of a calendar object, the deserializer of the properties of a
-    calendar, and the name of the default calendar in the paths.
+    calendar, and the name of the default calendar in the paths. A client of a vendor that departs from the RFCs is
+    served by the subclass of its vendor, the others by InterfaceDavCalendar.
     """
+
+    _CALENDAR_INTERFACES: dict[DavClient, type[InterfaceDavCalendar]] = {
+        DavClient.APPLE: InterfaceDavCalendarApple,
+        DavClient.OUTLOOK: InterfaceDavCalendarOutlook,
+    }
 
     @staticmethod
     def resolve(path: str, context: DavContext) -> DavResource:
@@ -52,14 +62,19 @@ class DavResourceResolver:
         """
         account: DavAccount = context.account
         normalized: str = DavPath.normalize(path=path, account=account)
-        calendar_interface: InterfaceDavCalendar = InterfaceDavCalendar(
+        interface_class: type[InterfaceDavCalendar] = DavResourceResolver._CALENDAR_INTERFACES.get(
+            context.client, InterfaceDavCalendar
+        )
+        calendar_interface: InterfaceDavCalendar = interface_class(
             process_setting=context.process_settings,
             user=account.user,
             user_domain_settings=context.user_domain_settings,
             cache=context.cache,
             calendar_serializer=CalCalendarSerializerDavProps(),
             calendar_deserializer=CalCalendarDeserializerDavProps(),
-            events_serializer=CalEventsSerializerDavProps(),
+            events_serializer=CalEventsSerializerDavProps(
+                owner=lower_addresses(account.user.mail, *account.user.extra_mail)
+            ),
             default_calendar_name=DAV_DEFAULT_COLLECTION,
         )
         calendar_home: str = DavPath.calendar_home(account)

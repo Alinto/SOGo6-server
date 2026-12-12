@@ -1,5 +1,6 @@
 """Unit tests for DavResourceResolver."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,7 @@ from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDa
 from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavPrivilege import DavPrivilege
 from app.manager.dav.protocol.model.DavProps import DavProps
+from app.manager.dav.protocol.model.enums.DavClient import DavClient
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.utils import errors as err
@@ -123,6 +125,22 @@ def test_interface_built_from_context():
     assert isinstance(interface.calendar_serializer, CalCalendarSerializerDavProps)
     assert isinstance(interface.events_serializer, CalEventsSerializerDavProps)
     assert interface.default_calendar_name == "personal"
+
+
+def test_interface_of_the_vendor_of_the_client(monkeypatch):
+    """The interface of the vendor of the client serves the request, the generic one for another client (see
+    InterfaceDavCalendarApple)."""
+
+    class FakeOutlookInterface(FakeCalendarInterface):
+        pass
+
+    monkeypatch.setattr(DavResourceResolver, "_CALENDAR_INTERFACES", {DavClient.OUTLOOK: FakeOutlookInterface})
+    DavResourceResolver.resolve(path="", context=replace(CONTEXT, client=DavClient.OUTLOOK))
+    DavResourceResolver.resolve(path="", context=CONTEXT)
+    assert [type(interface) for interface in FakeCalendarInterface.instances] == [
+        FakeOutlookInterface,
+        FakeCalendarInterface,
+    ]
 
 
 def test_interface_writes_the_calendars_of_the_user():

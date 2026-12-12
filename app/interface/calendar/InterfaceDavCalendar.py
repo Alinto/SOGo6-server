@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
     from app.manager.dav.protocol.model.DavName import DavName
+    from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.CalEventFile import CalEventFile
@@ -105,7 +106,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         properties of its collection (CalCalendarSerializerDavProps), ``calendar_deserializer`` applies to it the
         properties a PROPPATCH sets and removes (CalCalendarDeserializerDavProps), ``events_serializer`` converts the
         components of an event into the properties of its resource (CalEventsSerializerDavProps),
-        ``default_calendar_name`` is the name of the default calendar in the paths.
+        ``default_calendar_name`` is the name of the default calendar in the paths. This class serves the clients that
+        write the iCalendar of the RFCs; the client of a vendor that does not is served by its subclass, which
+        DavResourceResolver builds (see InterfaceDavCalendarApple, InterfaceDavCalendarOutlook).
         """
         self.user: User = user
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=cache)
@@ -159,7 +162,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         refused (see ``calendar_deserializer``). On a calendar shared with the user and subscribed to, only its name
         changes, the name the user gives it for itself, kept with its subscription as by the REST API
         (InterfaceApiCalendarCalendar.update_calendar): a property changing anything else is its owner's, refused
-        alone, one sent unchanged is accepted (RFC 4918 section 9.2.1).
+        alone, one sent unchanged is accepted (RFC 4918 section 9.2.1), as one the client writes at each synchronization
+        whatever the calendar (see _accepted_without_being_kept): the subscription keeps only a name.
 
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, ERROR_CALENDAR_ACCESS_DENIED
             for a shared calendar not subscribed to, or the error of the writing
@@ -175,7 +179,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         refused: dict[DavName, err.E] = {
             name: err.ERROR_DAV_PROPERTY_NOT_WRITABLE
             for name in [*props.values, *props.removed]
-            if self._changes_more_than_name(calendar=calendar, props=props, name=name)
+            if not self._accepted_without_being_kept(name)
+            and self._changes_more_than_name(calendar=calendar, props=props, name=name)
         }
         if refused:
             raise DavPropertyException(refused=refused)
@@ -617,15 +622,18 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             )
             self._send(ImipBuilder.build_request(written, calendar_user))
 
-    def update_event(self, calendar_name: str, object_name: str, body: str) -> None:  # pylint: disable=too-many-locals
+    def update_event(  # pylint: disable=too-many-locals
+        self, calendar_name: str, object_name: str, body: str, keep_answers: bool = False
+    ) -> None:
         """
         Replace an event or a task found in the request (see get_event) by the VCALENDAR of a client, as the REST API
         does (see CalObjectDeserializerIcal.deserialize_with_update): the detached occurrences it no longer holds are
         deleted, but the ones an attendee excludes from the series, which it declines (RFC 6638 section 3.2.2.3), then
         the series and each of its occurrences are updated, a new one as "this occurrence". The calendar module writes
-        only what changed, and takes from an attendee only what an attendee may change, on each component. Its floating
-        dates are read in the time zone of the event replaced. When the server schedules (see schedules), the iMIP
-        messages are sent as by the REST API, by component: the CANCEL of an occurrence deleted, the REQUEST of a new
+        only what changed, and takes from an attendee only what an attendee may change, on each component, once given
+        back what the client of an attendee rewrites (see _object_deserializer). Its floating dates are read in the time
+        zone of the event replaced. When the server schedules (see schedules), the iMIP messages are sent as by the REST
+        API, by component: the CANCEL of an occurrence deleted, the REQUEST of a new
         revision of an event the user organizes, the REPLY of a new answer of the user. The files of an event the user
         organizes that it no longer cites are removed then (see _files_left_out).
 
@@ -635,16 +643,21 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :type object_name: str
         :param body: The VCALENDAR of the event
         :type body: str
+        :param keep_answers: Whether the client writes on the version of its schedule tag: the answers of the other
+            attendees the server applied since are kept (see _keep_answers)
+        :type keep_answers: bool
         :raises RequestException: the errors of the deserializer, of CalEvent.validate or of _require_owner_organizer,
             before anything is written, or of the calendar module
         :raises BugException: for an event not found in the request
         """
         stored: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
         calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
-        deserializer: CalObjectDeserializerIcal = CalObjectDeserializerIcal(
-            CalEventsDeserializerIcal(CalEventDeserializerIcal(default_timezone=stored[0].timezone))
+        deserializer: CalObjectDeserializerIcal = self._object_deserializer(
+            default_timezone=stored[0].timezone, calendar_user=calendar_user
         )
         events: list[CalEvent] = deserializer.deserialize_with_update(stored, body)
+        if keep_answers:
+            InterfaceDavCalendar._keep_answers(calendar_user=calendar_user, stored=stored, events=events)
         # The calendar module writes each component in turn: they are checked before the first write
         for event in events:
             event.validate()
@@ -708,9 +721,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         Delete an event found in the request (see get_event), with all its components: the master of a series, which
         takes its detached occurrences along, a task, or each occurrence of an invitation to some occurrences only.
         The calendar module propagates the deletion to the copies of the attendees when the user organizes the
-        event. When the server schedules (see schedules), it sends the CANCEL of an event the user organizes, else
-        the REPLY declining the invitation the user deletes (RFC 6638 section 3.2.2.4), unless its client asked for no
-        reply.
+        event. An invitation the user deletes is declined first (RFC 6638 section 3.2.2.4), as an answer written by PUT:
+        the organizer reads it on its event, as Outlook declines an invitation by removing it. When the server schedules
+        (see schedules), it sends the CANCEL of an event the user organizes, else the REPLY declining the invitation.
+        Neither the answer nor the REPLY when the client asks for no reply, nor the REPLY for a client that sends it
+        itself (see _client_sends_its_replies).
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -722,18 +737,107 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :raises BugException: for an event not found in the request
         """
         events: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
-        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
+        calendar: CalCalendar = self._require_calendar(calendar_name)
+        calendar_user: CalendarUser = self._calendar_user_for(calendar)
+        # A delegate not allowed to delete answers nothing: its deletion is refused below
+        declines: bool = reply and (calendar.permissions is None or calendar.permissions.can_delete)
         # The components of a task are all deleted with its first one; the master of an event comes first
         if events[0].component_type == ComponentType.TASK:
             self.module.delete_task(calendar_user, events[0].require_key)
         else:
             for event in events[:1] if events[0].recurrence_id is None else events:
+                if declines and InterfaceDavCalendar._declines(calendar_user=calendar_user, event=event):
+                    self._decline(calendar_user=calendar_user, event=event)
                 cancelled: CalEvent | None = self.module.delete_event(calendar_user, event.require_key)
                 if cancelled is not None:
                     self._send(ImipBuilder.build_cancel(cancelled))
-                elif reply:
+                elif reply and not self._client_sends_its_replies():
                     self._send(ImipBuilder.build_decline(event, calendar_user))
         del self._events_by_name[(calendar_name, object_name)]
+
+    def _decline(self, calendar_user: CalendarUser, event: CalEvent) -> None:
+        """Record the answer declining an invitation the user removes, as an answer written by PUT. A delegate allowed
+        to delete the event but not to answer for its owner deletes it without answering."""
+        try:
+            self.module.set_attendance_status(
+                calendar_user=calendar_user,
+                event_key=event.require_key,
+                status=AttendeeStatus.DECLINED,
+                sequence=event.sequence,
+            )
+        except RequestException as ex:
+            if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
+                raise
+
+    @staticmethod
+    def _declines(calendar_user: CalendarUser, event: CalEvent) -> bool:
+        """Return whether removing an event declines it: an invitation of another organizer the owner of the calendar
+        has not declined yet. Whatever the SCHEDULE-AGENT of the organizer on the copy, as the answer an attendee writes
+        by PUT, which the calendar module records on the event of an organizer of the same server whatever this
+        parameter: a client handling its own scheduling, as Outlook does, still has its answer read by the organizer."""
+        answer: AttendeeStatus | None = event.attendance_status_for(calendar_user.owner.mail)
+        return (
+            event.organizer is not None
+            and not calendar_user.organizes(event)
+            and answer is not None
+            and answer != AttendeeStatus.DECLINED
+        )
+
+    @staticmethod
+    def _keep_answers(calendar_user: CalendarUser, stored: list[CalEvent], events: list[CalEvent]) -> None:
+        """Give back to each component the answers of its attendees but the owner of the calendar, as the server applied
+        them: a client writing on the version of its schedule tag has not read the answers arrived since (RFC 6638
+        section 3.2.10.1). A component is compared with the stored one of its RECURRENCE-ID, or the series for a new
+        occurrence; an attendee the client adds keeps the answer written.
+
+        :param calendar_user: The user writing the object and the owner of its calendar
+        :type calendar_user: CalendarUser
+        :param stored: The stored components of the object
+        :type stored: list[CalEvent]
+        :param events: The components the client writes, changed in place
+        :type events: list[CalEvent]
+        """
+        owner: frozenset[str] = lower_addresses(calendar_user.owner.mail, *calendar_user.owner.extra_mail)
+        by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
+        for event in events:
+            replaced: CalEvent = by_slot.get(event.recurrence_id, stored[0])
+            for attendee in event.attendees:
+                kept: CalAttendee | None = replaced.attendee_for(attendee.email)
+                if kept is not None and attendee.email.lower() not in owner:
+                    attendee.status = kept.status
+
+    def _object_deserializer_class(self) -> type[CalObjectDeserializerIcal]:
+        """Return the class that reads the objects the client writes: the one of the iCalendar of the RFCs, which gives
+        back nothing to the copy of an attendee. The subclass of a vendor whose client rewrites it overrides this."""
+        return CalObjectDeserializerIcal
+
+    # pylint: disable-next=unused-argument
+    def _accepted_without_being_kept(self, name: DavName) -> bool:
+        """Return whether a property a PROPPATCH sets on a calendar shared with the user is accepted without being kept:
+        none from a client of the RFCs. The subclass of a vendor whose client writes one on every calendar at each
+        synchronization overrides this."""
+        return False
+
+    def _client_sends_its_replies(self) -> bool:
+        """Return whether the client sends the answers of its user by mail itself, even when it removes an invitation:
+        the server then sends none for it. False for a client of the RFCs, which leaves the scheduling to the server."""
+        return False
+
+    def _object_deserializer(self, default_timezone: str, calendar_user: CalendarUser) -> CalObjectDeserializerIcal:
+        """Return the reader of an object the client of the request writes: the class of its vendor, which gives back to
+        the copy of an attendee what this client rewrites, or the generic one.
+
+        :param default_timezone: The time zone of the floating dates, the one of the event replaced
+        :type default_timezone: str
+        :param calendar_user: The user writing the object and the owner of its calendar
+        :type calendar_user: CalendarUser
+        :return: The reader of the object
+        :rtype: CalObjectDeserializerIcal
+        """
+        return self._object_deserializer_class()(
+            CalEventsDeserializerIcal(CalEventDeserializerIcal(default_timezone=default_timezone)),
+            calendar_user=calendar_user,
+        )
 
     @staticmethod
     def _require_owner_organizer(calendar_user: CalendarUser, events: list[CalEvent]) -> None:

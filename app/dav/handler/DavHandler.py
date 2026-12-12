@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from http import HTTPStatus
 
 from app.dav.model.DavResponse import DavResponse
-from app.manager.dav.protocol.DavProtocolConst import DAV_GETETAG
+from app.manager.dav.protocol.DavProtocolConst import CALDAV_SCHEDULE_TAG, DAV_GETETAG
 from app.manager.dav.protocol.model.DavText import DavText
 from app.service import sogo_cache
 from app.utils import errors as err
@@ -68,12 +68,27 @@ class DavHandler(ABC):
         return etag.value
 
     @staticmethod
-    def _check_conditions(request: DavRequest, etag: str | None) -> None:
+    def _schedule_tag(resource: DavResource) -> str | None:
+        """Return the schedule tag of a scheduling object (RFC 6638 section 3.2.10), None for another resource."""
+        schedule_tag: DavPropValue | None = resource.properties(names=frozenset({CALDAV_SCHEDULE_TAG})).get(
+            CALDAV_SCHEDULE_TAG
+        )
+        return schedule_tag.value if isinstance(schedule_tag, DavText) else None
+
+    @staticmethod
+    def _check_conditions(request: DavRequest, etag: str | None, schedule_tag: str | None = None) -> None:
         """Refuse a write whose If-Match or If-None-Match header fails against the entity tag of the resource, None
-        when it does not exist (RFC 9110 sections 13.1.1 and 13.1.2): a client changes only the version it read.
+        when it does not exist (RFC 9110 sections 13.1.1 and 13.1.2): a client changes only the version it read. An
+        If-Schedule-Tag-Match header fails against the schedule tag of a scheduling object, and on any other resource
+        (RFC 6638 section 3.2.10): the client changes the version it read but for the answers applied since.
 
         :raises RequestException: ERROR_DAV_PRECONDITION_FAILED, answered 412
         """
+        if_schedule_tag_match: str | None = request.headers.get("if-schedule-tag-match")
+        if if_schedule_tag_match is not None and not DavHandler._matches(
+            header=if_schedule_tag_match, etag=schedule_tag, weak=False
+        ):
+            raise RequestException(error=err.ERROR_DAV_PRECONDITION_FAILED)
         if_match: str | None = request.headers.get("if-match")
         if if_match is not None and not DavHandler._matches(header=if_match, etag=etag, weak=False):
             raise RequestException(error=err.ERROR_DAV_PRECONDITION_FAILED)

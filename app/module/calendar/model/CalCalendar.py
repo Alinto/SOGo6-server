@@ -76,6 +76,8 @@ class CalCalendar:  # pylint: disable=too-many-instance-attributes,invalid-name
     # UI preference - default visibility (RFC 5545 CLASS) for new events. None means "use the
     # global default" (public).
     default_type: EventVisibility | None = None
+    # Position of the calendar among the ones of its owner, as Apple Calendar writes it (calendar-order)
+    display_order: int | None = None
 
     # RFC 5545 §3.7.3 PRODID - identifies the product that created the VCALENDAR object
     prodid: str | None = None
@@ -102,7 +104,7 @@ class CalCalendar:  # pylint: disable=too-many-instance-attributes,invalid-name
 
     _MUTABLE_FIELDS: frozenset[str] = frozenset({"name", "color", "description", "timezone", "is_default", "sync_config",
                                                  "include_in_freebusy", "default_event_duration_min",
-                                                 "default_alarm_duration_min", "default_type"})
+                                                 "default_alarm_duration_min", "default_type", "display_order"})
 
     @property
     def require_id(self) -> int:

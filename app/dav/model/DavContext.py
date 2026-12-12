@@ -3,6 +3,8 @@ from typing import TYPE_CHECKING
 
 from dataclasses import dataclass
 
+from app.manager.dav.protocol.model.enums.DavClient import DavClient
+
 if TYPE_CHECKING:
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.dav.model.DavAccount import DavAccount
@@ -24,3 +26,5 @@ class DavContext:
     user_domain_settings: dict
     account: DavAccount
     cache: ClientRedis
+    # Vendor of the client of the request, by its User-Agent
+    client: DavClient = DavClient.GENERIC
