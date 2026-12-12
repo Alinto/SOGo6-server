@@ -9,6 +9,7 @@ from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
+from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
 from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, ScopeResult
 from app.module.calendar.source.CalendarSourceDb import CalendarSourceDb
@@ -298,6 +299,10 @@ class CalendarSources:
            and dates on each attendee's detached rows to match the new series time).
         3. Sync the attendee list when original is provided (add copies for new attendees,
            remove copies for removed attendees).
+
+        Only the attendees the server schedules get or lose a copy: the client of an attendee whose SCHEDULE-AGENT is
+        CLIENT or NONE delivers the invitation itself, and a copy written by the server would be a second one (RFC 6638
+        sections 3.2.1.1 and 7.1).
         """
         event: CalEvent = scope_result.result
         if not event.organizer or not event.attendees:
@@ -305,7 +310,7 @@ class CalendarSources:
 
         # 1. Replicate touched events to each attendee
         for attendee in event.attendees:
-            if attendee.email == event.organizer.email:
+            if attendee.email == event.organizer.email or attendee.schedule_agent != ScheduleAgent.SERVER:
                 continue
             att_source: CalendarSource | None = self._resolve_attendee_source(attendee.email)
             if att_source is None:
@@ -376,10 +381,11 @@ class CalendarSources:
     def _sync_attendee_list(self, original: CalEvent | None, updated: CalEvent) -> None:
         """Synchronize attendee list of an event in local calendars.
 
-        Handles three cases based on the difference between original and updated attendees:
-        - original is None (event creation): create a copy for every attendee.
-        - Attendee added (in updated but not in original): create a copy in their calendar.
-        - Attendee removed (in original but not in updated): delete their copy.
+        Handles three cases based on the difference between original and updated attendees the server schedules
+        (SCHEDULE-AGENT absent or SERVER, RFC 6638 section 3.2.1.2), the other ones never getting nor losing a copy:
+        - original is None (event creation): create a copy for every such attendee.
+        - Attendee added, or now scheduled by the server: create a copy in their calendar, unless they hold it.
+        - Attendee removed, or now scheduled by their client or by nobody: delete their copy.
 
         Existing attendee copies are NOT updated here - content propagation is handled
         separately by propagate().
@@ -388,15 +394,21 @@ class CalendarSources:
         if not updated.organizer:
             return
         organizer_email: str = updated.organizer.email
-        original_emails: set[str] = {a.email for a in (original.attendees or [])} if original else set()
-        updated_emails: set[str] = {a.email for a in (updated.attendees or [])}
+        scheduled_original: set[str] = {
+            a.email for a in (original.attendees or []) if a.schedule_agent == ScheduleAgent.SERVER
+        } if original else set()
+        scheduled_updated: set[str] = {
+            a.email for a in (updated.attendees or []) if a.schedule_agent == ScheduleAgent.SERVER
+        }
 
-        added: set[str] = updated_emails - original_emails - {organizer_email}
-        removed: set[str] = original_emails - updated_emails - {organizer_email}
+        added: set[str] = scheduled_updated - scheduled_original - {organizer_email}
+        removed: set[str] = scheduled_original - scheduled_updated - {organizer_email}
 
         for email in added:
             source: CalendarSource | None = self._resolve_attendee_source(email)
-            if source is None:
+            # An attendee already holding the event, imported from the invitation of the client of its organizer,
+            # keeps its own
+            if source is None or source.get_master_event_by_uid(updated.require_uid) is not None:
                 continue
             try:
                 copy: CalEvent = dataclasses.replace(

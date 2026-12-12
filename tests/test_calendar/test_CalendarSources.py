@@ -192,6 +192,7 @@ def test_sync_attendee_list_adds_copy_for_new_attendee():
     sources = object.__new__(CalendarSources)
     new_src = MagicMock()
     new_src.calendar.key = "bob-cal"
+    new_src.get_master_event_by_uid.return_value = None
     sources._resolve_attendee_source = MagicMock(return_value=new_src)
     original = _organized_event(attendees=("boss@x", "alice@x"), organizer="boss@x")
     updated = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
@@ -204,6 +205,7 @@ def test_sync_attendee_list_copy_without_object_name():
     sources = object.__new__(CalendarSources)
     new_src = MagicMock()
     new_src.calendar.key = "bob-cal"
+    new_src.get_master_event_by_uid.return_value = None
     sources._resolve_attendee_source = MagicMock(return_value=new_src)
     original = _organized_event(attendees=("boss@x",), organizer="boss@x")
     updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", object_name="Meeting.ics")
@@ -428,6 +430,8 @@ def test_propagate_update_keeps_schedule_agent():
     att_source.get_master_event_by_uid.return_value = att_copy
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     updated = _scheduled_by_clients()
+    # Scheduled by the server, the attendee gets the update
+    updated.attendees[0].schedule_agent = ScheduleAgent.SERVER
     sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]))
     assert (att_copy.organizer.schedule_agent, att_copy.attendees[0].schedule_agent) == (
         ScheduleAgent.NONE,
@@ -439,7 +443,75 @@ def test_sync_attendee_list_added_without_schedule_agent():
     sources = object.__new__(CalendarSources)
     att_source = MagicMock()
     att_source.calendar.key = "att-cal"
+    att_source.get_master_event_by_uid.return_value = None
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
-    sources._sync_attendee_list(original=_organized_event(attendees=()), updated=_scheduled_by_clients())
+    updated = _scheduled_by_clients()
+    # Scheduled by the server, the attendee gets a copy
+    updated.attendees[0].schedule_agent = ScheduleAgent.SERVER
+    sources._sync_attendee_list(original=_organized_event(attendees=()), updated=updated)
     inserted = att_source.insert_event.call_args[0][0]
     assert (inserted.organizer.schedule_agent, inserted.attendees[0].schedule_agent) == (ScheduleAgent.SERVER,) * 2
+
+
+@pytest.mark.parametrize("agent", [ScheduleAgent.CLIENT, ScheduleAgent.NONE])
+def test_propagate_skips_attendee_not_scheduled_by_server(agent):
+    """An attendee whose client schedules (Outlook by CalDav Synchronizer) gets the invitation from that client: a copy
+    written by the server would be a second one (RFC 6638 sections 3.2.1.1 and 7.1)."""
+    sources = object.__new__(CalendarSources)
+    sources._resolve_attendee_source = MagicMock(return_value=MagicMock())
+    event = _organized_event()
+    event.attendees[0].schedule_agent = agent
+    for action in (EventAction.INSERT, EventAction.UPDATE, EventAction.DELETE):
+        sources.propagate(ScopeResult(result=event, touched=[(event, action)]))
+    sources._resolve_attendee_source.assert_not_called()
+
+
+@pytest.mark.parametrize("agent", [ScheduleAgent.CLIENT, ScheduleAgent.NONE])
+def test_sync_attendee_list_skips_attendee_not_scheduled_by_server(agent):
+    sources = object.__new__(CalendarSources)
+    sources._resolve_attendee_source = MagicMock(return_value=MagicMock())
+    original = _organized_event(attendees=("boss@x", "alice@x"), organizer="boss@x")
+    updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    original.attendees[1].schedule_agent = agent
+    updated.attendees[1].schedule_agent = agent
+    sources._sync_attendee_list(original=original, updated=updated)
+    sources._resolve_attendee_source.assert_not_called()
+
+
+def test_sync_attendee_list_cancels_attendee_scheduled_by_its_client_now():
+    """An attendee the server scheduled, now scheduled by its client: the server cancels its copy (RFC 6638 section
+    3.2.1.2)."""
+    sources = object.__new__(CalendarSources)
+    att_source = MagicMock()
+    sources._resolve_attendee_source = MagicMock(return_value=att_source)
+    original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    updated.attendees[1].schedule_agent = ScheduleAgent.CLIENT
+    sources._sync_attendee_list(original=original, updated=updated)
+    att_source.delete_event.assert_called_once_with("e9")
+
+
+def test_sync_attendee_list_requests_attendee_scheduled_by_the_server_now():
+    sources = object.__new__(CalendarSources)
+    att_source = MagicMock()
+    att_source.calendar.key = "bob-cal"
+    att_source.get_master_event_by_uid.return_value = None
+    sources._resolve_attendee_source = MagicMock(return_value=att_source)
+    original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    original.attendees[1].schedule_agent = ScheduleAgent.CLIENT
+    updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    sources._sync_attendee_list(original=original, updated=updated)
+    att_source.insert_event.assert_called_once()
+
+
+def test_sync_attendee_list_keeps_a_copy_already_there():
+    """The attendee already holds the event, imported from the invitation its organizer's client sent."""
+    sources = object.__new__(CalendarSources)
+    att_source = MagicMock()
+    att_source.get_master_event_by_uid.return_value = _event(9)
+    sources._resolve_attendee_source = MagicMock(return_value=att_source)
+    original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    original.attendees[1].schedule_agent = ScheduleAgent.CLIENT
+    updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    sources._sync_attendee_list(original=original, updated=updated)
+    att_source.insert_event.assert_not_called()
