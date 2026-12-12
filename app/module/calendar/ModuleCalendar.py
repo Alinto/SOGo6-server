@@ -508,7 +508,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process_delete(source=source, event=event)
             # Propagate deletion to attendees if the user is the organizer
-            is_organizer: bool = event.is_organized_by(calendar_user.owner.mail)
+            is_organizer: bool = calendar_user.owner_organizes(event)
             if is_organizer:
                 self._sources.propagate(scope_result=scope_result)
             if event.files:

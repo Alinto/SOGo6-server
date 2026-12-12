@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.auth.User import User
+from app.utils.strings import lower_addresses
 
 if TYPE_CHECKING:
     from app.module.calendar.model.CalEvent import CalEvent
@@ -21,8 +22,22 @@ class CalendarUser:
     owner: User
 
     def organizes(self, event: CalEvent) -> bool:
-        """True when the owner of the calendar or the acting user is the organizer of the event."""
-        return event.is_organized_by(self.owner.mail) or event.is_organized_by(self.user.mail)
+        """True when the owner of the calendar is the organizer of the event (see owner_organizes), or the acting user
+        by its exact address. A client writes as organizer the address it chose among the ones the server announces,
+        aliases included (calendar-user-address-set, RFC 6638 section 2.4.1); the aliases of a delegate do not make it
+        the organizer of the objects of the calendar it acts on (RFC 6638 section 3.1)."""
+        return self.owner_organizes(event) or event.is_organized_by(self.user.mail)
+
+    def owner_organizes(self, event: CalEvent) -> bool:
+        """True when the owner of the calendar is the organizer of the event, by any of its addresses and whatever
+        their case. Acting on its own calendar, the user counts its own addresses: the owner may be built from its uid
+        alone, without its aliases."""
+        if event.organizer is None:
+            return False
+        addresses: frozenset[str] = lower_addresses(self.owner.mail, *self.owner.extra_mail)
+        if self.user.uid == self.owner.uid:
+            addresses |= lower_addresses(self.user.mail, *self.user.extra_mail)
+        return event.organizer.email.lower() in addresses
 
     @classmethod
     def for_owner_uid(cls, user_uid: str | None) -> CalendarUser | None:

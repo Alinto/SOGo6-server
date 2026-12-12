@@ -518,6 +518,16 @@ def test_delete_event_calls_source_delete():
     assert "to-delete@example.com" in source.deleted_uids
 
 
+def test_delete_event_organized_through_an_alias():
+    """An event its owner organizes under an alias is cancelled for its attendees, as under its main address."""
+    event = _make_event(key="evt-key", organizer=CalOrganizer(email="alias@example.com"))
+    source = _make_source(events=[event])
+    module = _build_module({"cal-key": source})
+    calendar_user = _fake_user()
+    calendar_user.owner.extra_mail = ["alias@example.com"]
+    assert module.delete_event(calendar_user, "evt-key") is not None
+
+
 def test_delete_event_bumps_ctag():
     event = _make_event(key="evt-key")
     source = _make_source(events=[event])

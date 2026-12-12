@@ -249,6 +249,15 @@ def test_take_received_cited_file_of_another_event_copied(storage):
     sources.get_all_owned.assert_called_once_with("alice@example.com")
 
 
+def test_take_received_cited_file_of_an_event_organized_through_an_alias_copied(storage):
+    other = _stored(storage, b"abc", key="K")
+    processor, _ = _with_organized(storage, organizer="Al@example.com", files=[other])
+    calendar_user = _user()
+    calendar_user.user.extra_mail = ["al@example.com"]
+    event = _event(files_cited=[_cited("K")])
+    assert len(processor.take_received(event, calendar_user=calendar_user, keep=True)) == 1
+
+
 @pytest.mark.parametrize("organizer, in_event", [("bob@example.com", True), ("alice@example.com", False)])
 def test_take_received_cited_file_unknown(storage, organizer, in_event):
     other = _stored(storage, b"abc", key="K")

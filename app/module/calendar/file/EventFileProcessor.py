@@ -15,6 +15,7 @@ from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, Recu
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
+from app.utils.strings import lower_addresses
 
 if TYPE_CHECKING:
     from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
@@ -377,10 +378,12 @@ class EventFileProcessor:
         :raises RequestException: ERROR_CALENDAR_EVENT_FILE_UNKNOWN for a key none of them has
         """
         organized: dict[str, CalEventFile] = {}
+        # The user organizes under any of its addresses (see CalendarUser.organizes)
+        addresses: frozenset[str] = lower_addresses(calendar_user.user.mail, *calendar_user.user.extra_mail)
         for source in self._sources.get_all_owned(calendar_user.user.uid):
             metas: list[CalEventSyncMeta] = source.get_sync_metadata(with_files=True)
             for meta in metas:
-                if meta.organizer is None or meta.organizer.email == calendar_user.user.mail:
+                if meta.organizer is None or meta.organizer.email.lower() in addresses:
                     organized.update({file.key: file for file in meta.files})
         if any(key not in organized for key in keys):
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_FILE_UNKNOWN)
