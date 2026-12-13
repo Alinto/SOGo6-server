@@ -4,7 +4,7 @@ import dataclasses
 from calendar import isleap as _isleap  # pylint: disable=no-name-in-module
 from calendar import monthrange as _monthrange  # pylint: disable=no-name-in-module
 from datetime import date as _date
-from datetime import MAXYEAR, datetime, timedelta
+from datetime import MAXYEAR, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from app.module.calendar.CalendarConst import MAX_RRULE_EXPANSION_YEARS
@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 # Cap to avoid runaway expansion (daily occurrences over the maximum expansion window)
 _MAX_OCCURRENCES: int = 365 * MAX_RRULE_EXPANSION_YEARS
+# A series stops at the end of the last day of the calendar, the 31/12/9999 at 23:59:59 (see CalEvent.normalize_all_day)
+_LAST_DATE: datetime = datetime(MAXYEAR, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
 
 _WEEKDAY_MAP: dict[str, int] = {
     "MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6,
@@ -79,7 +81,9 @@ class RruleEngine:
         result: list[CalEvent] = []
         for occ_start in occurrence_starts:
             # A task with no due date has no end, so every occurrence stays open-ended.
-            occ_end: datetime | None = occ_start + duration if master.date_end is not None else None
+            occ_end: datetime | None = (
+                (self._advance(occ_start, duration) or _LAST_DATE) if master.date_end is not None else None
+            )
 
             if occ_end is not None and occ_end < start:
                 continue
@@ -123,14 +127,16 @@ class RruleEngine:
             return master.date_end
         if rule.until is None and rule.count is None:
             return None
-        # When only COUNT is set, cap the search window to a hard bound so an unbounded
-        # _generate_dates call cannot run away - COUNT will normally stop earlier.
-        hard_limit: datetime = master.require_date_start + timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
-        limit: datetime = rule.until if rule.until is not None else hard_limit
+        limit: datetime | None = rule.until
+        if limit is None:
+            # When only COUNT is set, cap the search window to a hard bound so an unbounded
+            # _generate_dates call cannot run away - COUNT will normally stop earlier.
+            span: timedelta = timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
+            limit = self._advance(dt=master.require_date_start, step=span) or _LAST_DATE
         dates: list[datetime] = self._generate_dates(rule, self._local_start(master), limit)
         if not dates:
             return master.date_end
-        return self._normalize_dt(dates[-1]) + master.duration
+        return self._advance(self._normalize_dt(dates[-1]), master.duration) or _LAST_DATE
 
     # Date generation
 
@@ -189,10 +195,10 @@ class RruleEngine:
         BYHOUR, BYMINUTE, BYSECOND) act as filters on the generated set.
         """
         dates: list[datetime] = []
-        current: datetime = dtstart
+        current: datetime | None = dtstart
         target_days: set[int] | None = self._parse_byday_names(rule.by_day) if rule.by_day else None
 
-        while current <= until and len(dates) < _MAX_OCCURRENCES:
+        while current is not None and current <= until and len(dates) < _MAX_OCCURRENCES:
             passes: bool = True
             if target_days is not None and current.weekday() not in target_days:
                 passes = False
@@ -214,7 +220,7 @@ class RruleEngine:
                 dates.append(current)
                 if rule.count is not None and len(dates) >= rule.count:
                     break
-            current += step
+            current = self._advance(current, step)
 
         return dates
 
@@ -237,9 +243,9 @@ class RruleEngine:
         target_days: set[int] | None = self._parse_byday_names(rule.by_day) if rule.by_day else None
 
         # Anchor to midnight so time expansion can generate times earlier than dtstart's time
-        current: datetime = dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
+        current: datetime | None = dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
 
-        while current <= until and len(dates) < _MAX_OCCURRENCES:
+        while current is not None and current <= until and len(dates) < _MAX_OCCURRENCES:
             day_matches: list[datetime] = []
             for h in hours:
                 for m in minutes:
@@ -267,7 +273,7 @@ class RruleEngine:
                 if rule.count is not None and len(dates) >= rule.count:
                     return dates
 
-            current += timedelta(days=rule.interval)
+            current = self._advance(current, timedelta(days=rule.interval))
 
         return dates
 
@@ -290,8 +296,8 @@ class RruleEngine:
         seconds: list[int] = rule.by_second or [dtstart.second]
 
         if not rule.by_day:
-            current: datetime = dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
-            while current <= until and len(dates) < _MAX_OCCURRENCES:
+            current: datetime | None = dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
+            while current is not None and current <= until and len(dates) < _MAX_OCCURRENCES:
                 week_matches: list[datetime] = []
                 for h in hours:
                     for m in minutes:
@@ -308,20 +314,22 @@ class RruleEngine:
                     dates.append(c)
                     if rule.count is not None and len(dates) >= rule.count:
                         return dates
-                current += timedelta(weeks=rule.interval)
+                current = self._advance(current, timedelta(weeks=rule.interval))
             return dates
 
         target_days: set[int] = self._parse_byday_names(rule.by_day)
         wk_start_wd: int = _WEEKDAY_MAP.get(rule.week_start, 0)
         days_back: int = (dtstart.weekday() - wk_start_wd) % _WEEKDAY_COUNT
-        week_cursor: datetime = (dtstart - timedelta(days=days_back)).replace(
+        week_cursor: datetime | None = (dtstart - timedelta(days=days_back)).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
 
-        while week_cursor <= until and len(dates) < _MAX_OCCURRENCES:
+        while week_cursor is not None and week_cursor <= until and len(dates) < _MAX_OCCURRENCES:
             week_matches = []
             for day_off in range(_WEEKDAY_COUNT):
-                day_base: datetime = week_cursor + timedelta(days=day_off)
+                day_base: datetime | None = self._advance(week_cursor, timedelta(days=day_off))
+                if day_base is None:
+                    break
                 if day_base.weekday() not in target_days:
                     continue
                 for h in hours:
@@ -344,7 +352,7 @@ class RruleEngine:
                 if rule.count is not None and len(dates) >= rule.count:
                     return dates
 
-            week_cursor += timedelta(weeks=rule.interval)
+            week_cursor = self._advance(week_cursor, timedelta(weeks=rule.interval))
 
         return dates
 
@@ -361,9 +369,9 @@ class RruleEngine:
         BYSETPOS selects within the month's set of matches.
         """
         dates: list[datetime] = []
-        month_cursor: datetime = dtstart.replace(day=1)
+        month_cursor: datetime | None = dtstart.replace(day=1)
 
-        while month_cursor <= until and len(dates) < _MAX_OCCURRENCES:
+        while month_cursor is not None and month_cursor <= until and len(dates) < _MAX_OCCURRENCES:
             if not rule.by_month or month_cursor.month in rule.by_month:
                 matches: list[datetime] = self._month_matches(rule, month_cursor, dtstart)
                 matches = self._expand_by_time(matches, rule, dtstart)
@@ -591,8 +599,16 @@ class RruleEngine:
         )
 
     @staticmethod
-    def _add_months(dt: datetime, n: int) -> datetime:
-        """Advance by n months, clamping day to last valid day of the target month.
+    def _advance(dt: datetime, step: timedelta) -> datetime | None:
+        """Return the date a step after another, or None past the last date of the calendar (see _LAST_DATE)."""
+        try:
+            return dt + step
+        except OverflowError:
+            return None
+
+    @staticmethod
+    def _add_months(dt: datetime, n: int) -> datetime | None:
+        """Advance by n months, clamping day to last valid day of the target month, or None past the year 9999.
 
         RFC 5545 §3.3.10 - MONTHLY frequency: when the day exceeds the month length,
         it is clamped to the last day of the month.
@@ -601,6 +617,8 @@ class RruleEngine:
         year: int
         month_idx: int
         year, month_idx = divmod(total, 12)
+        if year > MAXYEAR:
+            return None
         month: int = month_idx + 1
         max_day: int = _monthrange(year, month)[1]
         return dt.replace(year=year, month=month, day=min(dt.day, max_day))

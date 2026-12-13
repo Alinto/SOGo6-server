@@ -297,6 +297,14 @@ def test_normalize_all_day_advances_zero_duration_end():
     assert event.date_end == _dt(2026, 4, 29)
 
 
+def test_normalize_all_day_on_the_last_day():
+    # The day after the last day of the calendar does not exist: the end is the end of this day
+    start = _dt(9999, 12, 31)
+    event = _make_event(all_day=True, date_start=start, date_end=start)
+    event.normalize_all_day()
+    assert event.date_end == datetime(9999, 12, 31, 23, 59, 59, tzinfo=_UTC)
+
+
 def test_normalize_all_day_leaves_valid_end_untouched():
     event = _make_event(all_day=True, date_start=_dt(2026, 4, 28), date_end=_dt(2026, 4, 30))
     event.normalize_all_day()

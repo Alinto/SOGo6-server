@@ -219,6 +219,12 @@ def test_insert_event_keeps_the_name_given():
     assert _insert(event).object_name == "Meeting.ics"
 
 
+def test_insert_all_day_on_the_last_day():
+    start = _dt(9999, 12, 31)
+    inserted = _insert(_event(start, start, all_day=True))
+    assert inserted.date_end == datetime(9999, 12, 31, 23, 59, 59, tzinfo=_UTC)
+
+
 def test_insert_detached_occurrence_named_as_its_master():
     weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
     master = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), object_name="Meeting.ics", recurrence_rule=weekly)

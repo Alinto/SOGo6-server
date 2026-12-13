@@ -182,12 +182,16 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
 
         For all-day events DTEND must be strictly greater than DTSTART; if it is not,
         advance it to date_start + 1 day. Idempotent once the invariant holds. The due date
-        of a task is not exclusive: it may be the day of the start.
+        of a task is not exclusive: it may be the day of the start. On the last day of the calendar, which has no next
+        day, the end is the end of this day, an end the iCalendar form writes without DTEND.
         """
         if self.component_type == ComponentType.TASK:
             return
         if self.all_day and self.date_end is not None and self.date_start is not None and self.date_end <= self.date_start:
-            self.date_end = self.date_start + timedelta(days=1)
+            try:
+                self.date_end = self.date_start + timedelta(days=1)
+            except OverflowError:
+                self.date_end = self.date_start.replace(hour=23, minute=59, second=59, microsecond=0)
 
     def _apply_default_duration(self, default_duration_min: int | None) -> None:
         """Derive a missing DTEND from a calendar default duration, for timed events only.

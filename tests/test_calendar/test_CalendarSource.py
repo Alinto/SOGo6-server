@@ -292,6 +292,16 @@ def test_expand_drops_an_occurrence_of_a_slot_too_far():
     assert _listed_moved(rule, start, [kept[0], _moved(_dt(9999, 12, 30, 9)), kept[1]]) == kept
 
 
+def test_search_without_end_lists_a_series_of_large_interval():
+    single = _event("single", _dt(2026, 11, 24, 9), _dt(2026, 11, 24, 10))
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, interval=200)
+    master = _event("serie", _dt(2026, 11, 2, 9), _dt(2026, 11, 2, 10), recurrence_rule=rule)
+    # A search without end goes up to the last day of the calendar
+    events = FakeCalendarSource([single, master]).get_all_events(start=_dt(2026, 11, 1), search="e")
+    assert {(event.uid, event.date_start) for event in events} >= {("single", single.date_start),
+                                                                   ("serie", master.date_start)}
+
+
 @pytest.mark.parametrize("error", [OverflowError, ValueError])
 def test_expand_failing_out_of_the_series(error):
     single = _event("single", _dt(2026, 11, 24, 9), _dt(2026, 11, 24, 10))

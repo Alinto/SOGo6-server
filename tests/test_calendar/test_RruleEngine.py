@@ -573,3 +573,55 @@ def test_zoned_hourly_over_spring_gap(engine):
         datetime(2037, 3, 29, 1, tzinfo=_UTC),
         datetime(2037, 3, 29, 2, tzinfo=_UTC),
     ]
+
+
+# ========== Tests for the end of the calendar ==========
+
+_LAST = datetime(9999, 12, 31, 23, 59, 59, tzinfo=_UTC)
+
+
+@pytest.mark.parametrize(
+    "rule, interval",
+    [
+        (_rule(RecurrenceFrequency.WEEKLY, interval=200), timedelta(weeks=200)),
+        (_rule(RecurrenceFrequency.WEEKLY, interval=2000, by_day=["MO", "FR"]), timedelta(weeks=2000)),
+        (_rule(RecurrenceFrequency.MONTHLY, interval=60), timedelta(days=31 * 60)),
+        (_rule(RecurrenceFrequency.DAILY, interval=1000), timedelta(days=1000)),
+        (_rule(RecurrenceFrequency.HOURLY, interval=50000), timedelta(hours=50000)),
+    ],
+)
+def test_expand_stops_at_the_last_date(engine, rule, interval):
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=rule)
+    occurrences = engine.expand(master, _dt(2026, 1, 1, 0), datetime(9999, 12, 31, tzinfo=_UTC))
+    assert occurrences[0].date_start == _dt(2026, 1, 5)
+    # The series goes on up to its last interval before the end of the calendar
+    assert occurrences[-1].date_start > datetime(9999, 12, 31, tzinfo=_UTC) - interval
+
+
+def test_expand_by_day_in_the_last_week(engine):
+    # The last week of the calendar, from Monday 27/12/9999, has no Sunday
+    start = datetime(9999, 12, 6, 9, tzinfo=_UTC)
+    master = _master(start, start + timedelta(hours=1), rule=_rule(RecurrenceFrequency.WEEKLY, by_day=["MO", "FR"]))
+    occurrences = engine.expand(master, datetime(9999, 12, 1, tzinfo=_UTC), _LAST)
+    assert [occurrence.date_start.day for occurrence in occurrences] == [6, 10, 13, 17, 20, 24, 27, 31]
+
+
+def test_expand_occurrence_on_the_last_day(engine):
+    # A weekly series from midnight to midnight whose fifth occurrence is on the last day of the calendar: it ends at
+    # the end of this day
+    start = datetime(9999, 12, 3, tzinfo=_UTC)
+    master = _master(start, start + timedelta(days=1), rule=_rule(RecurrenceFrequency.WEEKLY))
+    occurrences = engine.expand(master, datetime(9999, 12, 1, tzinfo=_UTC), datetime(9999, 12, 31, tzinfo=_UTC))
+    assert [occurrence.date_start.day for occurrence in occurrences] == [3, 10, 17, 24, 31]
+    assert occurrences[-1].date_end == _LAST
+
+
+@pytest.mark.parametrize(
+    "rule, last_end",
+    [
+        (_rule(RecurrenceFrequency.DAILY, until=_dt(9995, 6, 10)), _dt(9995, 6, 10, 10)),
+        (_rule(RecurrenceFrequency.DAILY, count=3), _dt(9995, 6, 3, 10)),
+    ],
+)
+def test_get_max_date_near_the_last_year(engine, rule, last_end):
+    assert engine.get_max_date(_master(_dt(9995, 6, 1), _dt(9995, 6, 1, 10), rule=rule)) == last_end
