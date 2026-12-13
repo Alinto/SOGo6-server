@@ -7,7 +7,7 @@ module goes up to the DAV dispatcher, which answers its HTTP status.
 from __future__ import annotations  # pylint: disable=too-many-lines
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -48,6 +48,7 @@ from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerial
 from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.module.calendar.serializer.CalFreeBusyPeriodsSerializerIcal import CalFreeBusyPeriodsSerializerIcal
+from app.module.calendar.serializer.CalFreeBusyPublicationSerializerIcal import CalFreeBusyPublicationSerializerIcal
 from app.module.calendar.serializer.CalFreeBusyRequestDeserializerIcal import CalFreeBusyRequestDeserializerIcal
 from app.module.calendar.serializer.CalFreeBusyResultSerializerIcal import CalFreeBusyResultSerializerIcal
 from app.module.calendar.serializer.CalObjectDeserializerIcal import CalObjectDeserializerIcal
@@ -56,13 +57,12 @@ from app.module.calendar.serializer.CalObjectSerializerIcal import CalObjectSeri
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
 from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.utils import errors as err
+from app.utils.datetime.DateTimeUtils import to_utc
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_dav
-from app.utils.strings import lower_addresses, sogo5_identifier
+from app.utils.strings import get_domain_from_mail, lower_addresses, sogo5_identifier
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
@@ -329,9 +329,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """
         Answer a busy time request posted to the scheduling outbox of the user (RFC 6638 section 5): the busy time of
         each calendar user asked, once per address, in the order of the request, over at most MAX_FREEBUSY_DAYS. A
-        calendar user is the user itself, or an account of the user sources holding the address, with at least a
-        calendar: anyone else, or an address that is not a mailto, is an invalid calendar user. The busy time of an
-        account follows its own preferences and its own addresses (ModuleCalendar.get_freebusy).
+        calendar user is the user itself, or an account of the user sources holding the address or whose login it
+        is, with at least a calendar: anyone else, or an address that is not a mailto, is an invalid calendar user.
+        The busy time of an account follows its own preferences and its own addresses (ModuleCalendar.get_freebusy).
 
         :param text: The VCALENDAR of the request, a VFREEBUSY of METHOD REQUEST
         :type text: str
@@ -361,7 +361,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 # Another scheme than mailto, which the deserializer removes
                 recipients.append(DavScheduleRecipient(address=address, status=SCHEDULE_STATUS_INVALID_USER))
                 continue
-            account: tuple[str, frozenset[str]] | None = (self.user.uid, own_addresses)
+            account: tuple[str, frozenset[str], str] | None = (self.user.uid, own_addresses, self.user.mail)
             if address.lower() not in own_addresses:
                 if user_sources is None:
                     user_sources = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
@@ -373,20 +373,57 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             )
         return DavScheduleResponse(recipients=tuple(recipients))
 
-    def _account_of(self, user_sources: ModuleUserSource, address: str) -> tuple[str, frozenset[str]] | None:
-        """Return the uid and the addresses, in lowercase, of the account of the user sources holding an address,
-        whatever its case, or None."""
+    def get_account_freebusy_ics(self, address: str) -> str:
+        """Return the busy time of the account holding an address, or whose login it is, as the VCALENDAR of one
+        VFREEBUSY that Outlook reads at its Internet free/busy address (freebusy.ifb, as SOGo 5 served it): from the
+        start of the current day in UTC over MAX_FREEBUSY_DAYS, with the preferences and the addresses of the account
+        (ModuleCalendar.get_freebusy). Any user reads the busy time of an account of the server, as through its
+        scheduling outbox (see get_busy_times), and so does the anonymous user of a domain opening its public access
+        (see DavPublicHandler): it holds no address, the account is found in the user sources of its domain. The
+        VFREEBUSY names the account by its address (CalFreeBusyPublicationSerializerIcal).
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an address of no account or of an account without
+            calendar, without saying which
+        """
+        own_addresses: frozenset[str] = lower_addresses(self.user.mail, *self.user.extra_mail)
+        account: tuple[str, frozenset[str], str] | None = (
+            (self.user.uid, own_addresses, self.user.mail)
+            if address.lower() in own_addresses or address.lower() == self.user.uid.lower()
+            else self._account_of(
+                user_sources=ModuleUserSource.init_from_domain_settings(self._user_domain_settings), address=address
+            )
+        )
+        if account is None or not self.module.get_all_owned_calendars(User(uid=account[0])):
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+        uid, addresses, mail = account
+        start: datetime = to_utc(datetime.now(timezone.utc).date())
+        end: datetime = start + timedelta(days=MAX_FREEBUSY_DAYS)
+        periods: list[CalFreeBusyPeriod] = self.module.get_freebusy(
+            uid, start=start, end=end, prefs=self._freebusy_prefs(uid), addresses=addresses
+        )
+        return CalFreeBusyPublicationSerializerIcal(organizer=mail).serialize(
+            CalFreeBusyResult(periods_by_uid={uid: periods}, start=start, end=end)
+        )
+
+    def _account_of(self, user_sources: ModuleUserSource, address: str) -> tuple[str, frozenset[str], str] | None:
+        """Return the uid, the addresses in lowercase and the address of the account of the user sources holding an
+        address, or whose login it is, whatever its case, or None. The anonymous user of a domain (see
+        DavPublicHandler) only finds the accounts of that domain, the domain of their address: an alias in it does not
+        open an account of another domain."""
         for entry in user_sources.search_for_all_us(search=address, user=self.user):
             addresses: frozenset[str] = lower_addresses(*entry["emails"])
-            if address.lower() in addresses:
-                return entry["uid"], addresses
+            mail: str = next(iter(entry["emails"]), "")
+            if self.user.anonymous and (get_domain_from_mail(mail) or "").lower() != self.user.domain.lower():
+                continue
+            if address.lower() in addresses or address.lower() == entry["uid"].lower():
+                return entry["uid"], addresses, mail
         return None
 
     def _busy_time(
         self,
         *,
         address: str,
-        account: tuple[str, frozenset[str]] | None,
+        account: tuple[str, frozenset[str], str] | None,
         organizer: str,
         start: datetime,
         end: datetime,
@@ -396,7 +433,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         href: str = f"mailto:{address}"
         if account is None or not self.module.get_all_owned_calendars(User(uid=account[0])):
             return DavScheduleRecipient(address=href, status=SCHEDULE_STATUS_INVALID_USER)
-        uid, addresses = account
+        uid, addresses, _ = account
         try:
             periods: list[CalFreeBusyPeriod] = self.module.get_freebusy(
                 uid, start=start, end=end, prefs=self._freebusy_prefs(uid), addresses=addresses

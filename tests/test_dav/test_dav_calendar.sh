@@ -49,8 +49,9 @@ POSITIONAL ARGUMENTS:
 Thunderbird is started headless on a temporary profile, removed at the end. Its checks are skipped when it is
 not installed; THUNDERBIRD names its binary when it is not in a usual place.
 
-The files of the invitation mails (F8) change two settings of the domain of the user through the admin API, as
-ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), given back at the end.
+The files of the invitation mails (F8) and the public busy time (61c) change settings of the domain of the user
+through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), given back at
+the end.
 
 TEST COVERAGE:
    1  Authentication (challenge, unknown login, alias of an account)
@@ -77,7 +78,8 @@ TEST COVERAGE:
       written by class for their owner, own name of the user, not subscribed, revoked
   20  Free/busy: scheduling outbox and inbox, their privileges and reports, busy time requests as Thunderbird and
       Apple send them, what makes a person busy in its calendars and in the ones shared with it, preferences, range,
-      REST, refused requests, the limit of attendees, invitations sent by the client, the attendee grid of Thunderbird
+      REST, refused requests, the limit of attendees, invitations sent by the client, the attendee grid of Thunderbird,
+      the Internet free/busy address of Outlook (freebusy.ifb)
   F   Files of the events (RFC 8607 managed attachments): announced with their limits, added, written in the object
       and downloaded over DAV and REST, refused requests and limits, sent back by a client with or without MANAGED-ID,
       copied, removed by a PUT without them, of an invitation, replaced and removed, of a series, in Thunderbird,
@@ -181,10 +183,10 @@ TMPFILE="$WORKDIR/body"
 HDRFILE="$WORKDIR/headers"
 TB_PID=""
 
-# Whether step F8 changed the settings of the domain, given back at exit
+# Whether step F8 or 61c changed the settings of the domain, given back at exit
 DOMAIN_CHANGED=""
 cleanup() {
-    # The domain settings step F8 changes, given back whatever the outcome of the run
+    # The domain settings steps F8 and 61c change, given back whatever the outcome of the run
     [ -n "$DOMAIN_CHANGED" ] && restore_domain_settings
     if [ -n "$TB_PID" ]; then
         kill "$TB_PID" 2>/dev/null || true
@@ -2924,6 +2926,30 @@ else
     skip "Thunderbird - busy time (-n)"
 fi
 
+step "61b. Free/busy - Internet free/busy address (freebusy.ifb)"
+info "Outlook reads the busy time of each attendee at an address of its own (%NAME%@%SERVER%): GET
+  <address>/freebusy.ifb under the DAV root, a VCALENDAR of one VFREEBUSY from the start of the day over 30 days, for
+  any account of the server, kept out of the caches and served over plain HTTP. An unknown address is not found."
+
+TOMORROW=$(date -u -v+1d +%Y-%m-%d 2>/dev/null || date -u -d tomorrow +%Y-%m-%d)
+CODE=$(req -X POST "$BASE/calendars/$FB_TEAM/events" -H "$H_JSON" -H "$H_OTHER" \
+    -d "{\"title\": \"Outlook busy $FB_RUN\", \"date_start\": \"${TOMORROW}T10:00:00Z\",
+        \"date_end\": \"${TOMORROW}T11:00:00Z\"}")
+check_code "POST /events of $OTHER tomorrow" "$CODE" "201"
+CODE=$(dav GET "/dav/$OTHER/freebusy.ifb")
+check_code "GET freebusy.ifb of $OTHER" "$CODE" "200"
+check_contains "type of freebusy.ifb" "$(header Content-Type)" "text/calendar"
+check_equal "freebusy.ifb kept out of the caches" "$(header Cache-Control)" "private, no-store"
+FREEBUSY_IFB=$(unfold < "$TMPFILE")
+check_contains "freebusy.ifb is a VFREEBUSY" "$FREEBUSY_IFB" "BEGIN:VFREEBUSY"
+check_contains "busy time of $OTHER tomorrow" "$FREEBUSY_IFB" "${TOMORROW//-/}T100000Z"
+CODE=$(dav GET "/dav/someone@example.net/freebusy.ifb")
+check_code "GET freebusy.ifb of an unknown address" "$CODE" "404"
+CODE=$(dav OPTIONS "/dav/$OTHER/freebusy.ifb")
+check_code "OPTIONS freebusy.ifb" "$CODE" "200"
+check_equal "freebusy.ifb over plain HTTP" "$(header DAV)" ""
+
+# Cleanup of the free/busy steps
 for calendar in "$FB_TEAM" "$FB_UNLISTED"; do
     CODE=$(req -X DELETE "$BASE/calendars/$calendar" -H "$H_OTHER")
     check_code "DELETE /calendars of $OTHER" "$CODE" "200"
@@ -3426,6 +3452,61 @@ END:VEVENT")
 else
     skip "files in the invitation mails: no mailbox served at $BASE (HTTP $CODE)"
 fi
+
+
+step "61c. Free/busy - public Internet free/busy address (freebusy.ifb)"
+info "Outlook reads the busy time without signing in at public/<address>/freebusy.ifb, served only when the domain of
+  the address opens it (SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE, changed here through the admin API and given back at the
+  end), else not found as an unknown address. GET and HEAD only: nothing else is reached without credentials."
+
+# Sends a request to the DAV server without credentials. Arguments: method, path.
+anonymous() {
+    curl -s -o "$TMPFILE" -D "$HDRFILE" -w "%{http_code}" -X "$1" "$DAV$2"
+}
+
+PUBLIC_IFB="/dav/public/$USER/freebusy.ifb"
+CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
+    -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
+check_code "POST admin /auth/login" "$CODE" "200"
+H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
+req "$ADMIN_BASE/config/domains/$DOMAIN" -H "$H_ADMIN" > /dev/null
+if [ "$(extract '.data.domain_name')" = "$DOMAIN" ]; then
+    DOMAIN_TARGET="$ADMIN_BASE/config/domains/$DOMAIN"
+    SETTINGS_PATH='.data.settings.CALENDAR_CONTACT_SETTINGS'
+else
+    DOMAIN_TARGET="$ADMIN_BASE/config/domain-default"
+    req "$DOMAIN_TARGET" -H "$H_ADMIN" > /dev/null
+    SETTINGS_PATH='.data.CALENDAR_CONTACT_SETTINGS'
+fi
+DOMAIN_SAVED=$(body | jq -c "$SETTINGS_PATH | {
+    SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE: (if has(\"SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE\")
+        then .SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE else null end)}")
+
+DOMAIN_CHANGED=true
+CODE=$(set_domain_settings '{"SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE": false}')
+check_code "PATCH admin domain: public access closed" "$CODE" "200"
+CODE=$(anonymous GET "$PUBLIC_IFB")
+check_code "GET public freebusy.ifb, domain closed" "$CODE" "404"
+check_equal "no challenge on the public path" "$(header WWW-Authenticate)" ""
+
+CODE=$(set_domain_settings '{"SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE": true}')
+check_code "PATCH admin domain: public access open" "$CODE" "200"
+CODE=$(anonymous GET "$PUBLIC_IFB")
+check_code "GET public freebusy.ifb of $USER" "$CODE" "200"
+check_contains "type of the public freebusy.ifb" "$(header Content-Type)" "text/calendar"
+check_equal "public freebusy.ifb kept out of the caches" "$(header Cache-Control)" "private, no-store"
+check_contains "public freebusy.ifb is a VFREEBUSY" "$(unfold < "$TMPFILE")" "BEGIN:VFREEBUSY"
+check_contains "public freebusy.ifb names the account" "$(unfold < "$TMPFILE")" "ORGANIZER:mailto:$USER"
+CODE=$(curl -s -o /dev/null -D "$HDRFILE" -w "%{http_code}" -I "$DAV$PUBLIC_IFB")
+check_code "HEAD public freebusy.ifb" "$CODE" "200"
+CODE=$(anonymous GET "/dav/public/someone@$DOMAIN/freebusy.ifb")
+check_code "GET public freebusy.ifb of an unknown address" "$CODE" "404"
+CODE=$(anonymous PUT "$PUBLIC_IFB")
+check_code "PUT public freebusy.ifb" "$CODE" "405"
+check_equal "methods of the public path" "$(header Allow)" "GET, HEAD"
+CODE=$(anonymous PROPFIND "/dav/public/$USER/Calendar/")
+check_code "PROPFIND of a calendar home on the public path" "$CODE" "404"
+restore_domain_settings
 
 
 step "62. Delete - test calendar"

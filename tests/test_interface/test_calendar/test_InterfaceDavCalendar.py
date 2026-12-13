@@ -1,12 +1,12 @@
 """Unit tests for InterfaceDavCalendar - the module and the serializers of the properties are fakes."""
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
 
-from app.auth.User import User
+from app.auth.User import User, UserAnonymous
 from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
@@ -17,8 +17,8 @@ from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
-from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
+from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES, MAX_FREEBUSY_DAYS
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
@@ -1358,7 +1358,12 @@ class FakeDirectory:
 
     def search_for_all_us(self, search, user, limit=100):
         self.searches.append(search)
-        return [entry for entry in self.entries if any(search.lower() in mail.lower() for mail in entry["emails"])]
+        # The user sources search the login too (US_FIELD_UID)
+        return [
+            entry
+            for entry in self.entries
+            if search.lower() in entry["uid"].lower() or any(search.lower() in mail.lower() for mail in entry["emails"])
+        ]
 
 
 def _fb_request(*attendees, organizer="mailto:alice@example.org", start="20380301T000000Z", end="20380302T000000Z"):
@@ -1518,6 +1523,69 @@ def test_busy_times_end_not_after_start(busy, end):
     with pytest.raises(RequestException) as ex:
         busy.get_busy_times(_fb_request("mailto:bob@example.org", end=end))
     assert ex.value.error == err.ERROR_CALENDAR_FREEBUSY_INVALID_REQUEST
+
+
+# ========== Tests for get_account_freebusy_ics ==========
+
+
+def test_freebusy_ifb_of_a_colleague(busy):
+    """The busy time Outlook reads at its Internet free/busy address: one VFREEBUSY without METHOD, from the start
+    of the day in UTC over MAX_FREEBUSY_DAYS, with the preferences and the addresses of the account."""
+    data = busy.get_account_freebusy_ics("Bob@Example.org").replace("\r\n ", "")
+    assert "BEGIN:VFREEBUSY" in data and "METHOD" not in data
+    assert "FREEBUSY;FBTYPE=BUSY;VALUE=PERIOD:20380301T090000Z/20380301T100000Z" in data
+    uid, start, end, _, addresses = busy.asked[0]
+    assert (uid, addresses) == ("bob-uid", frozenset({"bob@example.org", "b.alias@example.org"}))
+    assert (start.time(), start.tzinfo, end - start) == (time(0), timezone.utc, timedelta(days=MAX_FREEBUSY_DAYS))
+
+
+def test_freebusy_ifb_of_the_user_itself(busy):
+    busy.get_account_freebusy_ics("a.alias@example.org")
+    assert busy.directory.searches == []
+    assert busy.asked[0][0] == "alice@example.org"
+
+
+def test_freebusy_ifb_by_login(busy):
+    """The login of an account, as SOGo 5 named the address (/SOGo/dav/<login>/freebusy.ifb)."""
+    busy.get_account_freebusy_ics("Bob-Uid")
+    assert busy.asked[0][0] == "bob-uid"
+
+
+@pytest.mark.parametrize(
+    "address, organizer",
+    [
+        ("b.alias@example.org", "Bob@Example.org"),
+        ("bob-uid", "Bob@Example.org"),
+        ("a.alias@example.org", "alice@example.org"),
+    ],
+)
+def test_freebusy_ifb_names_the_account(busy, address, organizer):
+    """The busy time is published by the address of the account, whatever address or login is asked."""
+    data = busy.get_account_freebusy_ics(address).replace("\r\n ", "")
+    assert f"ORGANIZER:mailto:{organizer}\r\n" in data
+
+
+def test_freebusy_ifb_anonymous_reads_its_domain(busy, monkeypatch):
+    """The anonymous user of a domain opening its public access (see DavPublicHandler) finds the accounts of that
+    domain only, by the domain of their address: an alias in it does not open an account of another domain."""
+    anonymous = UserAnonymous()
+    anonymous.domain = "example.org"
+    monkeypatch.setattr(busy, "user", anonymous)
+    busy.directory.entries.append({"uid": "carol-uid", "emails": ["carol@closed.org", "carol@example.org"]})
+    busy.get_account_freebusy_ics("b.alias@example.org")
+    assert busy.asked[0][0] == "bob-uid"
+    with pytest.raises(RequestException) as ex:
+        busy.get_account_freebusy_ics("carol@example.org")
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+@pytest.mark.parametrize("address", ["who@example.net", "nocal@example.org"])
+def test_freebusy_ifb_not_found(busy, address):
+    """An address of no account, or of an account without calendar, is not found, without saying which."""
+    with pytest.raises(RequestException) as ex:
+        busy.get_account_freebusy_ics(address)
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+    assert busy.asked == []
 
 
 # ========== Tests for the files of the events (RFC 8607) ==========

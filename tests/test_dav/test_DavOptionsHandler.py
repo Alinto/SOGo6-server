@@ -9,6 +9,7 @@ from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavRequest import DavRequest
 from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
+from app.dav.resource.DavFreeBusyResource import DavFreeBusyResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 
 
@@ -89,3 +90,16 @@ def test_options_of_a_file_without_dav_class():
         )
     assert response.headers == {"Allow": "GET, HEAD, OPTIONS"}
 
+
+
+def test_options_of_freebusy_without_dav_class():
+    freebusy = DavFreeBusyResource(
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
+        address="bob@example.org",
+        calendar_interface=MagicMock(),
+    )
+    with patch("app.dav.handler.DavOptionsHandler.DavResourceResolver.resolve", return_value=freebusy):
+        response = DavOptionsHandler(authenticator=None).process(
+            DavRequest(method="OPTIONS", path="bob@example.org/freebusy.ifb"), context=None
+        )
+    assert response.headers == {"Allow": "GET, HEAD, OPTIONS"}

@@ -21,11 +21,15 @@ class CalFreeBusyPeriodsSerializerIcal(CalFreeBusyResultSerializer[str]):
 
     def serialize(self, data: CalFreeBusyResult) -> str:
         cal: Calendar = EnvelopeIcal.new_vcalendar()
+        cal.add_component(self._vfreebusy(data))
+        return cal.to_ical().decode("utf-8")
+
+    def _vfreebusy(self, data: CalFreeBusyResult) -> FreeBusy:
+        """Return the VFREEBUSY of the periods over the range."""
         fb: FreeBusy = FreeBusy()
         fb.add("uid", generate_uuid())
         fb.add("dtstamp", datetime.now(timezone.utc))
         fb.add("dtstart", to_utc(data.start))
         fb.add("dtend", to_utc(data.end))
         FreeBusyIcal.add_periods(fb, [period for periods in data.periods_by_uid.values() for period in periods])
-        cal.add_component(fb)
-        return cal.to_ical().decode("utf-8")
+        return fb

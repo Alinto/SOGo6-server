@@ -7,6 +7,7 @@ from app.dav.DavConst import (
     DAV_ADDRESSBOOK_HOME,
     DAV_CALENDAR_HOME,
     DAV_CALENDAR_OBJECT_EXTENSION,
+    DAV_FREEBUSY_NAME,
     DAV_SCHEDULE_INBOX,
     DAV_SCHEDULE_OUTBOX,
 )
@@ -27,6 +28,7 @@ class DavPath:
     <root><account>/Calendar/<name>/<object>    object of a calendar
     <root><account>/Calendar/<name>/<object>/<key>   file of an object (RFC 8607 managed attachment)
     <root><account>/Contacts/                   home of the address books
+    <root><address>/freebusy.ifb                busy time of an address, of any account (see DavFreeBusyResource)
 
     <root> is the DAV root the request went through: "/dav/", or "/SOGo/dav/" for the clients set up on SOGo 5.
     <account> is the login of the user, followed by "!<alias>" for an account signed in with an alias. <name> is
@@ -109,6 +111,11 @@ class DavPath:
         the object."""
         name: str = object_name.replace("%", "%25").replace("/", "%2F")
         return f"{DavPath.calendar(account=account, name=calendar_name)}{name}"
+
+    @staticmethod
+    def freebusy(account: DavAccount, address: str) -> str:
+        """Return the path of the busy time of an address, under the root of an account (see DavFreeBusyResource)."""
+        return f"{account.root}{address}/{DAV_FREEBUSY_NAME}"
 
     @staticmethod
     def calendar_file(account: DavAccount, calendar_name: str, object_name: str, file_key: str) -> str:

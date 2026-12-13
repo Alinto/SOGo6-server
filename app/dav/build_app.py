@@ -15,6 +15,7 @@ from app.dav.handler.DavOptionsHandler import DavOptionsHandler
 from app.dav.handler.DavPostHandler import DavPostHandler
 from app.dav.handler.DavPropfindHandler import DavPropfindHandler
 from app.dav.handler.DavProppatchHandler import DavProppatchHandler
+from app.dav.handler.DavPublicHandler import DavPublicHandler
 from app.dav.handler.DavPutHandler import DavPutHandler
 from app.dav.handler.DavReportHandler import DavReportHandler
 from app.service import set_agent, set_cache
@@ -43,10 +44,11 @@ def build_app(require_secure: bool = True) -> Flask:
         logger_dav.warning("SOGo is not configured yet, every DAV request will be answered 503")
 
     authenticator: DavAuthenticator = DavAuthenticator(process_config, require_secure=require_secure)
+    get_handler: DavGetHandler = DavGetHandler(authenticator=authenticator)
     handlers: list[DavHandler] = [
         DavAclHandler(authenticator=authenticator),
         DavDeleteHandler(authenticator=authenticator),
-        DavGetHandler(authenticator=authenticator),
+        get_handler,
         DavHeadHandler(authenticator=authenticator),
         DavOptionsHandler(authenticator=authenticator),
         DavPostHandler(authenticator=authenticator),
@@ -56,6 +58,9 @@ def build_app(require_secure: bool = True) -> Flask:
         DavReportHandler(authenticator=authenticator),
     ]
     dispatcher: DavDispatcher = DavDispatcher(
-        handlers=handlers, not_allowed_handler=DavNotAllowedHandler(authenticator=authenticator), sogo_state=sogo_state
+        handlers=handlers,
+        not_allowed_handler=DavNotAllowedHandler(authenticator=authenticator),
+        public_handler=DavPublicHandler(authenticator=authenticator, get_handler=get_handler),
+        sogo_state=sogo_state,
     )
     return DavApp(dispatcher).create_flask_app()

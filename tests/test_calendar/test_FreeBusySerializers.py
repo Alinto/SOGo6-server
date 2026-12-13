@@ -10,6 +10,7 @@ from app.module.calendar.serializer.FreeBusyDeserializerDict import FreeBusyDese
 from app.module.calendar.serializer.CalFreeBusyRequestDeserializerIcal import CalFreeBusyRequestDeserializerIcal
 from app.module.calendar.serializer.CalFreeBusyResultSerializerDict import CalFreeBusyResultSerializerDict
 from app.module.calendar.serializer.CalFreeBusyPeriodsSerializerIcal import CalFreeBusyPeriodsSerializerIcal
+from app.module.calendar.serializer.CalFreeBusyPublicationSerializerIcal import CalFreeBusyPublicationSerializerIcal
 from app.module.calendar.serializer.CalFreeBusyResultSerializerIcal import CalFreeBusyResultSerializerIcal
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -143,6 +144,22 @@ def test_ical_periods_of_a_calendar_without_busy_time():
     ical = CalFreeBusyPeriodsSerializerIcal().serialize(CalFreeBusyResult({"user@x.com": []}, _RANGE_START, _RANGE_END))
     assert ical.count("BEGIN:VFREEBUSY") == 1
     assert "FREEBUSY" not in ical.replace("VFREEBUSY", "")
+
+
+# ========== CalFreeBusyPublicationSerializerIcal ==========
+
+def test_ical_publication_of_an_account():
+    """The busy time an account publishes names it as ORGANIZER (RFC 5545 section 3.8.4.3), still without METHOD."""
+    busy = CalFreeBusyPeriod(_START, _END, FreeBusyType.BUSY)
+    ical = CalFreeBusyPublicationSerializerIcal(organizer="bob@example.org").serialize(
+        CalFreeBusyResult({"bob-uid": [busy]}, _RANGE_START, _RANGE_END)
+    )
+    ical = ical.replace("\r\n ", "")
+    assert ical.count("BEGIN:VFREEBUSY") == 1
+    assert "ORGANIZER:mailto:bob@example.org\r\n" in ical
+    assert "FREEBUSY;FBTYPE=BUSY;VALUE=PERIOD:20260615T140000Z/20260615T150000Z\r\n" in ical
+    assert "METHOD" not in ical
+    assert "ATTENDEE" not in ical
 
 
 # ========== CalFreeBusyRequestDeserializerIcal.parse_reply ==========

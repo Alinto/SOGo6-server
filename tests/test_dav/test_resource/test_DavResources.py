@@ -13,6 +13,7 @@ from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
+from app.dav.resource.DavFreeBusyResource import DavFreeBusyResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.resource.DavScheduleInboxResource import DavScheduleInboxResource
@@ -997,6 +998,26 @@ def test_calendar_file():
     )
     assert interface.read == [("personal", "k-event.ics", "k1")]
 
+
+
+class FakeFreeBusyInterface(FakeCalendarInterface):
+    def get_account_freebusy_ics(self, address):
+        self.read.append(address)
+        return "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
+
+
+def test_freebusy():
+    """The busy time of an address, a VCALENDAR read again at each request and kept out of the caches."""
+    interface = FakeFreeBusyInterface()
+    freebusy = DavFreeBusyResource(account=ACCOUNT, address="bob@example.org", calendar_interface=interface)
+    assert freebusy.path == "/dav/bob@example.org/freebusy.ifb"
+    assert freebusy.methods() == frozenset({"GET", "HEAD", "OPTIONS"})
+    content = freebusy.content()
+    assert content.body == b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
+    assert content.content_type == "text/calendar; charset=utf-8"
+    assert content.headers == {"Cache-Control": "private, no-store"}
+    assert content.etag.startswith('"') and content.etag.endswith('"')
+    assert interface.read == ["bob@example.org"]
 
 
 class FakeFileWritingInterface(FakeCalendarInterface):

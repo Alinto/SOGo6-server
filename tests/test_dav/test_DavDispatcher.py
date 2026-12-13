@@ -43,9 +43,21 @@ class FakeNotAllowedHandler:
         return DavResponse(status=HTTPStatus.METHOD_NOT_ALLOWED, headers={"Allow": "OPTIONS, PROPFIND"})
 
 
-def _dispatch(handler, request, sogo_state=cs.SOGO_OK, not_allowed_handler=None):
+class FakePublicHandler:
+    def __init__(self):
+        self.calls = []
+
+    def handle(self, request):
+        self.calls.append(request)
+        return DavResponse(status=HTTPStatus.OK)
+
+
+def _dispatch(handler, request, sogo_state=cs.SOGO_OK, not_allowed_handler=None, public_handler=None):
     return DavDispatcher(
-        handlers=[handler], not_allowed_handler=not_allowed_handler or FakeNotAllowedHandler(), sogo_state=sogo_state
+        handlers=[handler],
+        not_allowed_handler=not_allowed_handler or FakeNotAllowedHandler(),
+        public_handler=public_handler or FakePublicHandler(),
+        sogo_state=sogo_state,
     ).dispatch(request)
 
 
@@ -227,3 +239,31 @@ def test_conditions_of_the_files_named_in_body(error, condition):
     response = _dispatch(FakePropfindHandler(error=error), DavRequest(method="PROPFIND", path=""))
     assert response.status == HTTPStatus.FORBIDDEN
     assert condition in response.body
+
+
+# ========== Tests for the public path ==========
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "PROPFIND"])
+@pytest.mark.parametrize("path", ["public/bob@example.org/freebusy.ifb", "public", "public/x/y/"])
+def test_public_path_to_public_handler(method, path):
+    """Under public/, any method goes to the public handler, without the authentication of the method handlers."""
+    handler, public = FakePropfindHandler(), FakePublicHandler()
+    response = _dispatch(handler, DavRequest(method=method, path=path), public_handler=public)
+    assert response.status == HTTPStatus.OK
+    assert [request.path for request in public.calls] == [path]
+    assert not handler.calls
+
+
+def test_public_failure_uses_error_status():
+    public = FakePublicHandler()
+    public.handle = lambda request: (_ for _ in ()).throw(RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND))
+    response = _dispatch(FakePropfindHandler(), DavRequest("GET", "public/x/freebusy.ifb"), public_handler=public)
+    assert response.status == HTTPStatus.NOT_FOUND
+
+
+def test_account_named_public_prefix_not_public():
+    """Only the segment "public" itself is the public path."""
+    handler, public = FakePropfindHandler(), FakePublicHandler()
+    _dispatch(handler, DavRequest(method="PROPFIND", path="publicity@example.org/"), public_handler=public)
+    assert handler.calls and not public.calls

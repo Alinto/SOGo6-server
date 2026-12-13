@@ -2,7 +2,7 @@
 
 from http import HTTPStatus
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,6 +13,7 @@ from app.dav.model.DavContext import DavContext
 from app.dav.model.DavRequest import DavRequest
 from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
+from app.dav.resource.DavFreeBusyResource import DavFreeBusyResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.manager.dav.protocol.model.DavHref import DavHref
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
@@ -208,6 +209,29 @@ def test_allprop_webdav_and_included_properties():
             missing=(GETETAG,),
         ),
     )
+
+
+def test_propfind_of_freebusy_not_allowed():
+    """The busy time of an address is only read by GET, as a file: no PROPFIND, its busy time not computed."""
+    interface = MagicMock()
+    freebusy = DavFreeBusyResource(
+        account=DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/"),
+        address="bob@example.org",
+        calendar_interface=interface,
+    )
+    with patch("app.dav.handler.DavPropfindHandler.DavResourceResolver.resolve", return_value=freebusy):
+        response = DavPropfindHandler(authenticator=None).process(
+            DavRequest(
+                method="PROPFIND",
+                path="bob@example.org/freebusy.ifb",
+                headers={"depth": "0"},
+                body=b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>',
+            ),
+            context=None,
+        )
+    assert response.status == HTTPStatus.METHOD_NOT_ALLOWED
+    assert response.headers == {"Allow": "GET, HEAD, OPTIONS"}
+    interface.get_account_freebusy_ics.assert_not_called()
 
 
 def test_propfind_of_a_file_not_allowed():

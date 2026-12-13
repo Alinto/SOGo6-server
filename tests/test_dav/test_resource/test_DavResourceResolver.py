@@ -14,6 +14,7 @@ from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
+from app.dav.resource.DavFreeBusyResource import DavFreeBusyResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 from app.dav.resource.DavRootResource import DavRootResource
@@ -203,6 +204,17 @@ def test_resolve_alias_not_found(path):
     with pytest.raises(RequestException) as ex:
         DavResourceResolver.resolve(path=path, context=ALIAS_CONTEXT)
     assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+# ========== Tests for freebusy.ifb ==========
+
+
+@pytest.mark.parametrize("context, root", [(CONTEXT, "/dav/"), (SOGO5_CONTEXT, "/SOGo/dav/")])
+def test_resolve_freebusy_of_another_address(context, root):
+    """The busy time of any address of the server, under the DAV root: the path Outlook reads (%NAME%@%SERVER%)."""
+    resource = DavResourceResolver.resolve(path="bob@example.org/freebusy.ifb", context=context)
+    assert isinstance(resource, DavFreeBusyResource)
+    assert resource.path == f"{root}bob@example.org/freebusy.ifb"
 
 
 # ========== Tests for the root of SOGo 5 ==========

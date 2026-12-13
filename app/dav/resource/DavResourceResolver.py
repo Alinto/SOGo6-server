@@ -1,13 +1,14 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_DEFAULT_COLLECTION, DAV_FILE_KEY
+from app.dav.DavConst import DAV_DEFAULT_COLLECTION, DAV_FILE_KEY, DAV_FREEBUSY_NAME
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
+from app.dav.resource.DavFreeBusyResource import DavFreeBusyResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavRootResource import DavRootResource
 from app.dav.resource.DavScheduleInboxResource import DavScheduleInboxResource
@@ -46,7 +47,7 @@ class DavResourceResolver:
     }
 
     @staticmethod
-    def resolve(path: str, context: DavContext) -> DavResource:
+    def resolve(path: str, context: DavContext) -> DavResource:  # pylint: disable=too-many-return-statements
         """
         Return the resource targeted by a path.
 
@@ -56,7 +57,8 @@ class DavResourceResolver:
             login and the DAV root the request went through
         :type context: DavContext
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path, or a path of another
-            account (another user, or another alias), whose existence is not disclosed
+            account (another user, or another alias), whose existence is not disclosed; the busy time of an address
+            (<address>/freebusy.ifb) being the only path out of the account
         :return: The resource
         :rtype: DavResource
         """
@@ -77,6 +79,10 @@ class DavResourceResolver:
             ),
             default_calendar_name=DAV_DEFAULT_COLLECTION,
         )
+        # The busy time of any address of the server, which is no path of the account (see DavFreeBusyResource)
+        segments: list[str] = [segment for segment in path.split("/") if segment]
+        if len(segments) == 2 and segments[1] == DAV_FREEBUSY_NAME:
+            return DavFreeBusyResource(account=account, address=segments[0], calendar_interface=calendar_interface)
         calendar_home: str = DavPath.calendar_home(account)
         if normalized == account.root:
             return DavRootResource(account=account, calendar_interface=calendar_interface)

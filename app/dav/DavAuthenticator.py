@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 
 from base64 import b64decode
 
-from app.auth.User import User
+from app.auth.User import User, UserAnonymous
 from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
 from app.config.settings.DomainSettings import (
     AuthSettings,
@@ -128,6 +128,47 @@ class DavAuthenticator:
             system_settings=system_settings,
             user_domain_settings=user_domain_settings,
             account=DavAccount(user=user_found, alias=account_alias, root=request.root, origin=request.origin),
+            cache=cache,
+            client=DavClient.from_user_agent(request.headers.get("user-agent", "")),
+        )
+
+    def public_context(self, request: DavRequest, address: str, cache: ClientRedis) -> DavContext:
+        """
+        Build the context of a request without credentials, for the busy time of an address (see DavPublicHandler):
+        the anonymous user of the domain of the address, with the settings of that domain, which must serve CalDAV
+        and open its public access (SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE). The address is checked as a login: no
+        wildcard reaches the user sources, its domain follows the domain rules of the logins.
+
+        :param request: The DAV request, without credentials
+        :type request: DavRequest
+        :param address: The address whose busy time is read
+        :type address: str
+        :param cache: The cache client of the request
+        :type cache: ClientRedis
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an address refused or a domain closed, without
+            saying which
+        :return: The context of the request, with the anonymous user
+        :rtype: DavContext
+        """
+        try:
+            login: str = DavAuthenticator._normalize_login(address)
+            system_settings, default_domain_settings = init_get_system_and_default_domain_settings()
+            DavAuthenticator._check_login_domain(login, SystemSettingsObj(system_settings[SystemSettings.subparent]))
+        except RequestException as ex:
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND) from ex
+        user: User = UserAnonymous()
+        user.domain = User(login).domain
+        user_domain_settings: dict = init_get_user_domain_settings(user, default_domain_settings)
+        calendar_settings: CalendarContactSettingsObj = CalendarContactSettingsObj(
+            user_domain_settings[CalendarContactSettings.subparent]
+        )
+        if not (calendar_settings.SOGO_D_CALDAV_ENABLED and calendar_settings.SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE):
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+        return DavContext(
+            process_settings=self._process_settings,
+            system_settings=system_settings,
+            user_domain_settings=user_domain_settings,
+            account=DavAccount(user=user, alias=None, root=request.root, origin=request.origin),
             cache=cache,
             client=DavClient.from_user_agent(request.headers.get("user-agent", "")),
         )

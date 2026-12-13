@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 import logging
 from http import HTTPStatus
 
-from app.dav.DavConst import DAV_AUTH_CHALLENGE, DAV_XML_CONTENT_TYPE
+from app.dav.DavConst import DAV_AUTH_CHALLENGE, DAV_PUBLIC_NAME, DAV_XML_CONTENT_TYPE
 from app.dav.model.DavResponse import DavResponse
 from app.manager.dav.protocol.DavFilterException import DavFilterException
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
@@ -39,6 +39,7 @@ from app.utils.logger.logger import logger_dav
 
 if TYPE_CHECKING:
     from app.dav.handler.DavHandler import DavHandler
+    from app.dav.handler.DavPublicHandler import DavPublicHandler
     from app.dav.model.DavRequest import DavRequest
     from app.manager.dav.protocol.model.DavName import DavName
 
@@ -49,6 +50,7 @@ class DavDispatcher:
     Every request is refused with 503 while SOGo has no configuration, so that clients retry later
     instead of dropping the account. The WSGI layer lets through the methods of ``DAV_RECOGNIZED_METHODS``: a
     method without handler goes to ``not_allowed_handler``, which answers 405 with the methods of the resource. A
+    path under ``DAV_PUBLIC_NAME`` goes to ``public_handler`` whatever its method, without authentication. A
     ``RequestException`` raised by a handler, authentication included, is turned into the HTTP status of
     its error, 403 for the data of a client the calendar module refuses, with an XML body naming the condition the
     request failed when the error has one (RFC 4918 section 16); unexpected exceptions are left to the WSGI layer,
@@ -100,9 +102,16 @@ class DavDispatcher:
         }
     )
 
-    def __init__(self, handlers: list[DavHandler], not_allowed_handler: DavHandler, sogo_state: int) -> None:
+    def __init__(
+        self,
+        handlers: list[DavHandler],
+        not_allowed_handler: DavHandler,
+        public_handler: DavPublicHandler,
+        sogo_state: int,
+    ) -> None:
         self._handlers: dict[str, DavHandler] = {handler.method: handler for handler in handlers}
         self._not_allowed_handler: DavHandler = not_allowed_handler
+        self._public_handler: DavPublicHandler = public_handler
         self._sogo_state: int = sogo_state
         self._error_serializer: DavErrorSerializerXml = DavErrorSerializerXml()
 
@@ -113,7 +122,9 @@ class DavDispatcher:
         """
         if self._sogo_state != cs.SOGO_OK:
             return DavResponse(status=HTTPStatus.SERVICE_UNAVAILABLE)
-        handler: DavHandler = self._handlers.get(request.method, self._not_allowed_handler)
+        handler: DavHandler | DavPublicHandler = self._handlers.get(request.method, self._not_allowed_handler)
+        if request.path.split("/", 1)[0] == DAV_PUBLIC_NAME:
+            handler = self._public_handler
         try:
             return handler.handle(request)
         except RequestException as ex:

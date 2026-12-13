@@ -426,3 +426,46 @@ def test_account_domain_refusal_with_password_cached(env):
 def test_origin_kept(env):
     request = replace(_request(), origin="https://dav.example.org")
     assert _authenticator().authenticate(request, CACHE).account.origin == "https://dav.example.org"
+
+
+# ========== Tests for public_context ==========
+
+PUBLIC_DOMAIN = {
+    **USER_DOMAIN,
+    CalendarContactSettings.subparent: {"SOGO_D_CALDAV_ENABLED": True, "SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE": True},
+}
+
+
+def test_public_context_anonymous_of_the_domain(env):
+    """No credentials: the anonymous user of the domain of the address, which opens its public access."""
+    with patch("app.dav.DavAuthenticator.init_get_user_domain_settings", return_value=PUBLIC_DOMAIN) as settings:
+        context = _authenticator().public_context(
+            request=_request(credentials=None, secure=False), address="Bob@Example.ORG", cache=CACHE
+        )
+    assert settings.call_args.args[0].domain == "example.org"
+    assert isinstance(context.account.user, UserAnonymous) and not context.account.user.authenticated
+    assert context.account.user.domain == "example.org"
+    assert (context.user_domain_settings, context.cache, context.account.root) == (PUBLIC_DOMAIN, CACHE, "/dav/")
+    assert not env.interface.checked and not env.limiter.checked
+
+
+@pytest.mark.parametrize(
+    "calendar",
+    [{"SOGO_D_CALDAV_ENABLED": True}, {"SOGO_D_CALDAV_ENABLED": False, "SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE": True}],
+)
+def test_public_context_closed_domain_not_found(env, calendar):
+    closed = {**USER_DOMAIN, CalendarContactSettings.subparent: calendar}
+    with patch("app.dav.DavAuthenticator.init_get_user_domain_settings", return_value=closed):
+        with pytest.raises(RequestException) as ex:
+            _authenticator().public_context(request=_request(credentials=None), address="bob@example.org", cache=CACHE)
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+@pytest.mark.parametrize("address", ["*@example.org", "bob@a@example.org", "#bob@example.org", "bob"])
+def test_public_context_address_refused_not_found(env, address):
+    """An address refused as a login (wildcard of the user sources, no domain) is unknown, before any setting."""
+    with patch("app.dav.DavAuthenticator.init_get_user_domain_settings") as settings:
+        with pytest.raises(RequestException) as ex:
+            _authenticator().public_context(request=_request(credentials=None), address=address, cache=CACHE)
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+    settings.assert_not_called()

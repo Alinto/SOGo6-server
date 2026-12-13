@@ -10,6 +10,7 @@ from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
+from app.dav.resource.DavFreeBusyResource import DavFreeBusyResource
 from app.dav.resource.DavPrincipalResource import DavPrincipalResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
 
@@ -36,8 +37,9 @@ class DavOptionsHandler(DavHandler):
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path
         """
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
-        if isinstance(resource, DavCalendarFileResource):
-            # A file of a calendar object is served over plain HTTP: no WebDAV class (RFC 8607 section 3.8)
+        if isinstance(resource, (DavCalendarFileResource, DavFreeBusyResource)):
+            # A file of a calendar object (RFC 8607 section 3.8) or a busy time is served over plain HTTP: no WebDAV
+            # class
             return DavResponse(status=HTTPStatus.OK, headers={"Allow": ", ".join(sorted(resource.methods()))})
         classes: tuple[str, ...] = DAV_COMPLIANCE_CLASSES
         if resource.schedules():

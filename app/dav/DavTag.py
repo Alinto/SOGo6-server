@@ -26,6 +26,11 @@ class DavTag:
         return str(revision)
 
     @staticmethod
+    def content_tag(body: bytes) -> str:
+        """Return the strong entity tag of a content computed at each request, a digest of its bytes."""
+        return f'"{sha256(body).hexdigest()}"'
+
+    @staticmethod
     def resource_tag(rows: list[dict[str, Any]]) -> str:
         """Return the strong entity tag of a resource, from its rows as they are stored, whatever their order. It
         changes with any change of any row, even two writes within the same second, which the update time of a row

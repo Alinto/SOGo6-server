@@ -41,6 +41,11 @@ DAV_SCHEDULE_INBOX: str = "inbox"
 # Name of the default calendar and of the default address book in the paths, as SOGo 5 named them: the clients of
 # an account set up on SOGo 5 keep their URLs.
 DAV_DEFAULT_COLLECTION: str = "personal"
+# Name of the busy time of an address under the DAV root, the Internet free/busy address of Outlook, as SOGo 5 named it
+DAV_FREEBUSY_NAME: str = "freebusy.ifb"
+# First segment of the paths served without credentials, under the DAV root: the busy time of an address
+# (public/<address>/freebusy.ifb) that Outlook reads without signing in, as SOGo 5 served it (see DavPublicHandler)
+DAV_PUBLIC_NAME: str = "public"
 
 # Components a calendar holds (RFC 4791 section 5.2.3).
 DAV_CALENDAR_COMPONENTS: tuple[DavComponent, ...] = CALDAV_COMPONENTS
