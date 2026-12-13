@@ -304,6 +304,9 @@ class CalendarSourceDb(CalendarSource):
         if event.recurrence_id is None:
             for copy in list(other_copies):
                 previous: AttendeeStatus | None = copy.attendance_status_for(attendee_email)
+                # The start proposed changed alone: the occurrences answered with the series keep their row
+                if previous == status:
+                    continue
                 occurrences: list[CalEvent] = self._repo_event.find_detached_occurrences(
                     copy.require_calendar_key, copy.require_uid
                 )

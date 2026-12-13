@@ -99,7 +99,7 @@ class ImipParser:
         """Return the scheduling iTIP METHOD declared in an iCalendar payload, or None.
 
         Non-raising: yields None when the payload carries no METHOD property (a plain calendar
-        export) or declares a method we do not know (e.g. PUBLISH). A COUNTER is known, not routed. Used to recognise
+        export) or declares a method we do not know (e.g. PUBLISH). Used to recognise
         an iMIP attachment and its kind before committing to full processing.
 
         :param ical_bytes: Raw text/calendar attachment bytes.

@@ -357,3 +357,23 @@ def test_get_or_create_occurrence_without_proposals():
     occurrence = source.get_or_create_occurrence(master, _dt(2026, 6, 26, 8))
     assert occurrence.proposed_start_for("bob@example.com") is None
     assert master.proposed_start_for("bob@example.com") == _dt(2026, 6, 25, 10)
+
+
+def test_propagate_partstat_proposal_alone_leaves_the_occurrences():
+    """The answer of the series unchanged, its occurrences answered with it are not written again."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k",
+                  attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE)])
+    occurrence = replace(copy, key="occ-k", recurrence_id=_dt(2026, 6, 26, 8),
+                         attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE)])
+    source._repo_event.find_all_by_uid.return_value = [copy]
+    source._repo_event.find_detached_occurrences.return_value = [occurrence]
+    origin = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), attendees=[
+        CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE, proposed_date_start=_dt(2026, 6, 25, 10))
+    ])
+
+    source.propagate_partstat_to_copies(origin, "bob@example.com", AttendeeStatus.TENTATIVE)
+
+    assert [call.args[0].key for call in source._repo_event.update.call_args_list] == ["e-k"]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.enums.ComponentType import ComponentType
@@ -20,6 +20,9 @@ from app.module.calendar.serializer.CalRecurrenceRuleDeserializerDict import Cal
 from app.module.calendar.serializer.CalReminderDeserializerDict import CalReminderDeserializerDict
 from app.utils.datetime.DateTimeUtils import to_utc
 from app.utils.logger.logger import logger_calendar
+
+if TYPE_CHECKING:
+    from app.module.calendar.model.CalAttendee import CalAttendee
 
 
 _SKIP = object()
@@ -99,7 +102,9 @@ class CalEventDeserializerDict(CalEventDeserializer[dict]):  # pylint: disable=t
 
         When update is a dict, parse each key and apply it to a copy of origin.
         Only keys present in the dict are modified - other fields keep origin's values.
-        When update is a CalEvent, return it directly (full replacement).
+        When update is a CalEvent, return it directly (full replacement). The attendees sent keep the revision and
+        the date of their last answer, which the API never serves, and the start they propose, which it serves but never
+        reads, unless their answer changed: a new answer replaces it.
         """
         if isinstance(update, CalEvent):
             return update
@@ -109,6 +114,16 @@ class CalEventDeserializerDict(CalEventDeserializer[dict]):  # pylint: disable=t
             parsed = self._parse_field(key, raw_value)
             if parsed is not _SKIP:
                 setattr(merged, key, parsed)
+        if "attendees" in update:
+            # Without them the attendees read and sent back would be a change: a new revision of the organizer,
+            # a change of its content for an attendee (see CalObjectDeserializerIcal._applied)
+            for attendee in merged.attendees:
+                stored: CalAttendee | None = origin.attendee_for(attendee.email)
+                if stored is not None:
+                    attendee.reply_sequence = stored.reply_sequence
+                    attendee.reply_dtstamp = stored.reply_dtstamp
+                    if attendee.status == stored.status:
+                        attendee.proposed_date_start = stored.proposed_date_start
         return merged
 
     def _parse_field(self, key: str, value: Any) -> Any:  # pylint: disable=too-many-return-statements,too-many-branches

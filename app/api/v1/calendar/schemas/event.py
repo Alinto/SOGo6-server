@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from marshmallow import Schema, ValidationError, fields, validate
 
 from app.api.v1.calendar.schemas.components import (
-    AttachmentCalendarSchema, AttendeeSchema, CalendarRightsSchema, ConferenceDataSchema, DatesWithTzSchema,
+    AttachmentCalendarSchema, AttendeeResponseSchema, AttendeeSchema, CalendarRightsSchema, ConferenceDataSchema,
+    DatesWithTzSchema,
     EventRelationSchema, OrganizerSchema, RecurrenceRuleSchema, ReminderSchema,
 )
 from app.api.v1.calendar.schemas.utils import DatesValidationSchema
@@ -17,6 +18,7 @@ from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
+from app.utils.datetime.DateTimeUtils import to_utc
 
 _SEARCH_MAX_LENGTH = 200
 
@@ -32,14 +34,15 @@ def _validate_search(value: str | None) -> None:
 class DateTimeUtcField(fields.DateTime):
     """DateTime field that always returns a UTC-aware datetime.
 
-    Naive datetimes (no tzinfo) are assumed to be UTC.
+    Naive datetimes (no tzinfo) are assumed to be UTC, the other ones converted to UTC: one that passes 9999 once in
+    UTC is invalid.
     """
 
     def _deserialize(self, value: Any, attr: str | None, data: Mapping[str, Any] | None, **kwargs: Any) -> datetime:
-        dt: datetime = super()._deserialize(value, attr, data, **kwargs)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
+        try:
+            return to_utc(super()._deserialize(value, attr, data, **kwargs))
+        except OverflowError as exc:
+            raise ValidationError("Date after the last date of the calendar once in UTC.") from exc
 
 
 class DateTimeEndUtcField(DateTimeUtcField):
@@ -116,7 +119,7 @@ class CalendarEventSchema(Schema):
     categories = fields.List(fields.String())
     sequence = fields.Integer()
     organizer = fields.Nested(OrganizerSchema, allow_none=True)
-    attendees = fields.List(fields.Nested(AttendeeSchema))
+    attendees = fields.List(fields.Nested(AttendeeResponseSchema))
     reminders = fields.List(fields.Nested(ReminderSchema))
     conference_data = fields.Nested(ConferenceDataSchema, allow_none=True)
     related_to = fields.List(fields.Nested(EventRelationSchema))
@@ -231,6 +234,37 @@ class AttendanceSchema(Schema):
     recurrence_id = DateTimeUtcField(
         load_default=None, allow_none=True,
         metadata={"description": "ISO 8601 UTC datetime. When set, the status applies to this single occurrence only."},
+    )
+
+
+class ProposalSchema(Schema):
+    """Request body for proposing a new time for an event the current user is invited to (iTIP COUNTER)."""
+
+    date_start = DateTimeUtcField(
+        required=True,
+        metadata={"description": "ISO 8601 UTC datetime: the start proposed, the duration of the event kept."},
+    )
+    sequence = fields.Integer(
+        required=True,
+        metadata={"description": "SEQUENCE of the event revision the client was shown: refused when the event has "
+                                 "been revised since."},
+    )
+    recurrence_id = DateTimeUtcField(
+        load_default=None, allow_none=True,
+        metadata={"description": "ISO 8601 UTC datetime. When set, the proposal is for this single occurrence."},
+    )
+
+
+class ProposalAttendeeSchema(Schema):
+    """Request body naming the attendee whose proposal the current user, organizer of the event, accepts or declines."""
+
+    attendee = fields.String(
+        required=True, metadata={"description": "Address of the attendee whose proposal is accepted or declined."}
+    )
+    recurrence_id = DateTimeUtcField(
+        load_default=None, allow_none=True,
+        metadata={"description": "ISO 8601 UTC datetime. When set, the proposal is the one of this single "
+                                 "occurrence."},
     )
 
 

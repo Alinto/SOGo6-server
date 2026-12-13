@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
+from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
@@ -86,12 +87,25 @@ class ImipProcessor:
             not addressed to the organizer, obsolete revision, sender absent from the targeted row,
             or a slot the organizer cancelled.
         """
-        message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.REPLY)
+        return self._apply_answer(owner=owner, ical_bytes=ical_bytes, from_email=from_email, method=ImipMethod.REPLY)
+
+    def process_proposal(self, owner: User, ical_bytes: bytes, from_email: str) -> CalEvent | None:
+        """Process an incoming iMIP COUNTER (RFC 5546 section 3.2.7) as a REPLY: the answer of the attendee and the
+        start it proposes, the DTSTART of the message, are recorded on the organizer's copy, which does not move until
+        the organizer changes it. Same checks and return as process_reply."""
+        return self._apply_answer(
+            owner=owner, ical_bytes=ical_bytes, from_email=from_email, method=ImipMethod.COUNTER
+        )
+
+    def _apply_answer(self, owner: User, ical_bytes: bytes, from_email: str, method: ImipMethod) -> CalEvent | None:
+        """Apply the answer of an attendee received in a REPLY, or in a COUNTER with the start it proposes (see
+        process_reply)."""
+        message: ImipMessage = self._parse_and_validate(ical_bytes, method)
 
         result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, message.event.require_uid)
         if result is None:
             logger_calendar.info(
-                "iMIP REPLY for unknown event uid=%s from=%s - ignored", message.event.uid, from_email
+                "iMIP %s for unknown event uid=%s from=%s - ignored", method.value, message.event.uid, from_email
             )
             return None
 
@@ -105,8 +119,14 @@ class ImipProcessor:
         # is nothing an operator can act on.
         if not event.is_organized_by(owner.mail):
             logger_calendar.warning(
-                "iMIP REPLY for uid=%s received by %s who is not the organizer - ignored",
-                message.event.uid, owner.mail,
+                "iMIP %s for uid=%s received by %s who is not the organizer - ignored",
+                method.value, message.event.uid, owner.mail,
+            )
+            return None
+        if method == ImipMethod.COUNTER and event.component_type == ComponentType.TASK:
+            logger_calendar.info(
+                "iMIP COUNTER for the task uid=%s from=%s - ignored: a task holds no time proposed",
+                message.event.uid, from_email,
             )
             return None
 
@@ -161,14 +181,15 @@ class ImipProcessor:
                 # DTSTAMP is mandatory but clients break; a message omitting it counts as
                 # received now rather than being refused.
                 incoming_dtstamp=message.event.dtstamp or datetime.now(timezone.utc),
+                proposed_date_start=message.event.date_start if method == ImipMethod.COUNTER else None,
             )
         except RequestException as exc:
             # Not ours to apply - the sender is absent from the row actually targeted, or the slot
             # was cancelled by the organizer. Same drop-without-raising policy as the checks above.
             if exc.error in (err.ERROR_CALENDAR_NOT_ATTENDEE, err.ERROR_CALENDAR_OCCURRENCE_NOT_FOUND):
                 logger_calendar.warning(
-                    "iMIP REPLY for uid=%s from %s refused (%s) - ignored",
-                    message.event.uid, from_email, exc.error.c,
+                    "iMIP %s for uid=%s from %s refused (%s) - ignored",
+                    method.value, message.event.uid, from_email, exc.error.c,
                 )
                 return None
             raise
@@ -284,3 +305,32 @@ class ImipProcessor:
                 "Unexpected error processing iMIP cancel for event uid=%s", message.event.uid,
             )
             raise RequestException(error=err.ERROR_UNKOWN) from exc
+
+    def process_proposal_decline(self, owner: User, ical_bytes: bytes, from_email: str) -> CalEvent | None:
+        """Process an incoming iMIP DECLINECOUNTER (RFC 5546 section 3.2.8): the organizer declines the time the owner
+        proposed, removed from its copy, its answer kept. Ignored for an event not found in the owner's calendars.
+
+        :param owner: The attendee (calendar owner) whose proposal is declined.
+        :param ical_bytes: Raw iCalendar bytes from the iMIP email body.
+        :param from_email: Sender (From: header); must match the event organizer or the message is rejected.
+        :return: The event or occurrence updated, or None for an unknown event or nothing to remove.
+        """
+        message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.DECLINECOUNTER)
+        result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, message.event.require_uid)
+        if result is None:
+            logger_calendar.info(
+                "iMIP DECLINECOUNTER for unknown event uid=%s from=%s - ignored", message.event.uid, from_email
+            )
+            return None
+        source, event = result
+        if not source.is_writable():
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
+        # Only the organizer of the copy declines a proposal (the incoming organizer is untrusted)
+        self._require_sender_is_organizer(event, from_email)
+        return AttendanceProcessor.drop_proposal(
+            source=source,
+            event=event,
+            attendee_email=owner.mail,
+            recurrence_id=message.event.recurrence_id,
+            declined_at=message.event.dtstamp,
+        )

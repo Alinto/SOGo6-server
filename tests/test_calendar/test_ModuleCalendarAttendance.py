@@ -14,6 +14,7 @@ from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.source.CalendarSource import CalendarSource
@@ -315,3 +316,128 @@ def test_attendance_refused_on_event_shown_masked():
         module.set_attendance_status(_fake_user(), "evt-key", AttendeeStatus.ACCEPTED, sequence=0)
     assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
     assert source.updated == []
+
+
+# ========== Tests for propose_new_time and answer_proposal ==========
+
+def test_propose_new_time_keeps_the_answer():
+    event = _make_event(key="evt-key", organizer=_organizer(), attendees=[_attendee(status=AttendeeStatus.ACCEPTED)])
+    module = _build_module({"cal-key": _make_source(events=[event])})
+
+    result = module.propose_new_time(_fake_user(), "evt-key", date_start=_dt(2026, 6, 1, 11), sequence=0)
+
+    assert (result.attendees[0].status, result.proposed_start_for("attendee@example.com")) == (
+        AttendeeStatus.ACCEPTED,
+        _dt(2026, 6, 1, 11),
+    )
+
+
+@pytest.mark.parametrize(
+    "event, sequence, error",
+    [
+        (_make_event(key="evt-key", organizer=_organizer("attendee@example.com"), attendees=[_attendee()]), 0,
+         err.ERROR_CALENDAR_PROPOSAL_BY_ORGANIZER),
+        (_make_event(key="evt-key", organizer=_organizer(), attendees=[_attendee()], sequence=2), 1,
+         err.ERROR_CALENDAR_EVENT_REVISION_OBSOLETE),
+        (_make_event(key="evt-key", organizer=_organizer(), attendees=[_attendee("bob@example.com")]), 0,
+         err.ERROR_CALENDAR_NOT_ATTENDEE),
+    ],
+)
+def test_propose_new_time_refused(event, sequence, error):
+    """By the organizer itself, on a revision the attendee has not read, or by someone not invited."""
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    with pytest.raises(RequestException) as exc_info:
+        module.propose_new_time(_fake_user(), "evt-key", date_start=_dt(2026, 6, 1, 11), sequence=sequence)
+    assert exc_info.value.error == error
+
+
+def _organized_with_a_proposal():
+    proposing = CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE,
+                            proposed_date_start=_dt(2026, 6, 1, 11))
+    return _make_event(key="evt-key", organizer=_organizer("attendee@example.com"), attendees=[proposing])
+
+
+def test_decline_new_time_drops_the_proposal():
+    module = _build_module({"cal-key": _make_source(events=[_organized_with_a_proposal()])})
+
+    result = module.answer_proposal(_fake_user(), "evt-key", accept=False, attendee_email="bob@example.com")
+
+    assert (result.proposed_start_for("bob@example.com"), result.attendees[0].status) == (
+        None,
+        AttendeeStatus.TENTATIVE,
+    )
+
+
+@pytest.mark.parametrize(
+    "event, attendee, error",
+    [
+        (_make_event(key="evt-key", organizer=_organizer(), attendees=[_attendee()]), "attendee@example.com",
+         err.ERROR_CALENDAR_NOT_ORGANIZER),
+        (_organized_with_a_proposal(), "carol@example.com", err.ERROR_CALENDAR_NOT_ATTENDEE),
+    ],
+)
+def test_decline_new_time_refused(event, attendee, error):
+    """By an attendee, or for someone not invited."""
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    with pytest.raises(RequestException) as exc_info:
+        module.answer_proposal(_fake_user(), "evt-key", accept=False, attendee_email=attendee)
+    assert exc_info.value.error == error
+
+
+def test_propose_new_time_for_an_occurrence_keeps_its_answer():
+    """The answer of an occurrence declined apart is the one kept, not the answer of the series."""
+    event = _make_event(key="evt-key", organizer=_organizer(), attendees=[_attendee(status=AttendeeStatus.ACCEPTED)])
+    occurrence = _make_event(
+        key="occ-key",
+        organizer=_organizer(),
+        attendees=[_attendee(status=AttendeeStatus.DECLINED)],
+        recurrence_id=_dt(2026, 6, 8, 9),
+        date_start=_dt(2026, 6, 8, 9),
+        date_end=_dt(2026, 6, 8, 10),
+    )
+    source = _make_source(events=[event])
+    source.get_event_by_recurrence_id = lambda uid, recurrence_id: occurrence
+    module = _build_module({"cal-key": source})
+
+    result = module.propose_new_time(
+        _fake_user(), "evt-key", date_start=_dt(2026, 6, 8, 11), sequence=0, recurrence_id=_dt(2026, 6, 8, 9)
+    )
+
+    assert (result.attendees[0].status, result.proposed_start_for("attendee@example.com")) == (
+        AttendeeStatus.DECLINED,
+        _dt(2026, 6, 8, 11),
+    )
+
+
+def test_decline_new_time_without_proposal():
+    """Nothing proposed: nothing to decline, no DECLINECOUNTER."""
+    event = _make_event(
+        key="evt-key", organizer=_organizer("attendee@example.com"), attendees=[_attendee("bob@example.com")]
+    )
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    with pytest.raises(RequestException) as exc_info:
+        module.answer_proposal(_fake_user(), "evt-key", accept=False, attendee_email="bob@example.com")
+    assert exc_info.value.error == err.ERROR_CALENDAR_NO_PROPOSAL
+
+
+def test_propose_new_time_refused_on_a_task():
+    """A task holds no time proposed: its key is no event's."""
+    task = _make_event(
+        key="evt-key", organizer=_organizer(), attendees=[_attendee()], component_type=ComponentType.TASK
+    )
+    module = _build_module({"cal-key": _make_source(events=[task])})
+    with pytest.raises(RequestException) as exc_info:
+        module.propose_new_time(_fake_user(), "evt-key", date_start=_dt(2026, 6, 1, 11), sequence=0)
+    assert exc_info.value.error == err.ERROR_CALENDAR_EVENT_NOT_FOUND
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_answer_proposal_refused_on_a_task(accept):
+    proposing = CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE,
+                            proposed_date_start=_dt(2026, 6, 1, 11))
+    task = _make_event(key="evt-key", organizer=_organizer("attendee@example.com"), attendees=[proposing],
+                       component_type=ComponentType.TASK)
+    module = _build_module({"cal-key": _make_source(events=[task])})
+    with pytest.raises(RequestException) as exc_info:
+        module.answer_proposal(_fake_user(), "evt-key", attendee_email="bob@example.com", accept=accept)
+    assert exc_info.value.error == err.ERROR_CALENDAR_EVENT_NOT_FOUND

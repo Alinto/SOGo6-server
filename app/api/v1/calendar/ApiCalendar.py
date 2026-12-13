@@ -46,6 +46,8 @@ from .schemas.event import (
     CalendarEventCreateSchema,
     CalendarEventPatchSchema,
     CalendarEventResponseSchema,
+    ProposalAttendeeSchema,
+    ProposalSchema,
     EventFileResponseSchema,
     EventFileUploadSchema,
 )
@@ -382,6 +384,47 @@ class ApiEventAttendance(MethodView):
         logger_api.debug("POST /events/%s/attendance user=%s status=%s", event_key, g.user.uid, body.get("status"))
         interface: InterfaceApiCalendarCalendar = g.inter
         return interface.set_attendance_status(event_key, body)
+
+
+@blp.route("/events/<string:event_key>/proposal")
+class ApiEventProposal(MethodView):
+    """API to propose a new time for an event the current user is invited to (iTIP COUNTER)."""
+
+    @blp.arguments(ProposalSchema)
+    @blp.response(200, CalendarEventResponseSchema)
+    def post(self, body: dict, event_key: str) -> ResponseReturnValue:
+        """Propose another start for the event, the duration kept and the answer of the user unchanged: the organizer
+        receives a COUNTER."""
+        logger_api.debug("POST /events/%s/proposal user=%s", event_key, g.user.uid)
+        interface: InterfaceApiCalendarCalendar = g.inter
+        return interface.propose_new_time(event_key, body)
+
+
+@blp.route("/events/<string:event_key>/proposal/accept")
+class ApiEventProposalAccept(MethodView):
+    """API to accept the time an attendee proposed for an event the current user organizes."""
+
+    @blp.arguments(ProposalAttendeeSchema)
+    @blp.response(200, CalendarEventResponseSchema)
+    def post(self, body: dict, event_key: str) -> ResponseReturnValue:
+        """Move the event to the start the attendee proposed, its duration kept: the attendees receive the REQUEST of
+        the new revision."""
+        logger_api.debug("POST /events/%s/proposal/accept user=%s", event_key, g.user.uid)
+        interface: InterfaceApiCalendarCalendar = g.inter
+        return interface.accept_new_time(event_key, body)
+
+
+@blp.route("/events/<string:event_key>/proposal/decline")
+class ApiEventProposalDecline(MethodView):
+    """API to decline the time an attendee proposed for an event the current user organizes (iTIP DECLINECOUNTER)."""
+
+    @blp.arguments(ProposalAttendeeSchema)
+    @blp.response(200, CalendarEventResponseSchema)
+    def post(self, body: dict, event_key: str) -> ResponseReturnValue:
+        """Decline the time the attendee proposed: it is removed and the attendee receives a DECLINECOUNTER."""
+        logger_api.debug("POST /events/%s/proposal/decline user=%s", event_key, g.user.uid)
+        interface: InterfaceApiCalendarCalendar = g.inter
+        return interface.decline_new_time(event_key, body)
 
 
 @blp.route("/events/<string:event_key>/files")

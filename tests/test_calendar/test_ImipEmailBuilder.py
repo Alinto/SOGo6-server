@@ -92,3 +92,7 @@ def test_mail_attached_as_bytes():
 
 def test_subject_of_a_counter():
     assert ImipEmailBuilder.build_email(_msg(ImipMethod.COUNTER))["Subject"] == "New time proposed: Team sync"
+
+
+def test_subject_of_a_declinecounter():
+    assert ImipEmailBuilder.build_email(_msg(ImipMethod.DECLINECOUNTER))["Subject"] == "New time declined: Team sync"

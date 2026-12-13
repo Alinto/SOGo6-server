@@ -62,6 +62,8 @@ if TYPE_CHECKING:
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.db.ClientSQL import ClientSQL
     from app.manager.storage.ClientStorage import ClientStorage
+    from app.module.calendar.model.CalAttendee import CalAttendee
+    from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
     from app.module.calendar.model.CalEventFile import CalEventFile
 
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
@@ -674,6 +676,128 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             logger_calendar.exception("Unexpected error updating attendance for event %s", event_key)
             raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
 
+    def propose_new_time(
+        self, calendar_user: CalendarUser, event_key: str, date_start: datetime, sequence: int,
+        recurrence_id: datetime | None = None,
+    ) -> CalEvent:
+        """Record the start the owner proposes for an event it is invited to (iTIP COUNTER, RFC 5546 section 3.2.7),
+        with its answer unchanged: the organizer accepts it by moving the event, or declines it (see answer_proposal).
+
+        :param calendar_user: The attendee proposing.
+        :param event_key: Opaque key of the attendee's own copy of the event.
+        :param date_start: The start proposed, in UTC, the duration of the event kept.
+        :param sequence: Revision the caller was shown (see set_attendance_status).
+        :param recurrence_id: When set, propose for that single occurrence.
+        :return: The updated event or occurrence.
+        :raises RequestException: ERROR_CALENDAR_EVENT_NOT_FOUND for a task, which holds no time proposed;
+            ERROR_CALENDAR_PROPOSAL_BY_ORGANIZER for the organizer; ERROR_CALENDAR_NOT_ATTENDEE when the owner is not
+            invited; the errors of set_attendance_status.
+        """
+        source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
+        if event.component_type == ComponentType.TASK:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+        self._acl.check_permission(
+            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND, event=event
+        )
+        if calendar_user.organizes(event):
+            raise RequestException(error=err.ERROR_CALENDAR_PROPOSAL_BY_ORGANIZER)
+        # The answer kept is the one of the occurrence when it was answered apart
+        answered: CalEvent = (
+            source.get_event_by_recurrence_id(event.require_uid, recurrence_id) or event if recurrence_id else event
+        )
+        answer: AttendeeStatus | None = answered.attendance_status_for(calendar_user.owner.mail)
+        if answer is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_ATTENDEE)
+        return self.set_attendance_status(
+            calendar_user=calendar_user,
+            event_key=event_key,
+            status=answer,
+            sequence=sequence,
+            recurrence_id=recurrence_id,
+            proposed_date_start=date_start,
+        )
+
+    def answer_proposal(  # pylint: disable=too-many-locals
+        self, calendar_user: CalendarUser, event_key: str, attendee_email: str, accept: bool,
+        recurrence_id: datetime | None = None,
+    ) -> CalEvent:
+        """Answer the start an attendee proposes for an event the owner organizes (iTIP COUNTER, RFC 5546 section
+        3.2.7). Accepted, the event moves to it, its duration kept, the occurrences a series excludes and its end moved
+        with it, as an update moving it does: a new revision, the answers to confirm again and the proposals dropped.
+        Declined (iTIP DECLINECOUNTER, section 3.2.8), the proposal is removed, the answer of the attendee kept, the
+        decline dated as its last answer (see AttendanceProcessor.drop_proposal). With recurrence_id, the proposal is
+        the one of that detached occurrence: an occurrence not detached holds none.
+
+        :param accept: True to move the event to the start proposed, False to decline it.
+        :return: The event or occurrence moved or answered.
+        :raises RequestException: ERROR_CALENDAR_EVENT_NOT_FOUND for a task, which holds no time proposed;
+            ERROR_CALENDAR_NOT_ORGANIZER when the owner does not organize the event;
+            ERROR_CALENDAR_NOT_ATTENDEE when attendee_email is not invited; ERROR_CALENDAR_NO_PROPOSAL when it proposes
+            nothing, or, accepted, the start of the event already; ERROR_CALENDAR_JSON_PARSE_FAILED when the event would
+            end after 9999; the errors of update_event.
+        """
+        source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
+        if event.component_type == ComponentType.TASK:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+        perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
+        self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=event, calendar_user=calendar_user)
+        if not calendar_user.organizes(event):
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
+        target: CalEvent | None = (
+            source.get_event_by_recurrence_id(event.require_uid, recurrence_id) if recurrence_id else event
+        )
+        if target is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+        # An occurrence may be of another class than its series
+        if target is not event:
+            self._acl.check_permission(
+                perms, CalendarPermissionAction.MODIFY, event=target, calendar_user=calendar_user
+            )
+        proposing: CalAttendee | None = target.attendee_for(attendee_email)
+        if proposing is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_ATTENDEE)
+        if proposing.proposed_date_start is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+        if not accept:
+            try:
+                # Never before the last answer of the attendee, which its clock may date ahead of the server's
+                now: datetime = datetime.now(timezone.utc)
+                declined_at: datetime = max(now, proposing.reply_dtstamp) if proposing.reply_dtstamp else now
+                declined: CalEvent | None = AttendanceProcessor.drop_proposal(
+                    source=source, event=target, attendee_email=attendee_email, declined_at=declined_at
+                )
+            except RequestException:
+                raise
+            except Exception as exc:
+                logger_calendar.exception("Unexpected error declining the time proposed for event %s", event_key)
+                raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
+            if declined is None:
+                raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+            return declined
+        # The start of the event already: nothing to move, no invitation to send again
+        if proposing.proposed_date_start == target.date_start:
+            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+        shift: timedelta = proposing.proposed_date_start - target.require_date_start
+        rule: CalRecurrenceRule | None = target.recurrence_rule
+        try:
+            # The occurrences a series excludes and its last one move with it: none comes back, none is lost
+            moved: CalEvent = replace(
+                target,
+                attendees=[replace(attendee) for attendee in target.attendees],
+                date_start=proposing.proposed_date_start,
+                date_end=target.date_end + shift if target.date_end is not None else None,
+                recurrence_exceptions=[exdate + shift for exdate in target.recurrence_exceptions],
+                recurrence_rule=replace(rule, until=rule.until + shift) if rule and rule.until else rule,
+            )
+        except OverflowError as exc:
+            raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED) from exc
+        return self.update_event(
+            calendar_user=calendar_user,
+            event_key=target.require_key,
+            event_update=moved,
+            organizer=target.organizer or CalOrganizer(email=calendar_user.owner.mail),
+        )
+
     #
     # Event files - thin wrappers delegating to EventFileProcessor
     #
@@ -718,9 +842,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         """Process an incoming iMIP message, dispatching on its iTIP method.
 
         Reads METHOD from the iCalendar payload and routes to the matching handler: REQUEST adds or
-        updates the event, REPLY records an attendee's response, CANCEL removes it. Returns the
-        affected event for REQUEST and REPLY, None for CANCEL or when the payload is not a recognized
-        iMIP message (so the caller can safely hand any opened mail's calendar part here).
+        updates the event, REPLY records an attendee's response, COUNTER the response with the time it
+        proposes, DECLINECOUNTER removes the time the owner proposed, CANCEL removes the event. Returns
+        the affected event, None for CANCEL or when the payload is not a recognized iMIP message (so the
+        caller can safely hand any opened mail's calendar part here).
         """
         method: ImipMethod | None = ImipParser.detect_method(ical_bytes)
         if method == ImipMethod.REQUEST:
@@ -729,6 +854,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             return self.process_imip_reply(calendar_user, ical_bytes, from_email)
         if method == ImipMethod.CANCEL:
             self.process_imip_cancel(calendar_user, ical_bytes, from_email)
+        if method == ImipMethod.COUNTER:
+            return self._imip.process_proposal(calendar_user.owner, ical_bytes, from_email)
+        if method == ImipMethod.DECLINECOUNTER:
+            return self._imip.process_proposal_decline(calendar_user.owner, ical_bytes, from_email)
         return None
 
     def process_imip_reply(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:

@@ -84,6 +84,9 @@ TEST COVERAGE:
       and downloaded over DAV and REST, refused requests and limits, sent back by a client with or without MANAGED-ID,
       copied, removed by a PUT without them, of an invitation, replaced and removed, of a series, in Thunderbird,
       in the invitation mails (attached, sent again, size limit and setting of the domain)
+  P   New time proposed (iTIP COUNTER): proposed in its copy as Apple Calendar writes it, read by the organizer and
+      mailed to it, withdrawn; to an organizer over DAV, read in its object with its schedule tag unchanged, kept when
+      written back without it, declined and accepted over REST; one occurrence of a series proposed by Apple Calendar
 EOF
     exit 0
 }
@@ -3507,6 +3510,154 @@ check_equal "methods of the public path" "$(header Allow)" "GET, HEAD"
 CODE=$(anonymous PROPFIND "/dav/public/$USER/Calendar/")
 check_code "PROPFIND of a calendar home on the public path" "$CODE" "404"
 restore_domain_settings
+
+
+step "P1. New time proposed - by Apple Calendar, read by the organizer over REST"
+info "$OTHER invites the user over REST; the user proposes another time in its copy, as Apple Calendar writes it (TO-ALL-PROPOSED-NEW-TIME, TENTATIVE). The organizer reads the proposal and receives the COUNTER; withdrawn, it is gone."
+
+# The answer and the start proposed of an attendee, read over REST: "<status> <proposed_date_start>". Arguments: key of
+# the event, authorization header, address of the attendee.
+proposal_read() {
+    req "$BASE/events/$1" -H "$2" > /dev/null
+    body | jq -r --arg m "$3" '[.data.attendees[] | select(.email == $m)][0] | "\(.status) \(.proposed_date_start // "none")"'
+}
+# The copy just read, answered as Apple Calendar writes it, with the start it proposes (none when empty). Argument: start
+# in UTC, as iCalendar writes it.
+apple_answer() {
+    unfold < "$TMPFILE" | awk -v user="$USER" -v proposal="$1" '
+        /^ATTENDEE/ && index($0, "mailto:" user) {
+            line = "ATTENDEE;CUTYPE=UNKNOWN;EMAIL=\"" user "\";PARTSTAT=TENTATIVE;ROLE=REQ-PARTICIPANT"
+            if (proposal != "") line = line ";TO-ALL-PROPOSED-NEW-TIME=\"DTSTART:" proposal ";STATUS:;\""
+            print line ":mailto:" user
+            next
+        }
+        { print }'
+}
+APPLE_UA="macOS/27.2 (26B123) dataaccessd/1.0"
+
+invite "Proposed $RUN" "2036-05-12T08:00:00Z" "2036-05-12T09:00:00Z"
+PROPOSED_KEY="$INVITED_KEY"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+apple_answer 20360512T100000Z > "$WORKDIR/proposed.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/proposed.ics" -H "If-Schedule-Tag-Match: $(header schedule-tag)" -A "$APPLE_UA")
+check_code "PUT of the copy with a new time, as Apple Calendar writes it" "$CODE" "204"
+check_equal "proposal read by the organizer" "$(proposal_read "$PROPOSED_KEY" "$H_OTHER" "$USER")" \
+    "tentative 2036-05-12T10:00:00.000Z"
+CODE=$(dav GET "$COPY")
+check_contains "proposal written back in the copy" "$(unfold < "$TMPFILE" | grep "mailto:$USER")" \
+    'TO-ALL-PROPOSED-NEW-TIME="DTSTART:20360512T100000Z;STATUS:;"'
+CODE=$(req "$BASE/mailboxes" -H "$H_OTHER")
+if [ "$CODE" = "200" ]; then
+    mail_received "$H_OTHER" "New time proposed: Proposed $RUN" && ok "COUNTER received by $OTHER" \
+        || fail "COUNTER received by $OTHER - no mail 'New time proposed: Proposed $RUN'"
+else
+    skip "the COUNTER mailed to $OTHER (no mailbox)"
+fi
+CODE=$(dav GET "$COPY")
+apple_answer "" > "$WORKDIR/withdrawn.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/withdrawn.ics" -H "If-Schedule-Tag-Match: $(header schedule-tag)" -A "$APPLE_UA")
+check_code "PUT of the copy without the new time" "$CODE" "204"
+check_equal "proposal withdrawn for the organizer" "$(proposal_read "$PROPOSED_KEY" "$H_OTHER" "$USER")" "tentative none"
+CODE=$(req -X DELETE "$BASE/events/$PROPOSED_KEY" -H "$H_OTHER")
+check_code "DELETE /events by the organizer" "$CODE" "200"
+
+
+step "P2. New time proposed - to an organizer over DAV"
+info "The user organizes over DAV, $OTHER proposes over REST: the organizer reads the proposal in its object, its schedule tag unchanged; written back without it, as Outlook writes, it stays. Declined then accepted over REST: gone, then the object moved, its answer asked again."
+
+PROPOSAL_ORG="BEGIN:VEVENT
+UID:proposal-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Proposal $RUN
+DTSTART:20360513T080000Z
+DTEND:20360513T090000Z
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT"
+CODE=$(put "${CAL_PATH}proposal.ics" "$PROPOSAL_ORG")
+check_code "PUT of an event the user organizes" "$CODE" "201"
+CODE=$(dav GET "${CAL_PATH}proposal.ics")
+TAG=$(header schedule-tag)
+req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2036-05-13T00:00:00Z&end_date_time=2036-05-14T00:00:00Z" \
+    -H "$H_OTHER" > /dev/null
+PROPOSAL_COPY=$(extract "[.data.events[] | select(.title == \"Proposal $RUN\")][0].key")
+[ -n "$PROPOSAL_COPY" ] && ok "copy of $OTHER listed" || fail "copy of $OTHER listed - no event 'Proposal $RUN'"
+req "$BASE/calendars/$CAL_KEY/events?start_date_time=2036-05-13T00:00:00Z&end_date_time=2036-05-14T00:00:00Z" \
+    -H "$H_AUTH" > /dev/null
+PROPOSAL_KEY=$(extract "[.data.events[] | select(.title == \"Proposal $RUN\")][0].key")
+# $OTHER proposes a start over REST. Argument: start in UTC.
+propose() {
+    CODE=$(req -X POST "$BASE/events/$PROPOSAL_COPY/proposal" -H "$H_JSON" -H "$H_OTHER" \
+        -d "{\"date_start\": \"$1\", \"sequence\": 0}")
+    check_code "POST /proposal of $OTHER, $1" "$CODE" "200"
+}
+
+propose "2036-05-13T10:00:00Z"
+CODE=$(dav GET "${CAL_PATH}proposal.ics")
+check_contains "proposal read by the organizer over DAV" "$(unfold < "$TMPFILE" | grep "mailto:$OTHER")" \
+    'TO-ALL-PROPOSED-NEW-TIME="DTSTART:20360513T100000Z;STATUS:;"'
+check_equal "schedule tag of the organizer unchanged" "$(header schedule-tag)" "$TAG"
+CODE=$(put "${CAL_PATH}proposal.ics" "$PROPOSAL_ORG" -H "If-Schedule-Tag-Match: $TAG")
+check_code "PUT of the object without the proposal, on the schedule tag read before it" "$CODE" "204"
+check_equal "proposal kept" "$(proposal_read "$PROPOSAL_KEY" "$H_AUTH" "$OTHER")" "needs-action 2036-05-13T10:00:00.000Z"
+
+CODE=$(req -X POST "$BASE/events/$PROPOSAL_KEY/proposal/decline" -H "$H_JSON" -H "$H_AUTH" -d "{\"attendee\": \"$OTHER\"}")
+check_code "POST /proposal/decline by the organizer" "$CODE" "200"
+CODE=$(dav GET "${CAL_PATH}proposal.ics")
+check_not_contains "proposal gone from the object" "$(unfold < "$TMPFILE" | grep "mailto:$OTHER")" "TO-ALL-PROPOSED-NEW-TIME"
+
+propose "2036-05-13T11:00:00Z"
+CODE=$(req -X POST "$BASE/events/$PROPOSAL_KEY/proposal/accept" -H "$H_JSON" -H "$H_AUTH" -d "{\"attendee\": \"$OTHER\"}")
+check_code "POST /proposal/accept by the organizer" "$CODE" "200"
+CODE=$(req "$BASE/events/$PROPOSAL_KEY" -H "$H_AUTH")
+check_contains "event moved to the time proposed" "$(extract '.data.date_start')" "2036-05-13T11:00"
+check_equal "new revision" "$(extract '.data.sequence')" "1"
+CODE=$(dav GET "${CAL_PATH}proposal.ics")
+check_contains "answer of $OTHER asked again in the object" "$(unfold < "$TMPFILE" | grep "mailto:$OTHER")" "PARTSTAT=NEEDS-ACTION"
+check_not_contains "no proposal left in the object" "$(unfold < "$TMPFILE" | grep "mailto:$OTHER")" "TO-ALL-PROPOSED-NEW-TIME"
+CODE=$(req "$BASE/events/$PROPOSAL_COPY" -H "$H_OTHER")
+check_contains "copy of $OTHER moved" "$(extract '.data.date_start')" "2036-05-13T11:00"
+CODE=$(dav DELETE "${CAL_PATH}proposal.ics")
+check_code "DELETE of the event" "$CODE" "204"
+
+
+step "P3. New time proposed - one occurrence, by Apple Calendar"
+info "Apple Calendar proposes a time for one occurrence of a series by adding it to the copy (RECURRENCE-ID) with TO-ALL-PROPOSED-NEW-TIME: the organizer reads the proposal on that occurrence only."
+
+invite "Proposed series $RUN" "2036-06-02T08:00:00Z" "2036-06-02T09:00:00Z" '"recurrence_rule": {"frequency": "weekly", "count": 3}'
+PROPOSED_SERIES_KEY="$INVITED_KEY"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+check_code "GET of the copy of the series" "$CODE" "200"
+TAG=$(header schedule-tag)
+# The copy with the second occurrence added, as Apple Calendar writes it: the series moved to the slot, without its rule,
+# the answer of the user and the time it proposes
+unfold < "$TMPFILE" | awk -v user="$USER" '
+    /^END:VCALENDAR/ { next }
+    { print }
+    /^BEGIN:VEVENT/ { inside = 1 }
+    inside && !/^(BEGIN:VEVENT|END:VEVENT|RRULE|DTSTART|DTEND|ATTENDEE|RECURRENCE-ID)/ { kept = kept $0 "\n" }
+    inside && /^ATTENDEE/ && !index($0, "mailto:" user) { kept = kept $0 "\n" }
+    /^END:VEVENT/ { inside = 0 }
+    END {
+        printf "BEGIN:VEVENT\nRECURRENCE-ID:20360609T080000Z\nDTSTART:20360609T080000Z\nDTEND:20360609T090000Z\n%s", kept
+        print "ATTENDEE;CUTYPE=UNKNOWN;EMAIL=\"" user "\";PARTSTAT=TENTATIVE;ROLE=REQ-PARTICIPANT;TO-ALL-PROPOSED-NEW-TIME=\"DTSTART:20360609T100000Z;STATUS:;\":mailto:" user
+        print "END:VEVENT"
+        print "END:VCALENDAR"
+    }' > "$WORKDIR/occurrence-proposed.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/occurrence-proposed.ics" -H "If-Schedule-Tag-Match: $TAG" -A "$APPLE_UA")
+check_code "PUT of the copy with a new time for the second occurrence" "$CODE" "204"
+CODE=$(req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2036-06-01T00:00:00Z&end_date_time=2036-06-20T00:00:00Z" \
+    -H "$H_OTHER")
+check_lines "proposals read by the organizer, by occurrence" "$(body | jq -r --arg title "Proposed series $RUN" \
+    --arg user "$USER" '.data.events[] | select(.title == $title)
+    | .date_start[0:16] + " " + ([.attendees[] | select(.email == $user) | .proposed_date_start // "none"][0])')" \
+    "2036-06-02T08:00 none
+2036-06-09T08:00 2036-06-09T10:00:00.000Z
+2036-06-16T08:00 none"
+CODE=$(req -X DELETE "$BASE/events/$PROPOSED_SERIES_KEY" -H "$H_OTHER")
+check_code "DELETE /events of the series by the organizer" "$CODE" "200"
 
 
 step "62. Delete - test calendar"

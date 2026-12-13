@@ -312,7 +312,7 @@ def test_build_decline():
     assert event.attendance_status_for("bob@example.com") == AttendeeStatus.ACCEPTED
 
 
-# ========== Tests for ImipBuilder.build_counter ==========
+# ========== Tests for ImipBuilder.build_proposal ==========
 
 _PROPOSED = datetime(2026, 6, 1, 11, tzinfo=_UTC)
 
@@ -325,8 +325,8 @@ def _proposed(**kwargs):
     return _make_event(organizer=_organizer(), attendees=attendees, sequence=2, **kwargs)
 
 
-def test_build_counter():
-    msg = ImipBuilder.build_counter(_proposed(), _fake_user("bob@example.com"))
+def test_build_proposal():
+    msg = ImipBuilder.build_proposal(_proposed(), _fake_user("bob@example.com"))
     assert (msg.method, msg.from_email, msg.to_emails) == (ImipMethod.COUNTER, "bob@example.com", ["alice@example.com"])
     assert [a.email for a in msg.event.attendees] == ["bob@example.com"]
     assert (msg.event.date_start, msg.event.date_end, msg.event.sequence) == (
@@ -352,23 +352,55 @@ def test_build_counter():
         (_proposed(), "alice@example.com"),
     ],
 )
-def test_build_counter_none(event, user):
+def test_build_proposal_none(event, user):
     """Without a proposal, when the client of the attendee schedules, or for the organizer."""
-    assert ImipBuilder.build_counter(event, _fake_user(user)) is None
+    assert ImipBuilder.build_proposal(event, _fake_user(user)) is None
 
 
-def test_build_counter_after_the_last_date():
+def test_build_proposal_after_the_last_date():
     """A start proposed at the end of 9999 leaves no room for the duration of the event: no COUNTER, no error."""
     late = datetime(9999, 12, 31, 23, 59, tzinfo=_UTC)
     event = replace(_proposed(), attendees=[replace(_proposed().attendees[0], proposed_date_start=late)])
-    assert ImipBuilder.build_counter(event, _fake_user("bob@example.com")) is None
+    assert ImipBuilder.build_proposal(event, _fake_user("bob@example.com")) is None
 
 
-def test_build_counter_current_time_for_outlook():
+def test_build_proposal_current_time_for_outlook():
     """Outlook reads the DTSTART of a COUNTER as the time proposed only with the current one of the event
     (X-MS-OLK-ORIGINALSTART and X-MS-OLK-ORIGINALEND), else as the time of the event itself: no proposal to accept."""
-    msg = ImipBuilder.build_counter(_proposed(), _fake_user("bob@example.com"))
+    msg = ImipBuilder.build_proposal(_proposed(), _fake_user("bob@example.com"))
     lines = msg.ical_content.replace("\r\n ", "").splitlines()
     assert "DTSTART:20260601T110000Z" in lines
     assert "X-MS-OLK-ORIGINALSTART:20260601T090000Z" in lines
     assert "X-MS-OLK-ORIGINALEND:20260601T100000Z" in lines
+
+
+def test_build_proposal_decline():
+    msg = ImipBuilder.build_proposal_decline(_proposed(), "bob@example.com")
+    assert (msg.method, msg.from_email, msg.to_emails) == (
+        ImipMethod.DECLINECOUNTER,
+        "alice@example.com",
+        ["bob@example.com"],
+    )
+    assert [a.email for a in msg.event.attendees] == ["bob@example.com"]
+    assert "METHOD:DECLINECOUNTER" in msg.ical_content
+    assert "TO-ALL-PROPOSED-NEW-TIME" not in msg.ical_content
+
+
+def test_build_proposal_decline_none_without_the_attendee():
+    assert ImipBuilder.build_proposal_decline(_proposed(), "dave@example.com") is None
+
+
+def test_build_proposal_of_a_series_moves_its_exceptions():
+    """The occurrences a series excludes move with the start proposed, or they would exclude nothing."""
+    series = replace(_proposed(), recurrence_exceptions=[datetime(2026, 6, 8, 9, tzinfo=_UTC)])
+    msg = ImipBuilder.build_proposal(series, _fake_user("bob@example.com"))
+    assert msg.event.recurrence_exceptions == [datetime(2026, 6, 8, 11, tzinfo=_UTC)]
+
+
+def test_build_proposal_current_time_written_once():
+    """A copy holding the current time of another COUNTER among its kept properties gets the one of the event."""
+    event = replace(_proposed(), extra_properties={"X-MS-OLK-ORIGINALSTART": "20200101T000000Z"})
+    lines = ImipBuilder.build_proposal(event, _fake_user("bob@example.com")).ical_content.splitlines()
+    assert [line for line in lines if line.startswith("X-MS-OLK-ORIGINALSTART")] == [
+        "X-MS-OLK-ORIGINALSTART:20260601T090000Z"
+    ]

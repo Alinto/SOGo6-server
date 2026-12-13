@@ -9,7 +9,8 @@ from app.module.calendar.CalendarConst import (
     IMIP_TEXT_ALL_DAY,
     IMIP_TEXT_ATTENDEES_LABEL,
     IMIP_TEXT_CANCEL,
-    IMIP_TEXT_COUNTER,
+    IMIP_TEXT_PROPOSAL,
+    IMIP_TEXT_PROPOSAL_DECLINE,
     IMIP_TEXT_FILES_LABEL,
     IMIP_TEXT_FILES_LEFT_OUT_LABEL,
     IMIP_TEXT_ORGANIZER_LABEL,
@@ -31,7 +32,8 @@ _TEXT: dict[ImipMethod, str] = {
     ImipMethod.REQUEST: IMIP_TEXT_REQUEST,
     ImipMethod.REPLY: IMIP_TEXT_REPLY,
     ImipMethod.CANCEL: IMIP_TEXT_CANCEL,
-    ImipMethod.COUNTER: IMIP_TEXT_COUNTER,
+    ImipMethod.COUNTER: IMIP_TEXT_PROPOSAL,
+    ImipMethod.DECLINECOUNTER: IMIP_TEXT_PROPOSAL_DECLINE,
 }
 # The messages of an attendee, which carry its answer and name it as their only attendee
 _FROM_ATTENDEE: frozenset[ImipMethod] = frozenset({ImipMethod.REPLY, ImipMethod.COUNTER})

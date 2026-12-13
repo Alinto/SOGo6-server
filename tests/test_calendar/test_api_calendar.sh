@@ -123,6 +123,19 @@ TEST COVERAGE:
         g. Anyone in the domain, revocation, deletion of a shared calendar
         h. Files of the events (SF): shown and downloaded with an event shown whole, never with a masked or
            hidden one; written with modify on the class, not with respond-to
+  P   New time proposed (iTIP COUNTER, REST):
+        a. The attendee proposes (offset read in UTC), the organizer reads it and receives the COUNTER;
+           attendees sent back as read keep it
+        b. Refusals: the organizer proposing (S000642), the attendee answering (S000618), someone not invited (S000630)
+           a task (S000605)
+        c. Declined: removed on both sides, DECLINECOUNTER mailed, nothing left (S000643)
+        d. Accepted: the event moved, its duration kept, a new revision to confirm, nothing left (S000643)
+        e. A COUNTER received by mail records the answer and the start proposed
+        f. Accepted: the REQUEST of the new revision mailed again
+        g. A DECLINECOUNTER received by mail removes the proposal, one issued before the last answer does not
+        h. One occurrence of a series: proposed and accepted alone; an occurrence not detached holds none (S000643)
+        i. Delegates: proposing needs respond-to, accepting modify; view-all refused (S000620)
+  R   Bodies the database cannot store: a NUL character, a UID over 512 characters (422 S000611)
 EOF
     exit 0
 }
@@ -298,6 +311,10 @@ check_error_code() {
     local label="$1" want="$2"
     local got; got=$(body | jq -r '.error_code // empty')
     [ "$got" = "$want" ] && ok "$label ($want)" || fail "$label - expected error_code $want, got '$got'"
+}
+check_equal() {
+    local label="$1" got="$2" want="$3"
+    [ "$got" = "$want" ] && ok "$label = '$want'" || fail "$label - expected '$want', got '$got'"
 }
 
 if ! command -v jq &>/dev/null; then
@@ -4003,6 +4020,284 @@ CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_3")
 [ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "no longer offered through anyone" || fail "still offered through anyone"
 CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
 check_code "GET share of the deleted calendar" "$CODE" "404"
+
+
+step "P1. New time proposed - LOGIN_2 proposes another start"
+info "LOGIN_1 invites LOGIN_2; LOGIN_2 proposes a start sent with an offset (+02:00), stored in UTC, its answer unchanged.
+  The organizer reads the proposal on the attendee and receives the COUNTER by mail."
+
+PROP_RUN=$(date +%s)
+PROP_TITLE="Proposal $PROP_RUN"
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{
+        \"title\": \"$PROP_TITLE\",
+        \"date_start\": \"2037-08-20T09:00:00Z\",
+        \"date_end\":   \"2037-08-20T10:00:00Z\",
+        \"attendees\": [{\"email\": \"$LOGIN_2\", \"status\": \"needs-action\"}]
+    }")
+check_code "POST /events (proposal fixture)" "$CODE" "201"
+PROP_KEY_L1=$(extract '.data.key')
+PROP_UID=$(extract '.data.uid')
+CODE=$(req "$BASE/events?start_date_time=2037-08-20T00:00:00Z&end_date_time=2037-08-20T23:59:59Z" -H "$H_AUTH_2")
+PROP_KEY_L2=$(body | jq -r --arg uid "$PROP_UID" '[.data.events[] | select(.uid == $uid)][0].key // empty')
+[ -n "$PROP_KEY_L2" ] && ok "LOGIN_2 holds its copy ($PROP_KEY_L2)" || fail "LOGIN_2 has no copy of the proposal fixture"
+
+# The answer and the start proposed of LOGIN_2, read on an event by its key: "<status> <proposed_date_start>"
+proposal_of() {
+    req "$BASE/events/$2" -H "$1" >/dev/null
+    body | jq -r --arg m "$LOGIN_2" '[.data.attendees[] | select(.email == $m)][0] | "\(.status) \(.proposed_date_start // "none")"'
+}
+
+CODE=$(req -X POST "$BASE/events/$PROP_KEY_L2/proposal" -H "$H_JSON" -H "$H_AUTH_2" \
+    -d '{"date_start": "2037-08-20T13:00:00+02:00", "sequence": 0}')
+check_code  "POST /proposal (LOGIN_2)" "$CODE" "200"
+check_error "POST /proposal error_code"
+check_equal "the start proposed, in UTC, the answer unchanged" "$(proposal_of "$H_AUTH_2" "$PROP_KEY_L2")" \
+    "needs-action 2037-08-20T11:00:00.000Z"
+check_equal "the organizer reads the proposal" "$(proposal_of "$H_AUTH" "$PROP_KEY_L1")" \
+    "needs-action 2037-08-20T11:00:00.000Z"
+if open_mail_by_subject "$H_AUTH" "New time proposed: $PROP_TITLE" >/dev/null; then
+    ok "LOGIN_1 received the COUNTER"
+else
+    fail "LOGIN_1 never received the COUNTER"
+fi
+
+# A client sends back the attendees it read, the proposal among them: ignored, never a 422
+ATTENDEES_READ=$(req "$BASE/events/$PROP_KEY_L1" -H "$H_AUTH" >/dev/null; body | jq -c '{attendees: .data.attendees}')
+CODE=$(req -X PATCH "$BASE/events/$PROP_KEY_L1" -H "$H_JSON" -H "$H_AUTH" -d "$ATTENDEES_READ")
+check_code "PATCH the attendees as read, the proposal among them" "$CODE" "200"
+check_equal "the proposal stays after the PATCH of the organizer" "$(proposal_of "$H_AUTH" "$PROP_KEY_L1")" \
+    "needs-action 2037-08-20T11:00:00.000Z"
+
+
+step "P2. New time proposed - refusals"
+info "The organizer cannot propose on its own event; an attendee cannot accept nor decline; nobody answers for someone not invited. A task holds no time proposed (S000605)."
+
+CODE=$(req -X POST "$BASE/events/$PROP_KEY_L1/proposal" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"date_start": "2037-08-20T11:00:00Z", "sequence": 0}')
+check_code "POST /proposal by the organizer" "$CODE" "403"
+check_error_code "POST /proposal by the organizer error_code" "S000642"
+for answer in accept decline; do
+    CODE=$(req -X POST "$BASE/events/$PROP_KEY_L2/proposal/$answer" -H "$H_JSON" -H "$H_AUTH_2" \
+        -d "{\"attendee\": \"$LOGIN_2\"}")
+    check_code "POST /proposal/$answer by the attendee" "$CODE" "403"
+    check_error_code "POST /proposal/$answer by the attendee error_code" "S000618"
+    CODE=$(req -X POST "$BASE/events/$PROP_KEY_L1/proposal/$answer" -H "$H_JSON" -H "$H_AUTH" \
+        -d "{\"attendee\": \"$LOGIN_3\"}")
+    check_code "POST /proposal/$answer for someone not invited" "$CODE" "403"
+    check_error_code "POST /proposal/$answer for someone not invited error_code" "S000630"
+done
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/tasks" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{\"title\": \"Proposed task $PROP_RUN\", \"date_due\": \"2037-08-20T17:00:00Z\"}")
+check_code "POST /tasks (proposal fixture)" "$CODE" "201"
+PROP_TASK=$(extract '.data.key')
+CODE=$(req -X POST "$BASE/events/$PROP_TASK/proposal" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"date_start": "2037-08-20T11:00:00Z", "sequence": 0}')
+check_code "POST /proposal on a task" "$CODE" "404"
+check_error_code "POST /proposal on a task error_code" "S000605"
+CODE=$(req -X POST "$BASE/events/$PROP_TASK/proposal/accept" -H "$H_JSON" -H "$H_AUTH" -d "{\"attendee\": \"$LOGIN_2\"}")
+check_code "POST /proposal/accept on a task" "$CODE" "404"
+check_error_code "POST /proposal/accept on a task error_code" "S000605"
+req -X DELETE "$BASE/tasks/$PROP_TASK" -H "$H_AUTH" > /dev/null
+
+
+step "P3. New time proposed - LOGIN_1 declines"
+info "The proposal is removed on both sides, the answer kept; LOGIN_2 receives the DECLINECOUNTER. Nothing left to decline then."
+
+CODE=$(req -X POST "$BASE/events/$PROP_KEY_L1/proposal/decline" -H "$H_JSON" -H "$H_AUTH" -d "{\"attendee\": \"$LOGIN_2\"}")
+check_code  "POST /proposal/decline" "$CODE" "200"
+check_error "POST /proposal/decline error_code"
+check_equal "no proposal left for the organizer" "$(proposal_of "$H_AUTH" "$PROP_KEY_L1")" "needs-action none"
+check_equal "no proposal left on the copy of LOGIN_2" "$(proposal_of "$H_AUTH_2" "$PROP_KEY_L2")" "needs-action none"
+if open_mail_by_subject "$H_AUTH_2" "New time declined: $PROP_TITLE" >/dev/null; then
+    ok "LOGIN_2 received the DECLINECOUNTER"
+else
+    fail "LOGIN_2 never received the DECLINECOUNTER"
+fi
+CODE=$(req -X POST "$BASE/events/$PROP_KEY_L1/proposal/decline" -H "$H_JSON" -H "$H_AUTH" -d "{\"attendee\": \"$LOGIN_2\"}")
+check_code "POST /proposal/decline, nothing proposed" "$CODE" "404"
+check_error_code "POST /proposal/decline, nothing proposed error_code" "S000643"
+
+
+step "P4. New time proposed - LOGIN_1 accepts"
+info "LOGIN_2 proposes 12:00; accepted, the event moves there with its duration, a new revision whose answers are to confirm again."
+
+CODE=$(req -X POST "$BASE/events/$PROP_KEY_L2/proposal" -H "$H_JSON" -H "$H_AUTH_2" \
+    -d '{"date_start": "2037-08-20T12:00:00Z", "sequence": 0}')
+check_code "POST /proposal 12:00 (LOGIN_2)" "$CODE" "200"
+CODE=$(req -X POST "$BASE/events/$PROP_KEY_L1/proposal/accept" -H "$H_JSON" -H "$H_AUTH" -d "{\"attendee\": \"$LOGIN_2\"}")
+check_code  "POST /proposal/accept" "$CODE" "200"
+check_error "POST /proposal/accept error_code"
+check_field ".data.date_start" "2037-08-20T12:00:00.000Z"
+check_field ".data.date_end" "2037-08-20T13:00:00.000Z"
+check_field ".data.sequence" "1"
+check_equal "the answer to confirm again, the proposal dropped" "$(proposal_of "$H_AUTH" "$PROP_KEY_L1")" "needs-action none"
+CODE=$(req "$BASE/events/$PROP_KEY_L2" -H "$H_AUTH_2")
+check_field ".data.date_start" "2037-08-20T12:00:00.000Z"
+CODE=$(req -X POST "$BASE/events/$PROP_KEY_L1/proposal/accept" -H "$H_JSON" -H "$H_AUTH" -d "{\"attendee\": \"$LOGIN_2\"}")
+check_code "POST /proposal/accept, nothing proposed" "$CODE" "404"
+check_error_code "POST /proposal/accept, nothing proposed error_code" "S000643"
+
+
+step "P5. New time proposed - COUNTER received by mail"
+info "A COUNTER of LOGIN_2 opened by LOGIN_1 records its answer and the start it proposes, its DTSTART."
+
+SUBJ="Counter $PROP_RUN"
+send_imip_mail "$LOGIN_2" "$LOGIN_1" "$SUBJ" \
+    "$(printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//SOGo tests//EN\r\nMETHOD:COUNTER\r\nBEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:%s\r\nDTSTART:20370820T150000Z\r\nDTEND:20370820T160000Z\r\nSEQUENCE:1\r\nORGANIZER:mailto:%s\r\nATTENDEE;PARTSTAT=TENTATIVE:mailto:%s\r\nEND:VEVENT\r\nEND:VCALENDAR' \
+        "$PROP_UID" "$(date -u +%Y%m%dT%H%M%SZ)" "$LOGIN_1" "$LOGIN_2")"
+if open_mail_by_subject "$H_AUTH" "$SUBJ" >/dev/null; then
+    check_equal "the COUNTER received recorded" "$(proposal_of "$H_AUTH" "$PROP_KEY_L1")" "tentative 2037-08-20T15:00:00.000Z"
+else
+    fail "the COUNTER never reached the organizer INBOX"
+fi
+
+
+step "P6. New time proposed - the invitation sent again once accepted"
+info "Accepting moves the event: a new revision, whose REQUEST reaches LOGIN_2 again (a second 'Invitation' mail)."
+
+# Waits until a user holds at least a number of mails of a subject in its INBOX, then echoes how many it holds.
+# Arguments: authorization header, subject, number awaited.
+mails_of() {
+    local auth="$1" wanted="$2" awaited="$3" count=0 i
+    for i in $(seq 1 15); do
+        req "$BASE/mailboxes/0/folders/INBOX/mails?sort_by=date&sort_order=desc&page_size=100&fields=contents&fields_action=exclude" \
+            -H "$auth" >/dev/null
+        count=$(body | jq -r --arg s "$wanted" '[.data[]? | select(.subject == $s)] | length')
+        [ "$count" -ge "$awaited" ] && break
+        sleep 1
+    done
+    echo "$count"
+}
+check_equal "invitations received by LOGIN_2, sent at the creation and once accepted" \
+    "$(mails_of "$H_AUTH_2" "Invitation: $PROP_TITLE" 2)" "2"
+
+
+step "P7. New time proposed - DECLINECOUNTER received by mail"
+info "LOGIN_2 opens a DECLINECOUNTER of LOGIN_1: one issued before its last answer declines an older proposal and leaves the current one; a current one removes it."
+
+# A DECLINECOUNTER of LOGIN_1 for the proposal fixture. Argument: its DTSTAMP.
+declinecounter_ics() {
+    printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//SOGo tests//EN\r\nMETHOD:DECLINECOUNTER\r\nBEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:%s\r\nDTSTART:20370820T120000Z\r\nSEQUENCE:1\r\nORGANIZER:mailto:%s\r\nATTENDEE:mailto:%s\r\nEND:VEVENT\r\nEND:VCALENDAR' \
+        "$PROP_UID" "$1" "$LOGIN_1" "$LOGIN_2"
+}
+check_equal "the proposal of LOGIN_2 on its copy" "$(proposal_of "$H_AUTH_2" "$PROP_KEY_L2")" "tentative 2037-08-20T15:00:00.000Z"
+SUBJ="Declined late $PROP_RUN"
+send_imip_mail "$LOGIN_1" "$LOGIN_2" "$SUBJ" "$(declinecounter_ics 20200101T000000Z)"
+if open_mail_by_subject "$H_AUTH_2" "$SUBJ" >/dev/null; then
+    check_equal "a decline issued before the last answer leaves the proposal" \
+        "$(proposal_of "$H_AUTH_2" "$PROP_KEY_L2")" "tentative 2037-08-20T15:00:00.000Z"
+else
+    fail "the late DECLINECOUNTER never reached the INBOX of LOGIN_2"
+fi
+SUBJ="Declined $PROP_RUN"
+send_imip_mail "$LOGIN_1" "$LOGIN_2" "$SUBJ" "$(declinecounter_ics "$(date -u +%Y%m%dT%H%M%SZ)")"
+if open_mail_by_subject "$H_AUTH_2" "$SUBJ" >/dev/null; then
+    check_equal "the DECLINECOUNTER removes the proposal, the answer kept" \
+        "$(proposal_of "$H_AUTH_2" "$PROP_KEY_L2")" "tentative none"
+else
+    fail "the DECLINECOUNTER never reached the INBOX of LOGIN_2"
+fi
+
+
+step "P8. New time proposed - one occurrence of a series"
+info "LOGIN_2 proposes a time for the second occurrence of a weekly series only (recurrence_id): accepted, that occurrence moves alone. An occurrence not detached holds no proposal (S000643)."
+
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{
+        \"title\": \"Proposed series $PROP_RUN\",
+        \"date_start\": \"2038-02-01T09:00:00Z\",
+        \"date_end\":   \"2038-02-01T10:00:00Z\",
+        \"recurrence_rule\": {\"frequency\": \"weekly\", \"count\": 3},
+        \"attendees\": [{\"email\": \"$LOGIN_2\", \"status\": \"needs-action\"}]
+    }")
+check_code "POST /events (series fixture)" "$CODE" "201"
+PROP_S_KEY_L1=$(extract '.data.key')
+PROP_S_UID=$(extract '.data.uid')
+CODE=$(req "$BASE/events?start_date_time=2038-02-01T00:00:00Z&end_date_time=2038-02-02T00:00:00Z" -H "$H_AUTH_2")
+PROP_S_KEY_L2=$(body | jq -r --arg uid "$PROP_S_UID" '[.data.events[] | select(.uid == $uid)][0].key // empty')
+CODE=$(req -X POST "$BASE/events/$PROP_S_KEY_L2/proposal" -H "$H_JSON" -H "$H_AUTH_2" \
+    -d '{"date_start": "2038-02-08T11:00:00Z", "sequence": 0, "recurrence_id": "2038-02-08T09:00:00Z"}')
+check_code  "POST /proposal for the second occurrence" "$CODE" "200"
+check_error "POST /proposal for the second occurrence error_code"
+CODE=$(req -X POST "$BASE/events/$PROP_S_KEY_L1/proposal/accept" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{\"attendee\": \"$LOGIN_2\", \"recurrence_id\": \"2038-02-08T09:00:00Z\"}")
+check_code  "POST /proposal/accept for the second occurrence" "$CODE" "200"
+check_error "POST /proposal/accept for the second occurrence error_code"
+CODE=$(req "$BASE/events?start_date_time=2038-02-01T00:00:00Z&end_date_time=2038-02-20T00:00:00Z" -H "$H_AUTH")
+check_equal "only the second occurrence moved" \
+    "$(body | jq -r --arg uid "$PROP_S_UID" '[.data.events[] | select(.uid == $uid) | .date_start[0:16]] | sort | join(" ")')" \
+    "2038-02-01T09:00 2038-02-08T11:00 2038-02-15T09:00"
+CODE=$(req -X POST "$BASE/events/$PROP_S_KEY_L1/proposal/accept" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{\"attendee\": \"$LOGIN_2\", \"recurrence_id\": \"2038-02-15T09:00:00Z\"}")
+check_code "POST /proposal/accept for an occurrence not detached" "$CODE" "404"
+check_error_code "POST /proposal/accept for an occurrence not detached error_code" "S000643"
+
+
+step "P9. New time proposed - delegates"
+info "LOGIN_1 shares a calendar with LOGIN_2: proposing for LOGIN_1 needs respond-to, accepting for it needs modify; with view-all only, both are refused (S000620)."
+
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_AUTH" -d '{"name": "Proposal delegates"}')
+check_code "POST /calendars (Proposal delegates)" "$CODE" "201"
+PROP_ACL_CAL=$(extract '.data.key')
+# An invitation LOGIN_3 sent to LOGIN_1, stored in the shared calendar, for proposing as LOGIN_1
+CODE=$(req -X POST "$BASE/calendars/$PROP_ACL_CAL/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{\"title\": \"Delegated proposal $PROP_RUN\", \"date_start\": \"2038-02-22T09:00:00Z\", \"date_end\": \"2038-02-22T10:00:00Z\",
+         \"organizer\": {\"email\": \"$LOGIN_3\"}, \"attendees\": [{\"email\": \"$LOGIN_1\", \"status\": \"needs-action\"}]}")
+check_code "POST /events (an invitation of LOGIN_3 to LOGIN_1)" "$CODE" "201"
+PROP_ACL_INVITED=$(extract '.data.key')
+# An event LOGIN_1 organizes, LOGIN_3 proposing a time, for accepting as LOGIN_1
+CODE=$(req -X POST "$BASE/calendars/$PROP_ACL_CAL/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{\"title\": \"Delegated acceptance $PROP_RUN\", \"date_start\": \"2038-02-23T09:00:00Z\", \"date_end\": \"2038-02-23T10:00:00Z\",
+         \"attendees\": [{\"email\": \"$LOGIN_3\", \"status\": \"needs-action\"}]}")
+check_code "POST /events (organized by LOGIN_1, LOGIN_3 invited)" "$CODE" "201"
+PROP_ACL_ORGANIZED=$(extract '.data.key')
+PROP_ACL_UID=$(extract '.data.uid')
+CODE=$(req "$BASE/events?start_date_time=2038-02-23T00:00:00Z&end_date_time=2038-02-24T00:00:00Z" -H "$H_AUTH_3")
+PROP_ACL_COPY_L3=$(body | jq -r --arg uid "$PROP_ACL_UID" '[.data.events[] | select(.uid == $uid)][0].key // empty')
+CODE=$(req -X POST "$BASE/events/$PROP_ACL_COPY_L3/proposal" -H "$H_JSON" -H "$H_AUTH_3" \
+    -d '{"date_start": "2038-02-23T14:00:00Z", "sequence": 0}')
+check_code "POST /proposal of LOGIN_3" "$CODE" "200"
+
+CODE=$(acl_share "$PROP_ACL_CAL" view-all view-all view-all false false true)
+check_code "share view-all with LOGIN_2" "$CODE" "200"
+acl_as_2 "POST /proposal for LOGIN_1 with view-all" "403" POST "events/$PROP_ACL_INVITED/proposal" \
+    '{"date_start": "2038-02-22T14:00:00Z", "sequence": 0}'
+check_error_code "POST /proposal for LOGIN_1 with view-all error_code" "S000620"
+acl_as_2 "POST /proposal/accept for LOGIN_1 with view-all" "403" POST "events/$PROP_ACL_ORGANIZED/proposal/accept" \
+    "{\"attendee\": \"$LOGIN_3\"}"
+check_error_code "POST /proposal/accept for LOGIN_1 with view-all error_code" "S000620"
+
+CODE=$(acl_share "$PROP_ACL_CAL" respond-to respond-to respond-to false false true)
+check_code "share respond-to with LOGIN_2" "$CODE" "200"
+acl_as_2 "POST /proposal for LOGIN_1 with respond-to" "200" POST "events/$PROP_ACL_INVITED/proposal" \
+    '{"date_start": "2038-02-22T14:00:00Z", "sequence": 0}'
+check_equal "the proposal recorded on LOGIN_1" \
+    "$(body | jq -r --arg m "$LOGIN_1" '[.data.attendees[] | select(.email == $m)][0].proposed_date_start // empty')" \
+    "2038-02-22T14:00:00.000Z"
+acl_as_2 "POST /proposal/accept for LOGIN_1 with respond-to" "403" POST "events/$PROP_ACL_ORGANIZED/proposal/accept" \
+    "{\"attendee\": \"$LOGIN_3\"}"
+
+CODE=$(acl_share "$PROP_ACL_CAL" modify modify modify false false true)
+check_code "share modify with LOGIN_2" "$CODE" "200"
+acl_as_2 "POST /proposal/accept for LOGIN_1 with modify" "200" POST "events/$PROP_ACL_ORGANIZED/proposal/accept" \
+    "{\"attendee\": \"$LOGIN_3\"}"
+check_field ".data.date_start" "2038-02-23T14:00:00.000Z"
+req -X DELETE "$BASE/calendars/$PROP_ACL_CAL" -H "$H_AUTH" > /dev/null
+
+
+step "R1. Bodies the database cannot store"
+info "A NUL character in a JSON body (422 S000611) and a UID longer than 512 characters (422 S000611) are refused, no error 500."
+
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"title": "Nul \u0000 inside", "date_start": "2037-08-21T09:00:00Z", "date_end": "2037-08-21T10:00:00Z"}')
+check_code "POST /events with a NUL character" "$CODE" "422"
+check_error_code "POST /events with a NUL character error_code" "S000611"
+LONG_UID=$(printf 'u%.0s' $(seq 1 513))
+CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+    -d "{\"uid\": \"$LONG_UID\", \"title\": \"Long UID\", \"date_start\": \"2037-08-21T09:00:00Z\", \"date_end\": \"2037-08-21T10:00:00Z\"}")
+check_code "POST /events with a UID of 513 characters" "$CODE" "422"
+check_error_code "POST /events with a UID of 513 characters error_code" "S000611"
 
 
 step "67. Delete - LOGIN_2 and LOGIN_3 freebusy events and calendars"

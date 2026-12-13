@@ -750,3 +750,27 @@ def test_split_series_without_proposals():
     update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9), recurrence_range="THISANDFUTURE", title="Renamed")
     result = RecurrenceScopeProcessor.split_series(source, master, update)
     assert result.proposed_start_for("me@example.com") is None
+
+
+def test_split_series_answers_start_again():
+    """The new series starts again at revision 0: the answers keep their status, not the revision they answered, which
+    would have an answer to the new series refused as older."""
+    answered = CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED, reply_sequence=1,
+                           reply_dtstamp=_dt(2026, 6, 1, 8))
+    master = _make_event(recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"),
+                         attendees=[answered], sequence=1)
+    source = FakeSource()
+    source._events_by_uid[master.uid] = master
+    update = _merge_update(master,
+        recurrence_id=_dt(2026, 6, 3, 9),
+        recurrence_range="THISANDFUTURE",
+        date_start=_dt(2026, 6, 3, 9),
+        date_end=_dt(2026, 6, 3, 10),
+        title="Renamed Series",
+    )
+    result = RecurrenceScopeProcessor.split_series(source, master, update)
+    attendee = result.attendees[0]
+    assert (result.sequence, attendee.status, attendee.reply_sequence, attendee.reply_dtstamp) == (
+        0, AttendeeStatus.ACCEPTED, None, None
+    )
+    assert master.attendees[0].reply_sequence == 1

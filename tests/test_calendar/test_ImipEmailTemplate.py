@@ -106,3 +106,8 @@ def test_text_of_a_counter():
     lines = ImipEmailTemplate.text(message, title="Team sync").splitlines()
     assert lines[0] == "org@example.org proposes a new time (tentative): Team sync"
     assert not any(line.startswith("Attendees") for line in lines)
+
+
+def test_text_of_a_declinecounter():
+    lines = ImipEmailTemplate.text(_msg(ImipMethod.DECLINECOUNTER), title="Team sync").splitlines()
+    assert lines[0] == "org@example.org declined the new time proposed for: Team sync"

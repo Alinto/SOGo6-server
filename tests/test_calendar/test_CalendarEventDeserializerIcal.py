@@ -761,3 +761,19 @@ def test_parse_attendee_proposed_new_time_unreadable(value):
         )
     )
     assert event.attendees[0].proposed_date_start is None
+
+
+def test_parse_task_attendee_proposed_new_time_dropped():
+    """A task holds no time proposed: an attendee proposes one for an event only."""
+    task = CalEventDeserializerIcal().deserialize(
+        _component_ics(
+            "VTODO",
+            "DTSTART:20261213T163000Z",
+            "ORGANIZER:mailto:alice@example.org",
+            'ATTENDEE;PARTSTAT=TENTATIVE;TO-ALL-PROPOSED-NEW-TIME="DTSTART:20261213T173000Z;STATUS:;":mailto:bob@'
+            "example.org",
+        )
+    )
+    assert (task.component_type, task.attendees[0].email, task.attendees[0].proposed_date_start) == (
+        ComponentType.TASK, "bob@example.org", None
+    )

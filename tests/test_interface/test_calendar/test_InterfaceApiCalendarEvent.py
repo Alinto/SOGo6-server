@@ -401,3 +401,61 @@ def test_patch_event_answered_by_an_attendee_sends_reply():
     assert response["error_code"] == "S000000"
     build_reply.assert_called_once()
     inter._mail_outgoing.send_raw_message.assert_called_once()
+
+
+def test_propose_new_time_sends_counter():
+    proposing = CalAttendee(
+        email="user@example.com", status=AttendeeStatus.TENTATIVE, proposed_date_start=_dt(2026, 3, 1, 11)
+    )
+    module = MagicMock()
+    module.propose_new_time.return_value = _make_event(
+        organizer=CalOrganizer(email="bob@example.com"), attendees=[proposing]
+    )
+    inter = _build_interface(module)
+
+    response, _ = inter.propose_new_time("evt-key", {"date_start": _dt(2026, 3, 1, 11), "sequence": 0})
+
+    assert response["error_code"] == "S000000"
+    assert module.propose_new_time.call_args.kwargs["date_start"] == _dt(2026, 3, 1, 11)
+    inter._mail_outgoing.send_raw_message.assert_called_once()
+
+
+def test_propose_new_time_by_the_organizer():
+    module = MagicMock()
+    module.propose_new_time.side_effect = RequestException(error=err.ERROR_CALENDAR_PROPOSAL_BY_ORGANIZER)
+    inter = _build_interface(module)
+    response, _ = inter.propose_new_time("evt-key", {"date_start": _dt(2026, 3, 1, 11), "sequence": 0})
+    assert response["error_code"] == "S000642"
+    inter._mail_outgoing.send_raw_message.assert_not_called()
+
+
+def test_decline_new_time_sends_declinecounter():
+    module = MagicMock()
+    module.answer_proposal.return_value = _make_event(
+        organizer=CalOrganizer(email="user@example.com"), attendees=[CalAttendee(email="bob@example.com")]
+    )
+    inter = _build_interface(module)
+
+    response, _ = inter.decline_new_time("evt-key", {"attendee": "bob@example.com"})
+
+    assert response["error_code"] == "S000000"
+    assert module.answer_proposal.call_args.kwargs["attendee_email"] == "bob@example.com"
+    assert module.answer_proposal.call_args.kwargs["accept"] is False
+    inter._mail_outgoing.send_raw_message.assert_called_once()
+
+
+def test_accept_new_time_sends_request():
+    """The event moved is a new revision: its REQUEST goes to the attendees."""
+    module = MagicMock()
+    module.answer_proposal.return_value = _make_event(
+        organizer=CalOrganizer(email="user@example.com"), attendees=[CalAttendee(email="bob@example.com")], sequence=2
+    )
+    inter = _build_interface(module)
+    message = _imip_message(recipients=("bob@example.com",))
+    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
+        response, _ = inter.accept_new_time("evt-key", {"attendee": "bob@example.com"})
+
+    assert response["error_code"] == "S000000"
+    assert module.answer_proposal.call_args.kwargs["attendee_email"] == "bob@example.com"
+    assert module.answer_proposal.call_args.kwargs["accept"] is True
+    inter._mail_outgoing.send_raw_message.assert_called_once()

@@ -11,18 +11,19 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.manager.storage.ClientStorage import ClientStorage
 from app.module.calendar.imip.ImipFile import ImipFile
-from app.module.calendar.serializer.CalEventCounterSerializerIcal import CalEventCounterSerializerIcal
+from app.module.calendar.serializer.CalEventProposalSerializerIcal import CalEventProposalSerializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     from app.config.settings.DomainSettings import CalendarContactSettingsObj
     from app.module.calendar.source.CalendarSource import CalendarSource
     from app.module.calendar.source.CalendarSources import CalendarSources
+    from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.CalEventFile import CalEventFile
     from app.module.calendar.model.CalendarUser import CalendarUser
@@ -166,10 +167,10 @@ class ImipBuilder:
         return ImipBuilder.build_reply(declined, calendar_user)
 
     @staticmethod
-    def build_counter(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
+    def build_proposal(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
         """Build the METHOD:COUNTER of the start the owner of the copy proposes (RFC 5546 section 3.2.7): the event
-        moved to it, its duration kept, at the revision it answers, with the owner as its only attendee and its answer,
-        and its current time for Outlook (see CalEventCounterSerializerIcal).
+        moved to it with the occurrences it excludes, its duration kept, at the revision it answers, with the owner as
+        its only attendee and its answer, and its current time for Outlook (see CalEventProposalSerializerIcal).
         None on the conditions of build_reply, without a start proposed, or for one whose end would pass 9999.
 
         :param event: The copy of the attendee, its proposal on its line.
@@ -180,22 +181,52 @@ class ImipBuilder:
         proposed: datetime | None = event.proposed_start_for(calendar_user.owner.mail)
         if reply is None or proposed is None:
             return None
+        shift: timedelta = proposed - event.require_date_start
         try:
-            end: datetime | None = (
-                proposed + (event.date_end - event.require_date_start) if event.date_end is not None else None
-            )
+            end: datetime | None = event.date_end + shift if event.date_end is not None else None
+            # The occurrences a series excludes move with it, or they would exclude nothing
+            exceptions: list[datetime] = [exdate + shift for exdate in event.recurrence_exceptions]
         except OverflowError:
             logger_calendar.warning("No COUNTER for uid=%s: the time proposed ends after 9999", event.uid)
             return None
-        counter_event: CalEvent = dataclasses.replace(reply.event, date_start=proposed, date_end=end)
+        counter_event: CalEvent = dataclasses.replace(
+            reply.event, date_start=proposed, date_end=end, recurrence_exceptions=exceptions
+        )
         return ImipMessage(
             method=ImipMethod.COUNTER,
             event=counter_event,
             from_email=reply.from_email,
             to_emails=reply.to_emails,
-            ical_content=CalEventCounterSerializerIcal(
+            ical_content=CalEventProposalSerializerIcal(
                 date_start=event.require_date_start, date_end=event.date_end
             ).serialize(counter_event.without_schedule_agent()),
+        )
+
+    @staticmethod
+    def build_proposal_decline(event: CalEvent, attendee_email: str) -> ImipMessage | None:
+        """Build the METHOD:DECLINECOUNTER of the organizer declining the time attendee_email proposed (RFC 5546
+        section 3.2.8): the event as it stands, with that attendee only. None without organizer, for an attendee not
+        invited, the organizer itself, or one its own client schedules (SCHEDULE-AGENT, as for build_request).
+
+        :param event: The event of the organizer.
+        :param attendee_email: The attendee whose proposal is declined.
+        :return: The iMIP DECLINECOUNTER message, or None.
+        """
+        attendee: CalAttendee | None = event.attendee_for(attendee_email)
+        if (
+            event.organizer is None
+            or attendee is None
+            or attendee.email == event.organizer.email
+            or attendee.schedule_agent != ScheduleAgent.SERVER
+        ):
+            return None
+        declined: CalEvent = dataclasses.replace(event, attendees=[attendee])
+        return ImipMessage(
+            method=ImipMethod.DECLINECOUNTER,
+            event=declined,
+            from_email=event.organizer.email,
+            to_emails=[attendee.email],
+            ical_content=_events_serializer.build_imip([declined.without_schedule_agent()], "DECLINECOUNTER"),
         )
 
     def _components(self, calendar_user: CalendarUser, event_key: str) -> list[CalEvent]:

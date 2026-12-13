@@ -341,6 +341,84 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             logger_api.error("Invalid attendance status value for event %s: %s", event_key, exc)
             return create_api_base_response(None, ERROR_CALENDAR_JSON_PARSE_FAILED)
 
+    def propose_new_time(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Record the start the current user proposes for an event it is invited to, and send the organizer the
+        COUNTER (RFC 5546 section 3.2.7).
+
+        :param event_key: Opaque key of the event in the user's calendar.
+        :param body: Validated request body with ``date_start`` (UTC), ``sequence``, the event revision the client
+            was shown, and an optional ``recurrence_id``.
+        :return: API envelope with the updated event, plus HTTP status code.
+        """
+        try:
+            calendar_user: CalendarUser = self._event_user_for(event_key)
+            updated: CalEvent = self.module.propose_new_time(
+                calendar_user=calendar_user,
+                event_key=event_key,
+                date_start=body["date_start"],
+                sequence=body["sequence"],
+                recurrence_id=body.get("recurrence_id"),
+            )
+            imip_msg: ImipMessage | None = ImipBuilder.build_proposal(updated, calendar_user)
+            if imip_msg is not None:
+                ImipSender.send(self._mail_outgoing, imip_msg)
+            return create_api_base_response(self._event_serializer.serialize(updated))
+        except RequestException as ex:
+            logger_api.error("propose_new_time failed for user %s event %s: %s", self.user.uid, event_key, ex)
+            return create_api_base_response(None, ex.error)
+
+    def decline_new_time(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Decline the start an attendee proposed for an event the current user organizes, and send the attendee the
+        DECLINECOUNTER (RFC 5546 section 3.2.8).
+
+        :param event_key: Opaque key of the event in the user's calendar.
+        :param body: Validated request body with ``attendee``, the address of the attendee, and an optional
+            ``recurrence_id``.
+        :return: API envelope with the updated event, plus HTTP status code.
+        """
+        try:
+            updated: CalEvent = self.module.answer_proposal(
+                calendar_user=self._event_user_for(event_key),
+                event_key=event_key,
+                attendee_email=body["attendee"],
+                accept=False,
+                recurrence_id=body.get("recurrence_id"),
+            )
+            imip_msg: ImipMessage | None = ImipBuilder.build_proposal_decline(updated, body["attendee"])
+            if imip_msg is not None:
+                ImipSender.send(self._mail_outgoing, imip_msg)
+            return create_api_base_response(self._event_serializer.serialize(updated))
+        except RequestException as ex:
+            logger_api.error("decline_new_time failed for user %s event %s: %s", self.user.uid, event_key, ex)
+            return create_api_base_response(None, ex.error)
+
+    def accept_new_time(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Move an event the current user organizes to the start an attendee proposed, and send the attendees the
+        REQUEST of the new revision (RFC 5546 section 3.2.7).
+
+        :param event_key: Opaque key of the event in the user's calendar.
+        :param body: Validated request body with ``attendee``, the address of the attendee, and an optional
+            ``recurrence_id``.
+        :return: API envelope with the event moved, plus HTTP status code.
+        """
+        try:
+            calendar_user: CalendarUser = self._event_user_for(event_key)
+            updated: CalEvent = self.module.answer_proposal(
+                calendar_user=calendar_user,
+                event_key=event_key,
+                attendee_email=body["attendee"],
+                accept=True,
+                recurrence_id=body.get("recurrence_id"),
+            )
+            ImipSender.send_all(
+                self._mail_outgoing,
+                self.module.get_imip_builder().build_request(calendar_user, updated.require_key, self.settings),
+            )
+            return create_api_base_response(self._event_serializer.serialize(updated))
+        except RequestException as ex:
+            logger_api.error("accept_new_time failed for user %s event %s: %s", self.user.uid, event_key, ex)
+            return create_api_base_response(None, ex.error)
+
     def delete_event(self, event_key: str) -> tuple[dict[str, Any], int]:
         """Delete an event, sending an iMIP cancellation to attendees when the organizer deletes it."""
         try:

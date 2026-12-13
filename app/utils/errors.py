@@ -261,6 +261,8 @@ ERROR_CALENDAR_EVENT_FILE_NOT_FOUND          = E("S000636", "Event File Not Foun
 ERROR_CALENDAR_EVENT_FILES_TOO_MANY          = E("S000637", "Too Many Files In The Event", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_EVENT_FILE_GONE               = E("S000638", "Event File No Longer Stored", HTTPStatus.GONE)
 ERROR_CALENDAR_EVENT_FILE_UNKNOWN            = E("S000639", "Event File Cited Is Unknown", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_PROPOSAL_BY_ORGANIZER         = E("S000642", "The Organizer Cannot Propose A New Time", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_NO_PROPOSAL                   = E("S000643", "No New Time Proposed By This Attendee", HTTPStatus.NOT_FOUND)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)

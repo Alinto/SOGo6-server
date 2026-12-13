@@ -17,6 +17,7 @@ from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ShowAs import ShowAs
@@ -779,3 +780,108 @@ def test_process_imip_unknown_method_is_noop():
     assert source.updated == []
     assert source.deleted_uids == []
     assert source.inserted == []
+
+
+# ========== Tests for COUNTER and DECLINECOUNTER received ==========
+
+def test_counter_records_the_answer_and_the_proposal():
+    """A COUNTER carries the answer of the attendee, applied as a REPLY, and the start it proposes, its DTSTART."""
+    org_event = _make_event(organizer=_organizer(), attendees=[_attendee()])
+    source = _make_source(events=[org_event])
+    module = _build_module({"cal-key": source})
+    counter = _make_event(
+        organizer=_organizer(),
+        attendees=[_attendee(status=AttendeeStatus.TENTATIVE)],
+        date_start=_dt(2026, 6, 1, 11),
+        date_end=_dt(2026, 6, 1, 12),
+    )
+
+    result = module.process_imip(_fake_user(), _build_imip_bytes(counter, "COUNTER"), "attendee@example.com")
+
+    assert (result.attendees[0].status, result.proposed_start_for("attendee@example.com")) == (
+        AttendeeStatus.TENTATIVE,
+        _dt(2026, 6, 1, 11),
+    )
+    assert result.date_start == _dt(2026, 6, 1, 9)
+
+
+def test_counter_to_a_non_organizer_copy_is_ignored():
+    org_event = _make_event(organizer=_organizer("someone.else@example.com"), attendees=[_attendee()])
+    module = _build_module({"cal-key": _make_source(events=[org_event])})
+    counter = _make_event(organizer=_organizer("someone.else@example.com"), attendees=[_attendee()])
+
+    assert module.process_imip(_fake_user(), _build_imip_bytes(counter, "COUNTER"), "attendee@example.com") is None
+    assert org_event.proposed_start_for("attendee@example.com") is None
+
+
+def test_counter_from_a_stranger_is_rejected():
+    org_event = _make_event(organizer=_organizer(), attendees=[_attendee()])
+    module = _build_module({"cal-key": _make_source(events=[org_event])})
+    counter = _make_event(organizer=_organizer(), attendees=[_attendee("stranger@example.com")])
+
+    with pytest.raises(RequestException) as exc_info:
+        module.process_imip(_fake_user(), _build_imip_bytes(counter, "COUNTER"), "stranger@example.com")
+    assert exc_info.value.error == err.ERROR_CALENDAR_IMIP_REPLY_SENDER_MISMATCH
+
+
+def _proposing_copy():
+    proposing = dataclasses.replace(_attendee(status=AttendeeStatus.TENTATIVE), proposed_date_start=_dt(2026, 6, 1, 11))
+    return _make_event(organizer=_organizer(), attendees=[proposing])
+
+
+def test_declinecounter_drops_the_proposal():
+    copy = _proposing_copy()
+    source = _make_source(events=[copy])
+    module = _build_module({"cal-key": source})
+    declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
+
+    module.process_imip(_fake_user("attendee@example.com"), _build_imip_bytes(declined, "DECLINECOUNTER"),
+                        "organizer@example.com")
+
+    assert (copy.proposed_start_for("attendee@example.com"), copy.attendees[0].status) == (
+        None,
+        AttendeeStatus.TENTATIVE,
+    )
+    assert len(source.updated) == 1
+
+
+def test_declinecounter_from_another_sender_is_rejected():
+    copy = _proposing_copy()
+    module = _build_module({"cal-key": _make_source(events=[copy])})
+    declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
+
+    with pytest.raises(RequestException):
+        module.process_imip(_fake_user("attendee@example.com"), _build_imip_bytes(declined, "DECLINECOUNTER"),
+                            "stranger@example.com")
+    assert copy.proposed_start_for("attendee@example.com") == _dt(2026, 6, 1, 11)
+
+
+def test_declinecounter_older_than_the_last_answer_is_ignored():
+    """The attendee proposed again after the organizer declined: the decline opened late leaves the new proposal."""
+    copy = _proposing_copy()
+    # The new proposal is later than the decline, stamped with the time it is written
+    copy.attendees[0].reply_dtstamp = _dt(2099, 1, 1)
+    source = _make_source(events=[copy])
+    module = _build_module({"cal-key": source})
+    declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
+
+    module.process_imip(_fake_user("attendee@example.com"), _build_imip_bytes(declined, "DECLINECOUNTER"),
+                        "organizer@example.com")
+
+    assert copy.proposed_start_for("attendee@example.com") == _dt(2026, 6, 1, 11)
+
+
+def test_counter_for_a_task_is_ignored():
+    """A task holds no time proposed: a COUNTER for one changes nothing."""
+    org_task = _make_event(organizer=_organizer(), attendees=[_attendee()], component_type=ComponentType.TASK)
+    source = _make_source(events=[org_task])
+    module = _build_module({"cal-key": source})
+    counter = _make_event(
+        organizer=_organizer(),
+        attendees=[_attendee(status=AttendeeStatus.TENTATIVE)],
+        date_start=_dt(2026, 6, 1, 11),
+        date_end=_dt(2026, 6, 1, 12),
+    )
+
+    assert module.process_imip(_fake_user(), _build_imip_bytes(counter, "COUNTER"), "attendee@example.com") is None
+    assert source.updated == []

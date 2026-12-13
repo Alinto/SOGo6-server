@@ -359,3 +359,40 @@ def test_partial_date_fields_none_when_missing(deserializer):
     event = deserializer.deserialize({"title": "X"})
     assert event.date_start is None
     assert event.date_end is None
+
+
+def test_update_keeps_the_reply_couple_of_the_attendees():
+    """A client sends back the attendees it read, without the revision and the date of their last answer, which the
+    API never serves: they are the stored ones, or the PATCH would be a new revision of the organizer and a change of
+    its content for an attendee."""
+    answered = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    origin = CalEvent(
+        uid="u", title="T",
+        date_start=datetime(2037, 8, 20, 9, tzinfo=timezone.utc),
+        date_end=datetime(2037, 8, 20, 10, tzinfo=timezone.utc),
+        organizer=CalOrganizer(email="alice@example.org"),
+        attendees=[CalAttendee(email="bob@example.org", reply_sequence=0, reply_dtstamp=answered)],
+    )
+    merged = CalEventDeserializerDict().deserialize_with_update(
+        origin, {"attendees": [{"email": "bob@example.org", "status": "needs-action"}]}
+    )
+    assert (merged.attendees[0].reply_sequence, merged.attendees[0].reply_dtstamp) == (0, answered)
+    assert not origin.has_revision_changes(merged)
+
+
+@pytest.mark.parametrize("status, proposed", [("tentative", True), ("accepted", False)])
+def test_update_keeps_the_proposal_of_an_attendee_answer_unchanged(status, proposed):
+    """An attendee sending back the attendees it read, which the API serves with their proposal but never reads, keeps
+    its own proposal; a new answer replaces it."""
+    start = datetime(2037, 8, 20, 11, tzinfo=timezone.utc)
+    origin = CalEvent(
+        uid="u", title="T",
+        date_start=datetime(2037, 8, 20, 9, tzinfo=timezone.utc),
+        date_end=datetime(2037, 8, 20, 10, tzinfo=timezone.utc),
+        organizer=CalOrganizer(email="alice@example.org"),
+        attendees=[CalAttendee(email="bob@example.org", status=AttendeeStatus.TENTATIVE, proposed_date_start=start)],
+    )
+    merged = CalEventDeserializerDict().deserialize_with_update(
+        origin, {"attendees": [{"email": "bob@example.org", "status": status}]}
+    )
+    assert merged.attendees[0].proposed_date_start == (start if proposed else None)

@@ -936,7 +936,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         mail: str = calendar_user.owner.mail
         proposed: datetime | None = written.proposed_start_for(mail)
         if proposed is not None and proposed != stored.proposed_start_for(mail):
-            return ImipBuilder.build_counter(written, calendar_user)
+            return ImipBuilder.build_proposal(written, calendar_user)
         if written.attendance_status_for(mail) == stored.attendance_status_for(mail):
             return None
         return ImipBuilder.build_reply(written, calendar_user)

@@ -13,7 +13,9 @@ keys are rejected (Marshmallow default), which also matches the mail API.
 """
 from __future__ import annotations
 
-from marshmallow import Schema, fields, validate
+from typing import Any
+
+from marshmallow import Schema, fields, pre_load, validate
 
 from app.module.calendar.model.enums.AttendeeRole import AttendeeRole
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
@@ -54,6 +56,24 @@ class AttendeeSchema(Schema):
     delegated_to = fields.String(allow_none=True)
     sent_by = fields.String(allow_none=True)
     dir_ref = fields.String(allow_none=True)
+
+    @pre_load
+    def drop_proposal(self, data: Any, **kwargs: Any) -> Any:  # pylint: disable=unused-argument
+        """Ignore the start the attendee proposes, which the responses serve (see AttendeeResponseSchema): a client
+        sends back the attendees it read, and the proposal is recorded with the answer of the attendee only."""
+        if isinstance(data, dict):
+            return {name: value for name, value in data.items() if name != "proposed_date_start"}
+        return data
+
+
+class AttendeeResponseSchema(AttendeeSchema):
+    """Event attendee in API responses, with what the server records from its answers."""
+
+    proposed_date_start = fields.String(
+        allow_none=True,
+        metadata={"description": "ISO 8601 UTC: the start the attendee proposes instead (iTIP COUNTER), recorded "
+                                 "with its answer, dropped when the event moves or the organizer declines it."},
+    )
 
 
 class ReminderSchema(Schema):

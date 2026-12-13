@@ -767,6 +767,9 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         pct_val = vtodo.get("percent-complete")
         percent_complete = int(str(pct_val)) if pct_val is not None else None
         completed_at: datetime | None = self._parse_utc_prop(vtodo, "completed")
+        # A task holds no time proposed: an attendee proposes one for an event only
+        for attendee in parts.attendees:
+            attendee.proposed_date_start = None
 
         return CalEvent(
             uid=text.uid,

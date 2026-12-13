@@ -15,6 +15,7 @@ from app.api.v1.calendar.schemas.calendar import (
 from app.api.v1.calendar.schemas.event import (
     CalendarEventCreateSchema, CalendarEventQueryArgsSchema, CalendarEventSchema,
 )
+from app.api.v1.calendar.schemas.event import CalendarEventPatchSchema, ProposalSchema
 from app.api.v1.calendar.schemas.freebusy import FreeBusyRequestSchema
 
 _UTC = timezone.utc
@@ -129,3 +130,23 @@ def test_event_files_are_never_loaded():
         CalendarEventCreateSchema().load(
             {"title": "T", "date_start": "2026-01-01T09:00:00Z", "date_end": "2026-01-01T10:00:00Z", "files": []}
         )
+
+
+def test_counter_date_start_in_utc():
+    """A start sent with an offset reaches the calendar module in UTC."""
+    body = ProposalSchema().load({"date_start": "2026-12-13T19:00:00+01:00", "sequence": 0})
+    assert (body["date_start"].utcoffset(), body["date_start"].hour) == (timezone.utc.utcoffset(None), 18)
+
+
+def test_attendees_sent_back_with_their_proposal():
+    """A client sends back the attendees it read, the start one proposes included: ignored, never refused."""
+    body = CalendarEventPatchSchema().load(
+        {"attendees": [{"email": "bob@example.org", "proposed_date_start": "2026-12-13T18:00:00.000Z"}]}
+    )
+    assert body["attendees"] == [{"email": "bob@example.org"}]
+
+
+def test_counter_date_start_after_the_last_date():
+    """A start that passes 9999 once in UTC is refused as invalid, not a server error."""
+    with pytest.raises(ValidationError):
+        ProposalSchema().load({"date_start": "9999-12-31T23:59:59-05:00", "sequence": 0})

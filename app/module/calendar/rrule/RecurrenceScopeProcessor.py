@@ -347,6 +347,11 @@ class RecurrenceScopeProcessor:
             uid_parent_split=original.uid,
         )
         new_master.normalize_all_day()
+        # A new series starts again at revision 0: the revision answered in the series cut would have an answer to the
+        # new one refused as older
+        for attendee in new_master.attendees:
+            attendee.reply_sequence = None
+            attendee.reply_dtstamp = None
 
         # A reschedule (moved off the split slot, or recurrence/timezone/all-day changed) invalidates
         # prior replies on the affected occurrences (RFC 5546 2.1.4).

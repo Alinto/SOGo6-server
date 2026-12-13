@@ -25,6 +25,45 @@ class AttendanceProcessor:
     """
 
     @staticmethod
+    def drop_proposal(
+        source: CalendarSource, event: CalEvent, attendee_email: str, recurrence_id: datetime | None = None,
+        declined_at: datetime | None = None,
+    ) -> CalEvent | None:
+        """Remove the start attendee_email proposes on the targeted event, its answer kept, and mirror it to the local
+        copies: the organizer declines it (iTIP DECLINECOUNTER, RFC 5546 section 3.2.8).
+
+        :param source: Source holding the event.
+        :param event: Master event of the series, or the standalone event.
+        :param attendee_email: Address of the attendee whose proposal is removed.
+        :param recurrence_id: When set, target that detached occurrence; the series when it is not detached.
+        :param declined_at: When the decline was issued, the DTSTAMP of a DECLINECOUNTER received or the time the
+            organizer declines: one issued before the last answer of the attendee declines an older proposal, and
+            removes nothing. Recorded as the date of that answer, so that a message of the attendee issued before the
+            decline, its COUNTER opened late, is out of order.
+        :return: The targeted event, or None when there is nothing to remove.
+        :raises RequestException: ERROR_CALENDAR_NOT_ATTENDEE when attendee_email is absent from the event.
+        """
+        target: CalEvent = event
+        if recurrence_id is not None:
+            target = source.get_event_by_recurrence_id(event.require_uid, recurrence_id) or event
+        attendee: CalAttendee | None = target.attendee_for(attendee_email)
+        if attendee is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_ATTENDEE)
+        if attendee.proposed_date_start is None:
+            return None
+        if declined_at is not None and attendee.reply_dtstamp is not None and declined_at < attendee.reply_dtstamp:
+            logger_calendar.info(
+                "Decline of an older proposal for uid=%s attendee=%s - ignored", target.uid, attendee_email
+            )
+            return None
+        attendee.proposed_date_start = None
+        if declined_at is not None:
+            attendee.reply_dtstamp = declined_at
+        source.update_event_or_fail(target, "removing a proposed time")
+        source.propagate_partstat_to_copies(event=target, attendee_email=attendee_email, status=attendee.status)
+        return target
+
+    @staticmethod
     def apply_response(
         source: CalendarSource,
         event: CalEvent,

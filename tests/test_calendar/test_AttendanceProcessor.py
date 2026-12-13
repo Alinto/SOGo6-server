@@ -345,3 +345,38 @@ def test_apply_response_records_proposal():
         incoming_dtstamp=_dt(2037, 6, 1, 9), incoming_sequence=0, proposed_date_start=proposed,
     )
     assert len(source.updated) == 1
+
+
+def test_drop_proposal():
+    proposing = dataclasses.replace(_attendee(status=AttendeeStatus.TENTATIVE), proposed_date_start=_dt(2037, 6, 1, 11))
+    event = _make_event(attendees=[proposing])
+    source = _source()
+
+    result = AttendanceProcessor.drop_proposal(source=source, event=event, attendee_email="bob@example.com")
+
+    assert (result.proposed_start_for("bob@example.com"), result.attendees[0].status) == (
+        None,
+        AttendeeStatus.TENTATIVE,
+    )
+    assert source.propagated == [("evt-key", "bob@example.com", AttendeeStatus.TENTATIVE)]
+    # Nothing proposed any more: nothing written
+    AttendanceProcessor.drop_proposal(source=source, event=result, attendee_email="bob@example.com")
+    assert len(source.updated) == 1
+
+
+def test_drop_proposal_dates_the_decline():
+    """A COUNTER of the attendee issued before the decline, opened later, does not record the proposal again."""
+    proposing = dataclasses.replace(_attendee(status=AttendeeStatus.TENTATIVE), proposed_date_start=_dt(2037, 6, 1, 11),
+                                    reply_sequence=0, reply_dtstamp=_dt(2037, 5, 1))
+    event = _make_event(attendees=[proposing])
+    source = _source()
+    AttendanceProcessor.drop_proposal(
+        source=source, event=event, attendee_email="bob@example.com", declined_at=_dt(2037, 5, 3)
+    )
+
+    late = AttendanceProcessor.apply_response(
+        source=source, event=event, attendee_email="bob@example.com", status=AttendeeStatus.TENTATIVE,
+        incoming_dtstamp=_dt(2037, 5, 2), incoming_sequence=0, proposed_date_start=_dt(2037, 6, 1, 11),
+    )
+
+    assert (late, event.proposed_start_for("bob@example.com")) == (None, None)
