@@ -31,6 +31,9 @@ MAX_EVENT_ALL_DAY_DURATION_HOURS: int = 14 * 24
 MAX_EVENT_TITLE_LENGTH: int = 500
 MAX_EVENT_LOCATION_LENGTH: int = 500
 MAX_EVENT_DESCRIPTION_LENGTH: int = 10000
+# Lengths of the uid and of the name of the object of an event, as their columns hold them (see tables.py)
+MAX_EVENT_UID_LENGTH: int = 512
+MAX_EVENT_OBJECT_NAME_LENGTH: int = 516
 
 # Prefixes of the names of the properties an event or a task carries but the calendar module does not model: they are
 # kept in its extra_properties, with their parameters, and written back. None or empty keeps every one of them.

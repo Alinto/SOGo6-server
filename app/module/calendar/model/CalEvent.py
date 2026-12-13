@@ -20,7 +20,7 @@ from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.CalendarConst import (DEFAULT_REMINDER_MINUTES, MAX_EVENT_DESCRIPTION_LENGTH,
                                                MAX_EVENT_DURATION_HOURS, MAX_EVENT_ALL_DAY_DURATION_HOURS,
-                                               MAX_EVENT_LOCATION_LENGTH, MAX_EVENT_TITLE_LENGTH)
+                                               MAX_EVENT_LOCATION_LENGTH, MAX_EVENT_TITLE_LENGTH, MAX_EVENT_UID_LENGTH)
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 
@@ -235,6 +235,8 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         if self.description and len(self.description) > MAX_EVENT_DESCRIPTION_LENGTH:
             raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED)
         if self.location and len(self.location) > MAX_EVENT_LOCATION_LENGTH:
+            raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED)
+        if self.uid and len(self.uid) > MAX_EVENT_UID_LENGTH:
             raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED)
 
     def sanitize(self) -> None:

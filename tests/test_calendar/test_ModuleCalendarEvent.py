@@ -242,6 +242,15 @@ def test_create_event_raises_on_acl_denied():
     assert exc_info.value.error == err.ERROR_CALENDAR_ACCESS_DENIED
 
 
+def test_create_event_uid_too_long():
+    source = _make_source("cal-key")
+    module = _build_module({"cal-key": source})
+    with pytest.raises(RequestException) as exc_info:
+        module.create_event(_fake_user(), "cal-key", _make_event(uid="u" * 513), CalOrganizer(email="user@example.com"))
+    assert exc_info.value.error == err.ERROR_CALENDAR_JSON_PARSE_FAILED
+    assert source.inserted == []
+
+
 def test_create_event_raises_on_uid_of_another_event():
     existing = _make_event(key="evt-key", uid="taken@example.com")
     source = _make_source("cal-key", events=[existing])

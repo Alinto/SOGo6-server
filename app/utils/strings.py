@@ -325,3 +325,21 @@ def escape_imap_string(value: str) -> str:
     """Escape special characters for IMAP protocol."""
     # RFC 9051: Escape backslashes and double quotes
     return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def contains_nul(value: object) -> bool:
+    """Return whether a NUL character is in a string of a value read from JSON, in the keys and the values of its
+    objects and in the items of its arrays: no text column of the database stores it. Walked with a stack, a body
+    nested at any depth."""
+    pending: list[object] = [value]
+    while pending:
+        current: object = pending.pop()
+        if isinstance(current, str):
+            if "\x00" in current:
+                return True
+        elif isinstance(current, dict):
+            pending.extend(current.keys())
+            pending.extend(current.values())
+        elif isinstance(current, list):
+            pending.extend(current)
+    return False

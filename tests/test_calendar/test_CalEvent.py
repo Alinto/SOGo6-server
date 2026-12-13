@@ -59,6 +59,17 @@ def test_validate_exceeds_max_duration():
         event.validate()
 
 
+@pytest.mark.parametrize("length, refused", [(512, False), (513, True)])
+def test_validate_uid_too_long(length, refused):
+    event = _make_event(uid="u" * length)
+    if not refused:
+        event.validate()
+        return
+    with pytest.raises(RequestException) as exc_info:
+        event.validate()
+    assert exc_info.value.error == err.ERROR_CALENDAR_JSON_PARSE_FAILED
+
+
 def test_validate_all_day_within_cap():
     event = _make_event(
         all_day=True,

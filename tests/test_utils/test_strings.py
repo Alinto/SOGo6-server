@@ -1,6 +1,7 @@
 import pytest
 
 from app.utils.strings import (
+    contains_nul,
     get_domain_from_mail,
     lower_addresses,
     lower_login_domain,
@@ -94,3 +95,28 @@ def test_sogo5_identifier(value, escaped):
 @pytest.mark.parametrize("octets, text", [(512, "512 B"), (1536, "1.5 KB"), (5 * 1024 * 1024, "5.0 MB")])
 def test_readable_size(octets, text):
     assert readable_size(octets) == text
+
+
+@pytest.mark.parametrize(
+    "value, found",
+    [
+        ("a\x00b", True),
+        ({"title": "a\x00"}, True),
+        ({"attendees": [{"name": "x\x00"}]}, True),
+        ({"a\x00": 1}, True),
+        ("abc", False),
+        ({"title": "abc", "n": 3, "ok": True, "x": None}, False),
+        ([], False),
+        (None, False),
+    ],
+)
+def test_contains_nul(value, found):
+    assert contains_nul(value) is found
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_contains_nul_deeply_nested(found):
+    value = "a\x00" if found else "a"
+    for _ in range(5000):
+        value = [value]
+    assert contains_nul({"x": value}) is found

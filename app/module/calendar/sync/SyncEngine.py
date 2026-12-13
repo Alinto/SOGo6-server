@@ -172,6 +172,10 @@ class SyncEngine:
         # master when the master falls outside the export window - skip those silently.
         known_master_uids: set[str] = {m.require_uid for m in remote_masters}
         known_master_uids.update(meta.uid for meta in local_metadata if meta.recurrence_id is None)
+        # A series made single in the payload has no slot left for its detached occurrences: they are skipped, and a
+        # sync removes the ones stored
+        single_master_uids: set[str] = {m.require_uid for m in remote_masters if m.recurrence_rule is None}
+        kept_keys: set[tuple[str, datetime | None]] = set(remote_keys)
 
         inserted: int = 0
         updated: int = 0
@@ -187,6 +191,14 @@ class SyncEngine:
                 skipped += 1
                 continue
             key = (remote_evt.require_uid, remote_evt.recurrence_id)
+            if remote_evt.recurrence_id is not None and remote_evt.uid in single_master_uids:
+                logger_calendar.warning(
+                    "Override of a non-recurring master skipped for calendar %s: uid=%s recurrence_id=%s",
+                    calendar.key, remote_evt.uid, remote_evt.recurrence_id,
+                )
+                skipped += 1
+                kept_keys.discard(key)
+                continue
             if key not in local_by_key:
                 if not remote_evt.key:
                     remote_evt.key = generate_uuid()
@@ -211,7 +223,7 @@ class SyncEngine:
         # left intact so an import never erases events that were not in the uploaded file.
         if delete_missing:
             for key, local_meta in local_by_key.items():
-                if key not in remote_keys:
+                if key not in kept_keys:
                     source.delete_by_key(local_meta.key)
                     deleted += 1
 

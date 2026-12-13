@@ -34,6 +34,15 @@ def test_calendar_object_name_of_another_path(path):
     assert DavPath.calendar_object_name(account=ACCOUNT, calendar_name="personal", path=path) is None
 
 
+@pytest.mark.parametrize("length, kept", [(512, True), (513, False)])
+def test_calendar_object_name_too_long(length, kept):
+    # The name of an object, its extension included, holds at most 516 characters
+    object_name = "a" * length + ".ics"
+    path = DavPath.calendar_object(account=ACCOUNT, calendar_name="personal", object_name=object_name)
+    found = DavPath.calendar_object_name(account=ACCOUNT, calendar_name="personal", path=path)
+    assert found == (object_name if kept else None)
+
+
 # ========== Tests for the scheduling collections ==========
 
 

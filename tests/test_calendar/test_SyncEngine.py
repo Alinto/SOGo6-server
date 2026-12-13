@@ -316,6 +316,38 @@ def test_apply_diff_update_keeps_the_object_name():
     assert mock_source.update_event.call_args[0][0].object_name == "Meeting.ics"
 
 
+@patch("app.module.calendar.sync.SyncEngine.IcsFetcher")
+def test_apply_diff_skips_override_of_a_simple_master(_mock_fetcher):
+    engine, sources, _ = _build_engine()
+    # A series made single in the feed, which still holds one of its detached occurrences
+    master = _make_event("series@x")
+    override = _make_event("series@x", recurrence_id=_dt(2026, 6, 5))
+    mock_source = MagicMock()
+    mock_source.get_sync_metadata.return_value = []
+    sources.get.return_value = mock_source
+
+    result = engine._apply_diff(_make_calendar(), [master, override], delete_missing=False)
+    assert (result.inserted, result.skipped, result.total) == (1, 1, 2)
+    assert [call.args[0] for call in mock_source.insert_event.call_args_list] == [master]
+
+
+@patch("app.module.calendar.sync.SyncEngine.IcsFetcher")
+def test_apply_diff_deletes_stored_override_of_a_simple_master(_mock_fetcher):
+    engine, sources, _ = _build_engine()
+    override = _make_event("series@x", recurrence_id=_dt(2026, 6, 5))
+    mock_source = MagicMock()
+    mock_source.get_sync_metadata.return_value = [
+        _make_meta("series@x"),
+        _make_meta("series@x", recurrence_id=_dt(2026, 6, 5), key="key-ovr", db_id=2),
+    ]
+    sources.get.return_value = mock_source
+
+    result = engine._apply_diff(_make_calendar(), [_make_event("series@x", sequence=1), override], delete_missing=True)
+    assert result.skipped == 1
+    mock_source.delete_by_key.assert_called_once_with("key-ovr")
+    assert override not in [call.args[0] for call in mock_source.update_event.call_args_list]
+
+
 # ========== slots of the overrides ==========
 
 def test_apply_diff_keeps_the_slots_of_the_overrides():

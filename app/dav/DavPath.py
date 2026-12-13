@@ -12,6 +12,7 @@ from app.dav.DavConst import (
     DAV_SCHEDULE_OUTBOX,
 )
 from app.manager.dav.protocol.DavProtocolConst import DAV_PATH_SAFE
+from app.module.calendar.CalendarConst import MAX_EVENT_OBJECT_NAME_LENGTH
 from app.utils.strings import lower_login_domain
 
 if TYPE_CHECKING:
@@ -97,13 +98,15 @@ class DavPath:
     @staticmethod
     def calendar_object_name(account: DavAccount, calendar_name: str, path: str) -> str | None:
         """Return the name of the object of a calendar a path names, the path being built as calendar_object builds
-        it, or None for another path."""
+        it, or None for another path or a name longer than an object can hold."""
         calendar: str = DavPath.calendar(account=account, name=calendar_name)
         name: str = path.removeprefix(calendar)
         if not path.startswith(calendar) or "/" in name or not name.endswith(DAV_CALENDAR_OBJECT_EXTENSION):
             return None
         object_name: str = unquote(name)
-        return object_name if object_name != DAV_CALENDAR_OBJECT_EXTENSION else None
+        if object_name == DAV_CALENDAR_OBJECT_EXTENSION or len(object_name) > MAX_EVENT_OBJECT_NAME_LENGTH:
+            return None
+        return object_name
 
     @staticmethod
     def calendar_object(account: DavAccount, calendar_name: str, object_name: str) -> str:

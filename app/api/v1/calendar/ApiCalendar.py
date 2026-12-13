@@ -13,8 +13,14 @@ from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCale
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.api.is_async import async_endpoint
 from app.utils.api.share import is_share_any_auth_forbidden
-from app.utils.errors import ERROR_CALENDAR_IMPORT_NO_FILE, ERROR_CALENDAR_SHARING_DISABLED, ERROR_SHARE_ANY_AUTH_DISABLED
+from app.utils.errors import (
+    ERROR_CALENDAR_IMPORT_NO_FILE,
+    ERROR_CALENDAR_JSON_PARSE_FAILED,
+    ERROR_CALENDAR_SHARING_DISABLED,
+    ERROR_SHARE_ANY_AUTH_DISABLED,
+)
 from app.utils.logger.logger import logger_api
+from app.utils.strings import contains_nul
 from .schemas.calendar import (
     CalendarCreateSchema,
     CalendarUpdateSchema,
@@ -70,6 +76,9 @@ blp = Blueprint("Calendar", __name__, url_prefix="")
 
 @blp.before_request
 def init_calendar_config() -> ResponseReturnValue | None:  # pylint: disable=missing-function-docstring
+    if request.is_json and contains_nul(request.get_json(silent=True)):
+        logger_api.debug("Body of %s refused: NUL character", request.path)
+        return create_api_base_response(None, ERROR_CALENDAR_JSON_PARSE_FAILED)
     if request.path.endswith("/share"):
         user_domain_settings: dict = g.user_domain_settings
         user_module_settings: dict = user_domain_settings.get(UserModuleSettings.subparent, {})
