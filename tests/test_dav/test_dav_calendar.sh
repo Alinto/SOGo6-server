@@ -1889,8 +1889,8 @@ CODE=$(dav DELETE "${CAL_PATH}organized.ics")
 check_code "DELETE of the event by the organizer" "$CODE" "204"
 CODE=$(req "$BASE/events/$OTHER_COPY" -H "$H_OTHER")
 check_code "GET /events of the copy of the deleted event" "$CODE" "404"
-# Outlook by CalDav Synchronizer sends its invitations itself, SCHEDULE-AGENT=CLIENT on the attendee: a copy written
-# by the server would be a second invitation (RFC 6638 sections 3.2.1.1 and 7.1)
+# Outlook by CalDav Synchronizer sends its invitations itself, SCHEDULE-AGENT=CLIENT on the attendee: the server sends
+# no mail but writes the copy of the local attendee, as SOGo 5 does (SCHEDULE_AGENT_DO_NOT_CREATE_EVENT False)
 CLIENT_SCHEDULED="${ORGANIZED//organized-$CAL_KEY/client-$CAL_KEY}"
 CLIENT_SCHEDULED="${CLIENT_SCHEDULED//Organized $RUN/Client $RUN}"
 CLIENT_SCHEDULED="${CLIENT_SCHEDULED//ATTENDEE;PARTSTAT/ATTENDEE;SCHEDULE-AGENT=CLIENT;PARTSTAT}"
@@ -1898,7 +1898,7 @@ CODE=$(put "${CAL_PATH}client-scheduled.ics" "$CLIENT_SCHEDULED")
 check_code "PUT of an event whose client schedules the attendee" "$CODE" "201"
 req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2037-08-20T00:00:00Z&end_date_time=2037-08-30T00:00:00Z" \
     -H "$H_OTHER" > /dev/null
-check_equal "no copy written for $OTHER" "$(extract "[.data.events[] | select(.title == \"Client $RUN\")] | length")" "0"
+check_equal "copy written for $OTHER" "$(extract "[.data.events[] | select(.title == \"Client $RUN\")] | length")" "1"
 CODE=$(dav DELETE "${CAL_PATH}client-scheduled.ics")
 check_code "DELETE of the event" "$CODE" "204"
 

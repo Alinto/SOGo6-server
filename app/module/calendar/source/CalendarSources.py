@@ -4,6 +4,7 @@ import dataclasses
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from app.module.calendar.CalendarConst import SCHEDULE_AGENT_DO_NOT_CREATE_EVENT
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalReminder import CalReminder
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 
     from app.manager.db.ClientSQL import ClientSQL
     from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
+    from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.enums.ShowAs import ShowAs
     from app.module.calendar.source.CalendarSource import CalendarSource
 
@@ -300,9 +302,7 @@ class CalendarSources:
         3. Sync the attendee list when original is provided (add copies for new attendees,
            remove copies for removed attendees).
 
-        Only the attendees the server schedules get or lose a copy: the client of an attendee whose SCHEDULE-AGENT is
-        CLIENT or NONE delivers the invitation itself, and a copy written by the server would be a second one (RFC 6638
-        sections 3.2.1.1 and 7.1).
+        Only the attendees _gets_copy names get or lose a copy.
         """
         event: CalEvent = scope_result.result
         if not event.organizer or not event.attendees:
@@ -310,13 +310,21 @@ class CalendarSources:
 
         # 1. Replicate touched events to each attendee
         for attendee in event.attendees:
-            if attendee.email == event.organizer.email or attendee.schedule_agent != ScheduleAgent.SERVER:
+            if attendee.email == event.organizer.email or not self._gets_copy(attendee):
                 continue
             att_source: CalendarSource | None = self._resolve_attendee_source(attendee.email)
             if att_source is None:
                 continue
             for evt, action in scope_result.touched:
                 try:
+                    # An attendee already holding the event, imported from the invitation the client of its organizer
+                    # mailed, keeps its own
+                    if (
+                        action == EventAction.INSERT
+                        and evt.recurrence_id is None
+                        and att_source.get_master_event_by_uid(evt.require_uid) is not None
+                    ):
+                        continue
                     self._apply_action(att_source, evt, action)
                 except Exception as exc:  # pylint: disable=broad-except
                     logger_calendar.warning(
@@ -381,11 +389,11 @@ class CalendarSources:
     def _sync_attendee_list(self, original: CalEvent | None, updated: CalEvent) -> None:
         """Synchronize attendee list of an event in local calendars.
 
-        Handles three cases based on the difference between original and updated attendees the server schedules
-        (SCHEDULE-AGENT absent or SERVER, RFC 6638 section 3.2.1.2), the other ones never getting nor losing a copy:
+        Handles three cases based on the difference between original and updated attendees that get a copy (see
+        _gets_copy), the other ones never getting nor losing one:
         - original is None (event creation): create a copy for every such attendee.
-        - Attendee added, or now scheduled by the server: create a copy in their calendar, unless they hold it.
-        - Attendee removed, or now scheduled by their client or by nobody: delete their copy.
+        - Attendee added, or now getting a copy: create a copy in their calendar, unless they hold it.
+        - Attendee removed, or no longer getting a copy: delete their copy.
 
         Existing attendee copies are NOT updated here - content propagation is handled
         separately by propagate().
@@ -394,15 +402,13 @@ class CalendarSources:
         if not updated.organizer:
             return
         organizer_email: str = updated.organizer.email
-        scheduled_original: set[str] = {
-            a.email for a in (original.attendees or []) if a.schedule_agent == ScheduleAgent.SERVER
-        } if original else set()
-        scheduled_updated: set[str] = {
-            a.email for a in (updated.attendees or []) if a.schedule_agent == ScheduleAgent.SERVER
-        }
+        copied_original: set[str] = (
+            {a.email for a in (original.attendees or []) if self._gets_copy(a)} if original else set()
+        )
+        copied_updated: set[str] = {a.email for a in (updated.attendees or []) if self._gets_copy(a)}
 
-        added: set[str] = scheduled_updated - scheduled_original - {organizer_email}
-        removed: set[str] = scheduled_original - scheduled_updated - {organizer_email}
+        added: set[str] = copied_updated - copied_original - {organizer_email}
+        removed: set[str] = copied_original - copied_updated - {organizer_email}
 
         for email in added:
             source: CalendarSource | None = self._resolve_attendee_source(email)
@@ -429,6 +435,13 @@ class CalendarSources:
                 logger_calendar.info("Removed event uid=%s from local attendee %s", updated.uid, email)
             except Exception as exc:  # pylint: disable=broad-except
                 logger_calendar.warning("Could not remove event uid=%s from attendee %s: %s", updated.uid, email, exc)
+
+    @staticmethod
+    def _gets_copy(attendee: CalAttendee) -> bool:
+        """Return whether the server writes the copy of a local attendee. One whose SCHEDULE-AGENT is CLIENT or NONE
+        gets it from the client of the organizer, by mail (RFC 6638 section 7.1): the server writes its copy all the
+        same, as SOGo 5 does, unless SCHEDULE_AGENT_DO_NOT_CREATE_EVENT leaves the event to that mail."""
+        return not SCHEDULE_AGENT_DO_NOT_CREATE_EVENT or attendee.schedule_agent == ScheduleAgent.SERVER
 
     def _resolve_attendee_source(self, attendee_email: str) -> CalendarSource | None:
         """Return the default writable calendar source for an attendee, or None if external."""

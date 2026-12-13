@@ -152,3 +152,9 @@ REMINDER_EMAIL_DEFAULT_TITLE: str = "Event"  # fallback when the event has no ti
 # content change by an attendee is then dropped with no feedback. This flag is the server-side safety
 # net for the tolerant behavior.
 REJECT_ATTENDEE_CONTENT_CHANGE: bool = True
+
+# An attendee whose SCHEDULE-AGENT is CLIENT or NONE gets its invitation from the client of the organizer (Outlook by
+# CalDav Synchronizer sends it by mail): the server never sends it an iMIP message. False writes the copy of such an
+# attendee in its calendar all the same, as SOGo 5 does, so that the event shows there without the mail. True writes
+# it no copy, as RFC 6638 section 7.1 reads to the letter: the event only reaches it by that mail.
+SCHEDULE_AGENT_DO_NOT_CREATE_EVENT: bool = False
