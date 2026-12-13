@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from app.module.calendar.model.CalEvent import CalEvent
 
 
-class CalEventSerializerDict(CalEventSerializer[dict]):
+class CalEventSerializerDict(CalEventSerializer[dict]):  # pylint: disable=too-many-instance-attributes
     """
     Converts CalEvent objects to their plain dict representation.
     Datetimes are formatted as ISO 8601 UTC with millisecond precision (e.g. 2026-03-19T09:30:00.000Z).

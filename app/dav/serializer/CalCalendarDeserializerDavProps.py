@@ -1,9 +1,8 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING
 
 import dataclasses
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (

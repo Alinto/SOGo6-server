@@ -25,7 +25,7 @@ from app.utils.logger.logger import logger_calendar
 _SKIP = object()
 
 
-class CalEventDeserializerDict(CalEventDeserializer[dict]):
+class CalEventDeserializerDict(CalEventDeserializer[dict]):  # pylint: disable=too-many-instance-attributes
     """Deserializes plain dicts into CalEvent objects.
 
     Handles both full dicts (event creation) and partial dicts (event update).
