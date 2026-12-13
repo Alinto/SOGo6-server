@@ -422,8 +422,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
     def update_event(self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer) -> CalEvent:
         """Update an event, handling recurrence scope and attendee propagation. An update changing nothing but the
         SEQUENCE writes nothing (see RecurrenceScopeProcessor.process). An attendee changes only their personal
-        fields and their answer, applied with set_attendance_status, as the occurrences they decline by excluding them
-        from the series (RFC 6638 section 3.2.2.3): the last one declined is returned."""
+        fields and their answer, with the start they propose (iTIP COUNTER), applied with set_attendance_status, as the
+        occurrences they decline by excluding them from the series (RFC 6638 section 3.2.2.3): the last one declined
+        is returned."""
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=event, calendar_user=calendar_user)
@@ -451,7 +452,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
                 source=source, original=event, event_update=event_update, attendee_email=mail
             )
             answer: AttendeeStatus | None = event_update.attendance_status_for(mail)
-            if answer is not None and answer != edited.attendance_status_for(mail):
+            if answer is not None and (
+                answer != edited.attendance_status_for(mail)
+                or event_update.proposed_start_for(mail) != edited.proposed_start_for(mail)
+            ):
                 # An answer never records a SEQUENCE above the event's: the next answers would be refused as older
                 edited = self.set_attendance_status(
                     calendar_user=calendar_user,
@@ -459,6 +463,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
                     status=answer,
                     sequence=min(event_update.sequence, event.sequence),
                     recurrence_id=event_update.recurrence_id if event.recurrence_id is None else None,
+                    proposed_date_start=event_update.proposed_start_for(mail),
                 )
             for slot in RecurrenceScopeProcessor.declined_occurrences(original=event, event_update=event_update):
                 edited = self.set_attendance_status(
@@ -621,7 +626,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
     #
     def set_attendance_status(
         self, calendar_user: CalendarUser, event_key: str, status: AttendeeStatus, sequence: int,
-        recurrence_id: datetime | None = None,
+        recurrence_id: datetime | None = None, proposed_date_start: datetime | None = None,
     ) -> CalEvent:
         """Update the current user's attendance status (PARTSTAT) for an event.
 
@@ -636,6 +641,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         :param sequence: Revision the caller was shown, required so a stale view cannot answer for a
             slot the organizer has already moved.
         :param recurrence_id: When set, target a single occurrence instead of the whole event.
+        :param proposed_date_start: The start the attendee proposes with the answer (iTIP COUNTER), None for none: it
+            replaces the one of their previous answer.
         :return: The updated event or occurrence.
         :raises RequestException: ERROR_CALENDAR_EVENT_REVISION_OBSOLETE when sequence is older than
             the stored revision - the event moved after the caller read it.
@@ -652,6 +659,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
                 attendee_email=calendar_user.owner.mail,
                 status=status,
                 recurrence_id=recurrence_id,
+                proposed_date_start=proposed_date_start,
                 incoming_sequence=sequence,
                 # A direct answer is being made right now - it is by construction the attendee's
                 # latest response.

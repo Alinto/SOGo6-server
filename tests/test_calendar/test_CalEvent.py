@@ -432,3 +432,31 @@ def test_files_within_skips_one_too_big():
 def test_files_within_without_limit():
     event = CalEvent(files=[_file("a", 3), _file("b", 5)])
     assert [file.key for file in event.files_within(None)] == ["a", "b"]
+
+
+_PROPOSED = datetime(2037, 6, 1, 11, tzinfo=_UTC)
+
+
+def test_set_attendance_sets_and_clears_proposal():
+    event = _make_event(attendees=[CalAttendee(email="bob@example.com")])
+    event.set_attendance("bob@example.com", AttendeeStatus.TENTATIVE, proposed_date_start=_PROPOSED)
+    assert event.proposed_start_for("bob@example.com") == _PROPOSED
+    # A new answer without proposal replaces the previous one
+    event.set_attendance("bob@example.com", AttendeeStatus.ACCEPTED)
+    assert event.proposed_start_for("bob@example.com") is None
+
+
+def test_reset_attendee_responses_clears_proposals():
+    event = _make_event(
+        organizer=CalOrganizer(email="alice@example.com"),
+        attendees=[CalAttendee(email="bob@example.com", proposed_date_start=_PROPOSED)],
+    )
+    event.reset_attendee_responses()
+    assert event.proposed_start_for("bob@example.com") is None
+
+
+def test_has_revision_changes_ignores_proposals():
+    """The client of the organizer writing the event back without the proposal of an attendee makes no new revision."""
+    stored = _make_event(attendees=[CalAttendee(email="bob@example.com", proposed_date_start=_PROPOSED)])
+    written = _make_event(attendees=[CalAttendee(email="bob@example.com")])
+    assert not stored.has_revision_changes(written)

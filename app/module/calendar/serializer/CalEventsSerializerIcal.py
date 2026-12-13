@@ -56,9 +56,10 @@ class CalEventsSerializerIcal(CalEventsSerializer[list]):
     def build_imip(self, events: list[CalEvent], method: str) -> str:
         """Build the iTIP VCALENDAR of an iMIP message (RFC 6047): its METHOD, then the components of one object, a
         single one or a series with its detached occurrences (RFC 5546 section 3.2.2.1). method is one of REQUEST,
-        REPLY, CANCEL, ADD, REFRESH, COUNTER, DECLINECOUNTER."""
+        REPLY, CANCEL, ADD, REFRESH, COUNTER, DECLINECOUNTER. A message never carries the start an attendee
+        proposes: a COUNTER carries its own as its start."""
         vcalendar: Calendar = EnvelopeIcal.new_vcalendar(method=method.upper())
-        for component in self.serialize(events):
+        for component in self.serialize([event.without_proposals() for event in events]):
             vcalendar.add_component(component)
         return vcalendar.to_ical().decode("utf-8")
 

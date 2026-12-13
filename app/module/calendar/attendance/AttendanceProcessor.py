@@ -33,13 +33,14 @@ class AttendanceProcessor:
         incoming_sequence: int,
         incoming_dtstamp: datetime,
         recurrence_id: datetime | None = None,
+        proposed_date_start: datetime | None = None,
     ) -> CalEvent | None:
         """Set attendee_email's PARTSTAT on the targeted event and mirror it to the local copies.
 
-        Writes nothing when the status is already current: PARTSTAT is the only field touched here,
-        so a no-op write would move the ETag and trigger a pointless resynchronization on every
-        CalDAV client. A refused response leaves no trace at all - in particular it never detaches
-        the occurrence it targeted.
+        Writes nothing when the status and the start proposed are already current: they are the
+        only fields touched here, so a no-op write would move the ETag and trigger a pointless
+        resynchronization on every CalDAV client. A refused response leaves no trace at all - in
+        particular it never detaches the occurrence it targeted.
 
         :param source: Source holding the event, used for the occurrence lookup and the writes.
         :param event: Master event of the series, or the standalone event.
@@ -53,6 +54,8 @@ class AttendanceProcessor:
             Orders successive responses from one attendee (RFC 5546 §2.1.5): one not newer than the
             last applied response is refused as delivered out of order or replayed.
         :param recurrence_id: When set, target that single occurrence, detaching it if needed.
+        :param proposed_date_start: The start the attendee proposes with the response (iTIP COUNTER), None for
+            none: it replaces the one of the previous response, and is never given to the occurrences of a series.
         :return: The targeted event, or None when the response was refused as obsolete - answering
             a superseded revision, or older than a response already applied.
         :raises RequestException: ERROR_CALENDAR_NOT_ATTENDEE when attendee_email is absent from the
@@ -100,7 +103,7 @@ class AttendanceProcessor:
                 )
                 return None
 
-        if prior is not None and prior.status == status:
+        if prior is not None and prior.status == status and prior.proposed_date_start == proposed_date_start:
             return target
 
         if prior is None:
@@ -113,15 +116,17 @@ class AttendanceProcessor:
         target.set_attendance(
             email=attendee_email, status=status,
             reply_sequence=incoming_sequence, reply_dtstamp=incoming_dtstamp,
+            proposed_date_start=proposed_date_start,
         )
         source.update_event_or_fail(target, "applying an attendance response")
-        if target.recurrence_id is None:
+        if target.recurrence_id is None and status != previous:
             # An answer to the series is the one of the occurrences the attendee has not answered apart
             for occurrence in source.get_all_occurrences_by_uid(target.require_uid):
                 if occurrence.attendance_status_for(attendee_email) == previous:
                     occurrence.set_attendance(
                         email=attendee_email, status=status,
                         reply_sequence=incoming_sequence, reply_dtstamp=incoming_dtstamp,
+                        proposed_date_start=occurrence.proposed_start_for(attendee_email),
                     )
                     source.update_event_or_fail(occurrence, "applying an attendance response to an occurrence")
         source.propagate_partstat_to_copies(event=target, attendee_email=attendee_email, status=status)

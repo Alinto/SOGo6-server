@@ -324,3 +324,24 @@ def test_series_answer_reaches_the_occurrences_not_answered_apart():
     )
     assert pending.attendance_status_for("bob@example.com") == AttendeeStatus.ACCEPTED
     assert declined.attendance_status_for("bob@example.com") == AttendeeStatus.DECLINED
+
+
+def test_apply_response_records_proposal():
+    proposed = _dt(2037, 6, 1, 11)
+    event = _make_event(attendees=[_attendee(status=AttendeeStatus.TENTATIVE)])
+    source = _source()
+
+    # Same answer, a proposal: written
+    result = AttendanceProcessor.apply_response(
+        source=source, event=event, attendee_email="bob@example.com", status=AttendeeStatus.TENTATIVE,
+        incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0, proposed_date_start=proposed,
+    )
+    assert result.attendees[0].proposed_date_start == proposed
+    assert len(source.updated) == 1
+
+    # Same answer, same proposal: nothing written
+    AttendanceProcessor.apply_response(
+        source=source, event=result, attendee_email="bob@example.com", status=AttendeeStatus.TENTATIVE,
+        incoming_dtstamp=_dt(2037, 6, 1, 9), incoming_sequence=0, proposed_date_start=proposed,
+    )
+    assert len(source.updated) == 1

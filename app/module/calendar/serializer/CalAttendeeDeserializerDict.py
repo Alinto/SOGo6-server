@@ -33,4 +33,7 @@ class CalAttendeeDeserializerDict(Deserializer[dict[str, Any], CalAttendee]):
             reply_dtstamp=to_utc(datetime.fromisoformat(data["reply_dtstamp"])) if data.get("reply_dtstamp") else None,
             email_param=data.get("email_param"),
             cutype_explicit=bool(data.get("cutype_explicit")),
+            proposed_date_start=(
+                to_utc(datetime.fromisoformat(data["proposed_date_start"])) if data.get("proposed_date_start") else None
+            ),
         )

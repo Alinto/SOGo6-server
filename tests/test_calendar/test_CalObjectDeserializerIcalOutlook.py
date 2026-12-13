@@ -108,3 +108,11 @@ def test_copy_of_an_attendee_passes_on_the_answer_of_another_attendee():
 def test_event_organized_taken_as_written():
     (event,) = _deserializer("bob@example.org").deserialize_with_update([STORED], _rewritten_by_outlook())
     assert (event.priority, len(event.attendees)) == (5, 3)
+
+
+def test_copy_of_an_attendee_answered_drops_the_proposal():
+    """A new answer replaces the time alice proposed from another client: Outlook never writes it."""
+    proposing = replace(STORED.attendees[1], proposed_date_start=_START + timedelta(hours=2))
+    stored = replace(STORED, attendees=[STORED.attendees[0], proposing])
+    (event,) = _deserializer("alice@example.org").deserialize_with_update([stored], _rewritten_by_outlook())
+    assert event.proposed_start_for("alice@example.org") is None

@@ -946,3 +946,31 @@ def test_alarm_properties_written(serializer):
     assert _has_line(output, "ACKNOWLEDGED:20240101T084600Z")
     # A property the reminder holds is written from it, once
     assert [line for line in _unfolded_lines(output) if line.startswith("TRIGGER")] == ["TRIGGER:-PT15M"]
+
+
+def _proposed_event():
+    return CalEvent(
+        uid="proposed@test.com",
+        title="Meeting",
+        date_start=datetime(2026, 12, 13, 16, 30, tzinfo=timezone.utc),
+        date_end=datetime(2026, 12, 13, 17, 30, tzinfo=timezone.utc),
+        organizer=CalOrganizer(email="alice@example.org"),
+        attendees=[
+            CalAttendee(
+                email="bob@example.org", proposed_date_start=datetime(2026, 12, 13, 17, 30, tzinfo=timezone.utc)
+            ),
+            CalAttendee(email="carol@example.org"),
+        ],
+    )
+
+
+def test_format_attendee_proposed_new_time(serializer):
+    lines = _unfolded_lines(serializer.serialize(_proposed_event()))
+    attendees = [line for line in lines if line.startswith("ATTENDEE")]
+    assert 'TO-ALL-PROPOSED-NEW-TIME="DTSTART:20261213T173000Z;STATUS:;"' in attendees[0]
+    assert "TO-ALL-PROPOSED-NEW-TIME" not in attendees[1]
+
+
+def test_build_imip_without_proposals(serializer):
+    message = CalEventsSerializerIcal(serializer).build_imip([_proposed_event()], "REQUEST")
+    assert "TO-ALL-PROPOSED-NEW-TIME" not in message

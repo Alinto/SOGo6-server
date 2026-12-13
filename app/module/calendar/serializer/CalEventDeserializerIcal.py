@@ -4,7 +4,7 @@ import base64
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
-from icalendar import Calendar, Parameters
+from icalendar import Calendar, Parameters, vDatetime
 
 from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
 from app.module.calendar.model.enums.ComponentType import ComponentType
@@ -14,6 +14,7 @@ from app.module.calendar.serializer.IcalConst import (
     COMP_VEVENT,
     COMP_VTODO,
     EVENT_MAPPED_PROPS,
+    PROPOSED_NEW_TIME_PARAM,
 )
 from app.module.calendar.serializer.ParserIcal import ParserIcal
 from app.module.calendar.model.CalAttachment import CalAttachment
@@ -558,7 +559,23 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             schedule_agent=_SCHEDULE_AGENT_MAP.get(params.get("SCHEDULE-AGENT", "SERVER").upper(), ScheduleAgent.NONE),
             email_param=self._single(params.get("EMAIL")),
             cutype_explicit="CUTYPE" in params,
+            proposed_date_start=self._proposed_start(self._single(params.get(PROPOSED_NEW_TIME_PARAM))),
         )
+
+    @staticmethod
+    def _proposed_start(value: str | None) -> datetime | None:
+        """Return the start an attendee proposes, read from the parameter Apple Calendar writes on its line (see
+        PROPOSED_NEW_TIME_PARAM): its DTSTART, a time in UTC. None without one, or for a value that is not one."""
+        for part in (value or "").split(";"):
+            name, _, text = part.partition(":")
+            if name.strip().upper() != "DTSTART":
+                continue
+            try:
+                start: datetime | date = vDatetime.from_ical(text.strip())
+            except ValueError:
+                return None
+            return to_utc(start) if isinstance(start, datetime) and start.tzinfo is not None else None
+        return None
 
     def _parse_attach(self, prop: Any) -> CalAttachment:
         """

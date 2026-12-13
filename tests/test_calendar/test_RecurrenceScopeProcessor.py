@@ -686,3 +686,67 @@ def test_process_attendee_edit_keeps_schedule_agent():
         FakeSource(), master, update, attendee_email="me@example.com"
     )
     assert result.organizer.schedule_agent == ScheduleAgent.CLIENT
+
+
+def test_process_attendee_edit_ignores_proposals():
+    """The copy of an attendee holds the proposal of another attendee as the server applied it, which its client may
+    write back or not: never a change of the content of the organizer."""
+    proposed = _dt(2026, 6, 1, 11)
+    attendees = [
+        CalAttendee(email="me@example.com"), CalAttendee(email="other@example.com", proposed_date_start=proposed)
+    ]
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=attendees)
+    update = _merge_update(
+        master,
+        attendees=[
+            CalAttendee(email="me@example.com", proposed_date_start=proposed), CalAttendee(email="other@example.com")
+        ],
+    )
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    # The proposal of the attendee is applied by the caller, with its answer
+    assert [a.proposed_date_start for a in result.attendees] == [None, proposed]
+
+
+def test_process_keeps_the_proposals_of_the_attendees():
+    """The client of the organizer writes the event back without the start an attendee proposes, which it never read
+    (Outlook) or has not read yet: the proposal stays, and nothing is written for it alone."""
+    proposed = _dt(2026, 6, 1, 11)
+    master = _make_event(
+        organizer=CalOrganizer(email="boss@example.com"),
+        attendees=[CalAttendee(email="me@example.com", status=AttendeeStatus.TENTATIVE, proposed_date_start=proposed)],
+    )
+    source = FakeSource()
+    written = _merge_update(master, attendees=[CalAttendee(email="me@example.com", status=AttendeeStatus.TENTATIVE)])
+    assert (RecurrenceScopeProcessor.process(source, master, written).touched, source.updated) == ([], [])
+    renamed = _merge_update(
+        written, title="Renamed", attendees=[CalAttendee(email="me@example.com", status=AttendeeStatus.TENTATIVE)]
+    )
+    result = RecurrenceScopeProcessor.process(source, master, renamed).result
+    assert (result.title, result.proposed_start_for("me@example.com")) == ("Renamed", proposed)
+
+
+def test_split_occurrence_without_proposals():
+    master = _make_event(
+        recurrence_rule=_daily_rule(),
+        organizer=CalOrganizer(email="boss@example.com"),
+        attendees=[CalAttendee(email="me@example.com", proposed_date_start=_dt(2026, 6, 1, 11))],
+    )
+    update = _merge_update(master, recurrence_id=_dt(2026, 6, 2, 9), title="Moved")
+    occurrence = RecurrenceScopeProcessor.split_occurrence(FakeSource(), master, update)
+    assert occurrence.proposed_start_for("me@example.com") is None
+
+
+def test_split_series_without_proposals():
+    """The start an attendee proposed for the series cut is not one for the new series."""
+    master = _make_event(
+        recurrence_rule=_daily_rule(),
+        organizer=CalOrganizer(email="boss@example.com"),
+        attendees=[CalAttendee(email="me@example.com", proposed_date_start=_dt(2026, 6, 1, 11))],
+    )
+    source = FakeSource()
+    source._events_by_uid[master.uid] = master
+    update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9), recurrence_range="THISANDFUTURE", title="Renamed")
+    result = RecurrenceScopeProcessor.split_series(source, master, update)
+    assert result.proposed_start_for("me@example.com") is None

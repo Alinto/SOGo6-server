@@ -17,8 +17,13 @@ class DavTag:
 
     # Fields of a row a client does not write: the time of the writing and the files, managed by their own requests
     _UNSCHEDULED_FIELDS: frozenset[str] = frozenset({"created_at", "updated_at", "files"})
-    # Fields of an attendee the server applies on its own: its answer and the revision and date of the last one
-    _UNSCHEDULED_ATTENDEE_FIELDS: frozenset[str] = frozenset({"status", "reply_sequence", "reply_dtstamp"})
+    # Fields of an attendee the server applies on its own: its answer, the start it proposes with it, and the revision
+    # and date of the last one
+    _UNSCHEDULED_ATTENDEE_FIELDS: frozenset[str] = frozenset(
+        {"status", "proposed_date_start", "reply_sequence", "reply_dtstamp"}
+    )
+    # The ones the client of the owner of a copy writes for the owner: its answer and the start it proposes
+    _OWNER_ATTENDEE_FIELDS: frozenset[str] = frozenset({"status", "proposed_date_start"})
 
     @staticmethod
     def collection_tag(revision: int) -> str:
@@ -42,7 +47,8 @@ class DavTag:
     @staticmethod
     def schedule_tag(rows: list[dict[str, Any]], owner: frozenset[str] = frozenset()) -> str:
         """Return the schedule tag of a scheduling object, from its rows as they are stored (RFC 6638 section 3.2.10).
-        It changes with the content a client writes, the answer of the owner of the object included, not with what the
+        It changes with the content a client writes, the answer of the owner of the object and the start it proposes
+        included, not with what the
         server applies on its own: the answers of the other attendees and the date of their last answer, nor with the
         files added to the object, nor with the time of the writing. A client writing on the version it read keeps it,
         whatever answers arrived meanwhile. An answer to one occurrence of a series detaches it in the calendar of the
@@ -68,7 +74,7 @@ class DavTag:
                 name: value
                 for name, value in attendee.items()
                 if name not in DavTag._UNSCHEDULED_ATTENDEE_FIELDS
-                or (name == "status" and str(attendee.get("email", "")).lower() in owner)
+                or (name in DavTag._OWNER_ATTENDEE_FIELDS and str(attendee.get("email", "")).lower() in owner)
             }
             for attendee in row.get("attendees") or []
         ]

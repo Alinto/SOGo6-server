@@ -1807,3 +1807,37 @@ def test_created_invitation_carries_its_files(interface, monkeypatch):
     interface.create_event(calendar_name="personal", object_name="meeting.ics", body=ics)
     (message,) = interface._mail_outgoing.messages
     assert message.get_content_type() == "multipart/mixed"
+
+
+_PROPOSED_LINE = (
+    'ATTENDEE;PARTSTAT=TENTATIVE;TO-ALL-PROPOSED-NEW-TIME="DTSTART:20261113T110000Z;STATUS:;":mailto:alice@example.org'
+)
+
+
+def test_update_invitation_proposed_sends_counter(interface, monkeypatch):
+    """Apple Calendar proposes a new time by writing the copy of its attendee: the organizer gets a COUNTER, which
+    carries the answer, not a REPLY."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    organizer = CalOrganizer(email="bob@example.org")
+    interface.module.events = [
+        replace(EVENTS[2], organizer=organizer, attendees=[CalAttendee(email="alice@example.org")])
+    ]
+    ics = _event_ics("single@example.org", "SUMMARY:k-single", "ORGANIZER:mailto:bob@example.org", _PROPOSED_LINE)
+    _updated(interface, "single@example.org.ics", ics)
+    assert _sent(interface) == [("bob@example.org", "New time proposed: k-single")]
+
+
+def test_update_invitation_proposal_withdrawn_sends_nothing(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    proposing = CalAttendee(email="alice@example.org", status=AttendeeStatus.TENTATIVE, proposed_date_start=_at(13, 11))
+    interface.module.events = [
+        replace(EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[proposing])
+    ]
+    ics = _event_ics(
+        "single@example.org",
+        "SUMMARY:k-single",
+        "ORGANIZER:mailto:bob@example.org",
+        "ATTENDEE;PARTSTAT=TENTATIVE:mailto:alice@example.org",
+    )
+    _updated(interface, "single@example.org.ics", ics)
+    assert _sent(interface) == []

@@ -88,3 +88,7 @@ def test_mail_attached_as_bytes():
     message.files = ImipFiles(attached=[ImipFile(file=file, data=b"eml", content_id="f0@example.org")])
     attached = list(ImipEmailBuilder.build_email(message).iter_parts())[1]
     assert (attached.get_content_type(), attached.get_content()) == ("application/octet-stream", b"eml")
+
+
+def test_subject_of_a_counter():
+    assert ImipEmailBuilder.build_email(_msg(ImipMethod.COUNTER))["Subject"] == "New time proposed: Team sync"

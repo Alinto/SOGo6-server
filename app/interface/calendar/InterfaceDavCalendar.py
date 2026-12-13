@@ -696,7 +696,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         only what changed, and takes from an attendee only what an attendee may change, on each component, once given
         back what the client of an attendee rewrites (see _object_deserializer). Its floating dates are read in the time
         zone of the event replaced. When the server schedules (see schedules), the iMIP messages are sent as by the REST
-        API: the CANCEL of an occurrence deleted and the REPLY of a new answer of the user, by component, and for a new
+        API: the CANCEL of an occurrence deleted and the REPLY of a new answer of the user, or the COUNTER of a new time
+        it proposes, by component, and for a new
         revision of an event the user organizes, or files it no longer cites removed (see _files_left_out), the whole
         object once written, in one REQUEST per attendee with the files left.
 
@@ -929,9 +930,13 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
 
     @staticmethod
     def _reply(calendar_user: CalendarUser, stored: CalEvent, written: CalEvent) -> ImipMessage | None:
-        """Return the REPLY of a component of an invitation written in a calendar, when the answer of the user changed
-        from the one it replaced."""
+        """Return the message of a component of an invitation written in a calendar: the COUNTER of a start the user
+        proposes, which carries its answer, else the REPLY when the answer of the user changed from the one it
+        replaced."""
         mail: str = calendar_user.owner.mail
+        proposed: datetime | None = written.proposed_start_for(mail)
+        if proposed is not None and proposed != stored.proposed_start_for(mail):
+            return ImipBuilder.build_counter(written, calendar_user)
         if written.attendance_status_for(mail) == stored.attendance_status_for(mail):
             return None
         return ImipBuilder.build_reply(written, calendar_user)

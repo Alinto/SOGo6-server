@@ -137,8 +137,8 @@ class CalendarSourceDb(CalendarSource):
             db_id=None,
             # Own copies, not the master's list: replace() is shallow and a later PARTSTAT write on
             # the occurrence would otherwise mutate the master's in-memory attendees through the
-            # shared objects.
-            attendees=[dataclasses.replace(a) for a in master.attendees],
+            # shared objects. The start an attendee proposes for the series is not the one of the occurrence.
+            attendees=[dataclasses.replace(a, proposed_date_start=None) for a in master.attendees],
             recurrence_id=recurrence_id,
             recurrence_rule=None,
             recurrence_range=None,
@@ -332,7 +332,8 @@ class CalendarSourceDb(CalendarSource):
                     "Could not detach the occurrence answered in calendar %s (uid=%s)", master.calendar_key, event.uid
                 )
         # The reply-ordering couple travels with the status: without it, a copy updated through
-        # propagation would accept a later out-of-order response the origin row already refused.
+        # propagation would accept a later out-of-order response the origin row already refused. The start the
+        # attendee proposes goes to the rows of the same slot only: the occurrences keep theirs.
         origin: CalAttendee | None = event.attendee_for(attendee_email)
         updated_calendar_keys: set[str] = set()
         for copy in other_copies:
@@ -340,6 +341,11 @@ class CalendarSourceDb(CalendarSource):
                 email=attendee_email, status=status,
                 reply_sequence=origin.reply_sequence if origin else None,
                 reply_dtstamp=origin.reply_dtstamp if origin else None,
+                proposed_date_start=(
+                    (origin.proposed_date_start if origin else None)
+                    if copy.recurrence_id == event.recurrence_id
+                    else copy.proposed_start_for(attendee_email)
+                ),
             )
             try:
                 self._repo_event.update(copy, self._date_end_recurrence(copy))

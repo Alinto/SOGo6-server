@@ -310,3 +310,65 @@ def test_build_decline():
     assert "PARTSTAT=DECLINED" in msg.ical_content
     # The event deleted is left as is
     assert event.attendance_status_for("bob@example.com") == AttendeeStatus.ACCEPTED
+
+
+# ========== Tests for ImipBuilder.build_counter ==========
+
+_PROPOSED = datetime(2026, 6, 1, 11, tzinfo=_UTC)
+
+
+def _proposed(**kwargs):
+    attendees = [
+        CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE, proposed_date_start=_PROPOSED),
+        _attendee("carol@example.com"),
+    ]
+    return _make_event(organizer=_organizer(), attendees=attendees, sequence=2, **kwargs)
+
+
+def test_build_counter():
+    msg = ImipBuilder.build_counter(_proposed(), _fake_user("bob@example.com"))
+    assert (msg.method, msg.from_email, msg.to_emails) == (ImipMethod.COUNTER, "bob@example.com", ["alice@example.com"])
+    assert [a.email for a in msg.event.attendees] == ["bob@example.com"]
+    assert (msg.event.date_start, msg.event.date_end, msg.event.sequence) == (
+        _PROPOSED,
+        datetime(2026, 6, 1, 12, tzinfo=_UTC),
+        2,
+    )
+    assert "METHOD:COUNTER" in msg.ical_content
+    assert "PARTSTAT=TENTATIVE" in msg.ical_content
+    assert "TO-ALL-PROPOSED-NEW-TIME" not in msg.ical_content
+
+
+@pytest.mark.parametrize(
+    "event, user",
+    [
+        (_make_event(organizer=_organizer(), attendees=[_attendee()]), "bob@example.com"),
+        (
+            replace(
+                _proposed(), organizer=CalOrganizer(email="alice@example.com", schedule_agent=ScheduleAgent.CLIENT)
+            ),
+            "bob@example.com",
+        ),
+        (_proposed(), "alice@example.com"),
+    ],
+)
+def test_build_counter_none(event, user):
+    """Without a proposal, when the client of the attendee schedules, or for the organizer."""
+    assert ImipBuilder.build_counter(event, _fake_user(user)) is None
+
+
+def test_build_counter_after_the_last_date():
+    """A start proposed at the end of 9999 leaves no room for the duration of the event: no COUNTER, no error."""
+    late = datetime(9999, 12, 31, 23, 59, tzinfo=_UTC)
+    event = replace(_proposed(), attendees=[replace(_proposed().attendees[0], proposed_date_start=late)])
+    assert ImipBuilder.build_counter(event, _fake_user("bob@example.com")) is None
+
+
+def test_build_counter_current_time_for_outlook():
+    """Outlook reads the DTSTART of a COUNTER as the time proposed only with the current one of the event
+    (X-MS-OLK-ORIGINALSTART and X-MS-OLK-ORIGINALEND), else as the time of the event itself: no proposal to accept."""
+    msg = ImipBuilder.build_counter(_proposed(), _fake_user("bob@example.com"))
+    lines = msg.ical_content.replace("\r\n ", "").splitlines()
+    assert "DTSTART:20260601T110000Z" in lines
+    assert "X-MS-OLK-ORIGINALSTART:20260601T090000Z" in lines
+    assert "X-MS-OLK-ORIGINALEND:20260601T100000Z" in lines

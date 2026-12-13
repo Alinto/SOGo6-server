@@ -97,3 +97,12 @@ def test_files_listed():
     assert "Files: plan<1>.pdf (2.0 KB)" in text
     assert "Not attached: big.zip (9.0 MB)" in text
     assert "plan&lt;1&gt;.pdf (2.0 KB)" in ImipEmailTemplate.html(message=message, title="Team sync")
+
+
+def test_text_of_a_counter():
+    """A proposal names its answer and the time proposed, without the attendees."""
+    proposing = CalAttendee(email="org@example.org", status=AttendeeStatus.TENTATIVE)
+    message = _msg(ImipMethod.COUNTER, attendees=[proposing])
+    lines = ImipEmailTemplate.text(message, title="Team sync").splitlines()
+    assert lines[0] == "org@example.org proposes a new time (tentative): Team sync"
+    assert not any(line.startswith("Attendees") for line in lines)

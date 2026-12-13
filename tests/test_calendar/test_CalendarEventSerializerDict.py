@@ -403,3 +403,16 @@ def test_reminder_properties_roundtrip(serializer):
     # Without properties, the stored form of a reminder does not change
     assert "extra_properties" not in blob["reminders"][1]
     assert CalEventDeserializerDict().deserialize(blob).reminders == event.reminders
+
+
+def test_attendee_proposed_date_start(serializer):
+    proposed = CalAttendee(email="bob@example.com", proposed_date_start=datetime(2026, 12, 13, 17, 30, tzinfo=_UTC))
+    event = CalEvent(
+        uid="u@e.com", title="T",
+        date_start=datetime(2026, 1, 1, tzinfo=_UTC), date_end=datetime(2026, 1, 1, 1, tzinfo=_UTC),
+        attendees=[proposed, CalAttendee(email="carol@example.com")],
+    )
+    blob = serializer.serialize(event)["attendees"]
+    back = CalAttendeeDeserializerDict().deserialize(blob[0])
+    assert back.proposed_date_start == datetime(2026, 12, 13, 17, 30, tzinfo=_UTC)
+    assert "proposed_date_start" not in blob[1]

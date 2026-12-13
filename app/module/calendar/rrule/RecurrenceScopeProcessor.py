@@ -88,6 +88,7 @@ class RecurrenceScopeProcessor:
 
         # Branch 3: "All events" (or standalone/detached event) - standard update
         event_update.normalize_all_day()
+        event_update.keep_proposals_of(original)
         # Nothing changed but the SEQUENCE: no new revision, which would make the answers to the current one
         # obsolete
         unrevised: CalEvent = dataclasses.replace(event_update, sequence=original.sequence)
@@ -187,7 +188,7 @@ class RecurrenceScopeProcessor:
         of the organizer, which the attendee chooses on its copy (RFC 6638 section 3.2.2.2), is kept. The EMAIL
         parameter of the attendees and of the organizer, and whether the CUTYPE was written (RFC 7986 section 6.2), are
         the way a client writes them, which another client of the attendee or the REST API does not: compared as stored,
-        they are never taken from the edit.
+        they are never taken from the edit, as the start the attendees propose, applied with the answer.
         """
         baseline: CalEvent = original
         compared: CalEvent = event_update
@@ -223,6 +224,7 @@ class RecurrenceScopeProcessor:
                     ),
                     cutype_explicit=stored_attendees[attendee.email].cutype_explicit,
                     email_param=stored_attendees[attendee.email].email_param,
+                    proposed_date_start=stored_attendees[attendee.email].proposed_date_start,
                 )
                 if attendee.email in stored_attendees
                 else attendee
@@ -266,8 +268,9 @@ class RecurrenceScopeProcessor:
         start: datetime = event_update.require_date_start if has_new_dates else recurrence_id
         end: datetime = event_update.require_date_end if has_new_dates else recurrence_id + duration
 
+        # The start an attendee proposes for the series is not the one of the occurrence
         occurrence: CalEvent = dataclasses.replace(
-            event_update,
+            event_update.without_proposals(),
             key=None,
             db_id=None,
             uid=original.uid,
@@ -328,8 +331,9 @@ class RecurrenceScopeProcessor:
         new_start: datetime = event_update.require_date_start if client_date_provided else from_dt
         new_end: datetime = event_update.require_date_end if client_date_provided else from_dt + duration
 
+        # The start an attendee proposed for the series cut is not one for the new series
         new_master: CalEvent = dataclasses.replace(
-            event_update,
+            event_update.without_proposals(),
             key=None,
             db_id=None,
             uid=generate_uuid(),

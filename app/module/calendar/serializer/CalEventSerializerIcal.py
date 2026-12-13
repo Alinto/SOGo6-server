@@ -4,12 +4,24 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from icalendar import Alarm, Calendar, Component, Event, Parameters, Todo, vBinary, vCalAddress, vRecur, vText
+from icalendar import (
+    Alarm,
+    Calendar,
+    Component,
+    Event,
+    Parameters,
+    Todo,
+    vBinary,
+    vCalAddress,
+    vDatetime,
+    vRecur,
+    vText,
+)
 
 from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.EnvelopeIcal import EnvelopeIcal
-from app.module.calendar.serializer.IcalConst import ALARM_WRITTEN_PROPS, EVENT_MAPPED_PROPS
+from app.module.calendar.serializer.IcalConst import ALARM_WRITTEN_PROPS, EVENT_MAPPED_PROPS, PROPOSED_NEW_TIME_PARAM
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalOrganizer import CalOrganizer
@@ -404,7 +416,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
     @staticmethod
     def _format_attendee(attendee: CalAttendee) -> vCalAddress:
         """Format a CalAttendee as a vCalAddress with parameters. CUTYPE is written when it is not the default,
-        INDIVIDUAL, or when the client wrote it: Apple Calendar reads a missing CUTYPE as UNKNOWN."""
+        INDIVIDUAL, or when the client wrote it: Apple Calendar reads a missing CUTYPE as UNKNOWN. The start the
+        attendee proposes is written as Apple Calendar writes it (see PROPOSED_NEW_TIME_PARAM)."""
         addr: vCalAddress = vCalAddress(f"mailto:{attendee.email}")
         if attendee.name:
             addr.params["CN"] = attendee.name
@@ -427,6 +440,9 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
             addr.params["SCHEDULE-AGENT"] = _SCHEDULE_AGENT_OUT[attendee.schedule_agent]
         if attendee.email_param:
             addr.params["EMAIL"] = attendee.email_param
+        if attendee.proposed_date_start:
+            proposed: str = vDatetime(to_utc(attendee.proposed_date_start)).to_ical().decode("ascii")
+            addr.params[PROPOSED_NEW_TIME_PARAM] = f"DTSTART:{proposed};STATUS:;"
         return addr
 
     @staticmethod

@@ -9,6 +9,7 @@ from app.module.calendar.CalendarConst import (
     IMIP_TEXT_ALL_DAY,
     IMIP_TEXT_ATTENDEES_LABEL,
     IMIP_TEXT_CANCEL,
+    IMIP_TEXT_COUNTER,
     IMIP_TEXT_FILES_LABEL,
     IMIP_TEXT_FILES_LEFT_OUT_LABEL,
     IMIP_TEXT_ORGANIZER_LABEL,
@@ -30,7 +31,10 @@ _TEXT: dict[ImipMethod, str] = {
     ImipMethod.REQUEST: IMIP_TEXT_REQUEST,
     ImipMethod.REPLY: IMIP_TEXT_REPLY,
     ImipMethod.CANCEL: IMIP_TEXT_CANCEL,
+    ImipMethod.COUNTER: IMIP_TEXT_COUNTER,
 }
+# The messages of an attendee, which carry its answer and name it as their only attendee
+_FROM_ATTENDEE: frozenset[ImipMethod] = frozenset({ImipMethod.REPLY, ImipMethod.COUNTER})
 _UTC: str = "UTC"
 _DAY: str = "%Y-%m-%d"
 _TIME: str = "%H:%M"
@@ -88,15 +92,16 @@ class ImipEmailTemplate:
 
     @staticmethod
     def _headline(message: ImipMessage) -> str:
-        """Return who sends what, with the answer of a reply."""
+        """Return who sends what, with the answer of a reply or of a proposal."""
         answer: str = ""
-        if message.method == ImipMethod.REPLY and message.event.attendees:
+        if message.method in _FROM_ATTENDEE and message.event.attendees:
             answer = f" ({message.event.attendees[0].status.value})"
         return f"{message.from_email} {_TEXT[message.method]}{answer}"
 
     @staticmethod
     def _rows(message: ImipMessage) -> list[tuple[str, str]]:
-        """Return the label and the value of each detail the event has; the attendees of a reply are its sender."""
+        """Return the label and the value of each detail the event has, the time proposed for a proposal; the
+        attendees of a reply or of a proposal are its sender."""
         event: CalEvent = message.event
         rows: list[tuple[str, str]] = []
         when: str | None = ImipEmailTemplate._when(event)
@@ -106,7 +111,7 @@ class ImipEmailTemplate:
             rows.append((IMIP_TEXT_WHERE_LABEL, event.location))
         if event.organizer is not None:
             rows.append((IMIP_TEXT_ORGANIZER_LABEL, event.organizer.email))
-        if event.attendees and message.method != ImipMethod.REPLY:
+        if event.attendees and message.method not in _FROM_ATTENDEE:
             attendees: list[str] = [
                 f"{attendee.name} <{attendee.email}>" if attendee.name else attendee.email
                 for attendee in event.attendees

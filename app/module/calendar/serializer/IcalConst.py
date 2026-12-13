@@ -37,3 +37,7 @@ EVENT_MAPPED_PROPS: frozenset[str] = frozenset({
 ALARM_WRITTEN_PROPS: frozenset[str] = frozenset({
     "BEGIN", "END", "ACTION", "TRIGGER", "DESCRIPTION", "SUMMARY", "ATTENDEE",
 })
+
+# Parameter of an ATTENDEE in which Apple Calendar writes the time its attendee proposes instead, the new start in UTC
+# (TO-ALL-PROPOSED-NEW-TIME="DTSTART:20261213T173000Z;STATUS:;"), what an iTIP COUNTER carries (RFC 5546 section 3.2.7)
+PROPOSED_NEW_TIME_PARAM: str = "TO-ALL-PROPOSED-NEW-TIME"

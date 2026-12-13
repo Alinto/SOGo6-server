@@ -1099,3 +1099,17 @@ def test_get_event_to_modify_whole_with_modify():
     module = _build_module({"cal-key": _make_source(events=[event])})
     module._acl = _shared_acl(_SHARE_RIGHTS)
     assert module.get_event(_sharee(), "evt-key", action=CalendarPermissionAction.MODIFY).location == "Room"
+
+
+def test_update_event_attendee_proposes():
+    """Apple Calendar proposes a new time by writing the copy of its attendee, its answer unchanged or not."""
+    event = _invitation(sequence=0)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    proposed = _dt(2037, 6, 1, 11)
+    written = _merge(event, attendees=[CalAttendee(email="attendee@example.com", proposed_date_start=proposed)])
+    result = module.update_event(_fake_user("attendee@example.com"), "evt-key", written, CalOrganizer(email="a@b.c"))
+    assert result.proposed_start_for("attendee@example.com") == proposed
+    # Withdrawn, the proposal is removed: the copy written back holds the revision of the last answer
+    withdrawn = _merge(result, attendees=[_merge(result.attendees[0], proposed_date_start=None)])
+    result = module.update_event(_fake_user("attendee@example.com"), "evt-key", withdrawn, CalOrganizer(email="a@b.c"))
+    assert result.proposed_start_for("attendee@example.com") is None

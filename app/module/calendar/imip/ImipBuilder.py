@@ -11,12 +11,15 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.manager.storage.ClientStorage import ClientStorage
 from app.module.calendar.imip.ImipFile import ImipFile
+from app.module.calendar.serializer.CalEventCounterSerializerIcal import CalEventCounterSerializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from app.config.settings.DomainSettings import CalendarContactSettingsObj
     from app.module.calendar.source.CalendarSource import CalendarSource
     from app.module.calendar.source.CalendarSources import CalendarSources
@@ -161,6 +164,39 @@ class ImipBuilder:
             ],
         )
         return ImipBuilder.build_reply(declined, calendar_user)
+
+    @staticmethod
+    def build_counter(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
+        """Build the METHOD:COUNTER of the start the owner of the copy proposes (RFC 5546 section 3.2.7): the event
+        moved to it, its duration kept, at the revision it answers, with the owner as its only attendee and its answer,
+        and its current time for Outlook (see CalEventCounterSerializerIcal).
+        None on the conditions of build_reply, without a start proposed, or for one whose end would pass 9999.
+
+        :param event: The copy of the attendee, its proposal on its line.
+        :param calendar_user: The acting user and the calendar owner (the invitee).
+        :return: The iMIP COUNTER message, or None.
+        """
+        reply: ImipMessage | None = ImipBuilder.build_reply(event, calendar_user)
+        proposed: datetime | None = event.proposed_start_for(calendar_user.owner.mail)
+        if reply is None or proposed is None:
+            return None
+        try:
+            end: datetime | None = (
+                proposed + (event.date_end - event.require_date_start) if event.date_end is not None else None
+            )
+        except OverflowError:
+            logger_calendar.warning("No COUNTER for uid=%s: the time proposed ends after 9999", event.uid)
+            return None
+        counter_event: CalEvent = dataclasses.replace(reply.event, date_start=proposed, date_end=end)
+        return ImipMessage(
+            method=ImipMethod.COUNTER,
+            event=counter_event,
+            from_email=reply.from_email,
+            to_emails=reply.to_emails,
+            ical_content=CalEventCounterSerializerIcal(
+                date_start=event.require_date_start, date_end=event.date_end
+            ).serialize(counter_event.without_schedule_agent()),
+        )
 
     def _components(self, calendar_user: CalendarUser, event_key: str) -> list[CalEvent]:
         """Return the components of the object of an event, its series first. None when it is no longer found: the

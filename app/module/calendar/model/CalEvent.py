@@ -280,6 +280,11 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         attendee: CalAttendee | None = self.attendee_for(email)
         return attendee.status if attendee else None
 
+    def proposed_start_for(self, email: str) -> datetime | None:
+        """Return the start the attendee matching email proposes instead, or None."""
+        attendee: CalAttendee | None = self.attendee_for(email)
+        return attendee.proposed_date_start if attendee else None
+
     def participation_for(self, addresses: frozenset[str]) -> AttendeeStatus | None:
         """Return how a person takes part in the event, from its addresses in lowercase: ACCEPTED when it organizes
         the event, else the status of its attendee line, else None (None as well without address). The addresses are
@@ -294,8 +299,10 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
     def set_attendance(
         self, email: str, status: AttendeeStatus,
         reply_sequence: int | None = None, reply_dtstamp: datetime | None = None,
+        proposed_date_start: datetime | None = None,
     ) -> bool:
-        """Set the PARTSTAT of the attendee matching email. Return True if an attendee was updated.
+        """Set the PARTSTAT of the attendee matching email, and the start it proposes with it (iTIP COUNTER), None
+        removing the one of its previous answer. Return True if an attendee was updated.
 
         The reply couple is atomic: it is recorded as the attendee's last applied response
         (RFC 5546 §2.1.5) only when both reply_sequence and reply_dtstamp are given - half a
@@ -305,6 +312,7 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         if attendee is None:
             return False
         attendee.status = status
+        attendee.proposed_date_start = proposed_date_start
         if reply_sequence is not None and reply_dtstamp is not None:
             attendee.reply_sequence = reply_sequence
             attendee.reply_dtstamp = reply_dtstamp
@@ -444,6 +452,16 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
             attendees=[replace(attendee, schedule_agent=ScheduleAgent.SERVER) for attendee in self.attendees],
         )
 
+    def keep_proposals_of(self, stored: CalEvent) -> None:
+        """Give back to each attendee the start it proposes on the stored event: it travels with the answer of the
+        attendee, never written by the organizer, whose client may not write it back."""
+        for attendee in self.attendees:
+            attendee.proposed_date_start = stored.proposed_start_for(attendee.email)
+
+    def without_proposals(self) -> CalEvent:
+        """Return a copy of the event without the start its attendees propose (iTIP COUNTER)."""
+        return replace(self, attendees=[replace(attendee, proposed_date_start=None) for attendee in self.attendees])
+
     def apply_organizer_content(self, source: CalEvent) -> None:
         """Copy the shared content fields from an organizer update, leaving personal fields untouched."""
         self._copy_fields(source, self._MUTABLE_FIELDS - self._PERSONAL_FIELDS)
@@ -470,12 +488,16 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         )
 
     def _without_client_parameters(self) -> CalEvent:
-        """Return a copy without the EMAIL parameters of the organizer and the attendees, and with the CUTYPE of the
-        attendees not marked as written by the client."""
+        """Return a copy without the EMAIL parameters of the organizer and the attendees, with the CUTYPE of the
+        attendees not marked as written by the client, and without the start they propose, which a client of the
+        organizer may not write back."""
         return replace(
             self,
             organizer=replace(self.organizer, email_param=None) if self.organizer else None,
-            attendees=[replace(attendee, email_param=None, cutype_explicit=False) for attendee in self.attendees],
+            attendees=[
+                replace(attendee, email_param=None, cutype_explicit=False, proposed_date_start=None)
+                for attendee in self.attendees
+            ],
         )
 
     def has_scheduling_changes(self, other: CalEvent) -> bool:
@@ -492,11 +514,13 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
     def reset_attendee_responses(self) -> None:
         """Reset every non-organizer attendee's PARTSTAT to NEEDS-ACTION and request a fresh reply.
 
-        Called after a significant change so attendees must re-confirm (RFC 5546 §2.1.4). The
-        organizer's own entry, implicitly accepted, is left untouched.
+        Called after a significant change so attendees must re-confirm (RFC 5546 §2.1.4), the times
+        they proposed for the previous revision dropped. The organizer's own entry, implicitly
+        accepted, is left untouched.
         """
         for attendee in self.attendees:
             if self.organizer is not None and attendee.email == self.organizer.email:
                 continue
             attendee.status = AttendeeStatus.NEEDS_ACTION
             attendee.rsvp = True
+            attendee.proposed_date_start = None

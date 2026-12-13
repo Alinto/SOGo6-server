@@ -734,3 +734,30 @@ def test_alarm_properties_kept():
         "ACKNOWLEDGED": "20261210T094600Z",
         "X-WR-ALARMUID": "alarm-1",
     }
+
+
+def test_parse_attendee_proposed_new_time():
+    """Apple Calendar writes the time an attendee proposes on its line, the start in UTC."""
+    event = CalEventDeserializerIcal().deserialize(
+        _component_ics(
+            "VEVENT",
+            "DTSTART:20261213T163000Z",
+            "ORGANIZER:mailto:alice@example.org",
+            'ATTENDEE;PARTSTAT=TENTATIVE;TO-ALL-PROPOSED-NEW-TIME="DTSTART:20261213T173000Z;STATUS:;":mailto:bob@'
+            "example.org",
+        )
+    )
+    assert event.attendees[0].proposed_date_start == _utc(2026, 12, 13, 17, 30)
+
+
+@pytest.mark.parametrize("value", ["STATUS:;", "DTSTART:20261213;STATUS:;", "abc"])
+def test_parse_attendee_proposed_new_time_unreadable(value):
+    event = CalEventDeserializerIcal().deserialize(
+        _component_ics(
+            "VEVENT",
+            "DTSTART:20261213T163000Z",
+            "ORGANIZER:mailto:alice@example.org",
+            f'ATTENDEE;TO-ALL-PROPOSED-NEW-TIME="{value}":mailto:bob@example.org',
+        )
+    )
+    assert event.attendees[0].proposed_date_start is None

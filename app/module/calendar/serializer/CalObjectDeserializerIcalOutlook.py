@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 from app.module.calendar.serializer.CalObjectDeserializerIcal import CalObjectDeserializerIcal
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.CalEvent import CalEvent
 
@@ -38,7 +40,9 @@ class CalObjectDeserializerIcalOutlook(CalObjectDeserializerIcal):
             if attendee.email == organizer:
                 attendees.extend([kept] if kept is not None else [])
             elif kept is not None:
-                attendees.append(replace(kept, status=attendee.status))
+                # Outlook never writes the start an attendee proposes: a new answer replaces the one proposed
+                proposed: datetime | None = kept.proposed_date_start if attendee.status == kept.status else None
+                attendees.append(replace(kept, status=attendee.status, proposed_date_start=proposed))
             else:
                 attendees.append(attendee)
         written.attendees = attendees

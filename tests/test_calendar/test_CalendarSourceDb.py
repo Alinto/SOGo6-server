@@ -328,3 +328,32 @@ def test_upsert_skipped_when_date_start_missing():
     source._upsert_reminder_if_relevant(evt)
     source._repo_reminder.upsert.assert_not_called()
     source._repo_reminder.delete.assert_called_once_with("e-k")
+
+
+def test_propagate_partstat_carries_proposal():
+    """The organizer reads on its event the start its attendee proposes."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k",
+                  attendees=[CalAttendee(email="bob@example.com")])
+    source._repo_event.find_all_by_uid.return_value = [copy]
+    origin_att = CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE, reply_sequence=0,
+                             reply_dtstamp=_dt(2026, 6, 25, 7), proposed_date_start=_dt(2026, 6, 25, 10))
+    origin = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), attendees=[origin_att])
+
+    source.propagate_partstat_to_copies(origin, "bob@example.com", AttendeeStatus.TENTATIVE)
+
+    assert copy.attendees[0].proposed_date_start == _dt(2026, 6, 25, 10)
+
+
+def test_get_or_create_occurrence_without_proposals():
+    """The start an attendee proposes for a series is not the one of an occurrence detached from it."""
+    source = _build_source()
+    source.get_event_by_recurrence_id = lambda uid, recurrence_id: None
+    source.insert_event = lambda event: event
+    master = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9),
+                    attendees=[CalAttendee(email="bob@example.com", proposed_date_start=_dt(2026, 6, 25, 10))])
+    occurrence = source.get_or_create_occurrence(master, _dt(2026, 6, 26, 8))
+    assert occurrence.proposed_start_for("bob@example.com") is None
+    assert master.proposed_start_for("bob@example.com") == _dt(2026, 6, 25, 10)

@@ -73,3 +73,23 @@ def test_schedule_tag_changes_with_the_answer_of_the_owner():
     assert DavTag.schedule_tag([ORGANIZED], owner) != DavTag.schedule_tag([accepted], owner)
     assert DavTag.schedule_tag([ORGANIZED]) == DavTag.schedule_tag([accepted])
 
+
+def test_schedule_tag_ignores_the_proposal_of_an_attendee():
+    """The start an attendee proposes travels with its answer: the next write of the organizer gets no 412."""
+    proposed = {
+        **ORGANIZED,
+        "attendees": [
+            {**ORGANIZED["attendees"][0], "status": "tentative", "proposed_date_start": "2026-12-13T17:30:00Z"}
+        ],
+    }
+    assert DavTag.schedule_tag([ORGANIZED]) == DavTag.schedule_tag([proposed])
+
+
+def test_schedule_tag_changes_with_the_proposal_of_the_owner():
+    """The proposal of the owner of the copy is written by its client, as its answer (RFC 6638 section 3.2.10)."""
+    proposed = {
+        **ORGANIZED,
+        "attendees": [{**ORGANIZED["attendees"][0], "proposed_date_start": "2026-12-13T17:30:00Z"}],
+    }
+    owner = frozenset({"bob@example.org"})
+    assert DavTag.schedule_tag([ORGANIZED], owner) != DavTag.schedule_tag([proposed], owner)

@@ -46,3 +46,6 @@ class CalAttendee:  # pylint: disable=too-many-instance-attributes
     # discarded. Persisted in the event blob, never exposed through the API nor emitted to iCal.
     reply_sequence: int | None = None
     reply_dtstamp: datetime | None = None
+    # The start of the event this attendee proposes instead (iTIP COUNTER, RFC 5546 section 3.2.7), in UTC: Apple
+    # Calendar writes it on the line of the attendee of its copy. Travels with the answer, stored only when set
+    proposed_date_start: datetime | None = None
