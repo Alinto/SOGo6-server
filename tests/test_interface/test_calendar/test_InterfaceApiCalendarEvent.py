@@ -7,7 +7,9 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 
 import pytest
 
+from app.config.settings.DomainSettings import CalendarContactSettingsObj
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.imip.ImipMessage import ImipMessage
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.model.CalAttendee import CalAttendee
@@ -21,6 +23,8 @@ from app.module.calendar.serializer.CalEventsSerializerDict import CalEventsSeri
 from app.module.calendar.serializer.CalendarPermissionsSerializerDict import CalendarPermissionsSerializerDict
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
+from tests.test_calendar.fake_sources import FakeSources
+from tests.test_calendar.fake_storage import FakeStorage
 
 _UTC = timezone.utc
 _ICAL = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:evt-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -56,7 +60,23 @@ def _build_interface(module=None):
     inter._event_deserializer = CalEventDeserializerDict()
     inter._events_serializer = CalEventsSerializerDict()
     inter._permissions_serializer = CalendarPermissionsSerializerDict()
+    inter.settings = CalendarContactSettingsObj()
+    # The REQUEST built as the calendar module builds it, the event written read again by its key
+    inter.module.get_imip_builder.return_value = ImipBuilder(FakeStorage(), _WrittenEvents(inter.module))
     return inter
+
+
+class _WrittenEvents(FakeSources):
+    """The events the module of a test creates and updates, read again by key as the calendar module does."""
+
+    def __init__(self, module):
+        super().__init__()
+        self._module = module
+
+    def require_event(self, user_uid, event_key):
+        written = (self._module.create_event.return_value, self._module.update_event.return_value)
+        self.events = [event for event in written if isinstance(event, CalEvent)]
+        return super().require_event(user_uid, event_key)
 
 
 # ========== create_event ==========
@@ -167,7 +187,8 @@ def test_patch_event_sends_imip_request_to_attendees():
         title="Updated", organizer=CalOrganizer(email="user@example.com"), sequence=1
     )
     inter = _build_interface(module)
-    with patch(_BUILD_REQUEST, return_value=_imip_message(recipients=("a@example.com", "b@example.com"))):
+    message = _imip_message(recipients=("a@example.com", "b@example.com"))
+    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
         response, _ = inter.patch_event("evt-key", {"title": "Updated"})
     assert response["error_code"] == "S000000"
     assert inter._mail_outgoing.send_raw_message.call_count == 2
@@ -282,7 +303,6 @@ def test_get_events_error_returns_error():
 
 # ========== iMIP send on create_event ==========
 
-_BUILD_REQUEST = "app.interface.calendar.InterfaceApiCalendarCalendar.ImipBuilder.build_request"
 _BUILD_CANCEL = "app.interface.calendar.InterfaceApiCalendarCalendar.ImipBuilder.build_cancel"
 _BUILD_REPLY = "app.interface.calendar.InterfaceApiCalendarCalendar.ImipBuilder.build_reply"
 _BODY = {"title": "T", "date_start": "2026-03-01T09:00:00.000Z", "date_end": "2026-03-01T10:00:00.000Z"}
@@ -300,7 +320,7 @@ def test_create_event_sends_imip_when_present():
     module = MagicMock()
     module.create_event.return_value = _make_event()
     inter = _build_interface(module)
-    with patch(_BUILD_REQUEST, return_value=_imip_message()):
+    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[_imip_message()]):
         response, code = inter.create_event("cal-key", _BODY)
     assert response["error_code"] == "S000000"
     assert code == 201
@@ -316,7 +336,7 @@ def test_create_event_sends_one_mail_per_attendee():
     module.create_event.return_value = _make_event()
     inter = _build_interface(module)
     message = _imip_message(recipients=("a@example.com", "b@example.com"))
-    with patch(_BUILD_REQUEST, return_value=message):
+    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
         inter.create_event("cal-key", _BODY)
     assert inter._mail_outgoing.send_raw_message.call_count == 2
     sent_to = {call.args[1]["To"] for call in inter._mail_outgoing.send_raw_message.call_args_list}
@@ -327,7 +347,7 @@ def test_create_event_without_attendees_does_not_send():
     module = MagicMock()
     module.create_event.return_value = _make_event()
     inter = _build_interface(module)
-    with patch(_BUILD_REQUEST, return_value=None):
+    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[]):
         inter.create_event("cal-key", _BODY)
     inter._mail_outgoing.send_raw_message.assert_not_called()
 
@@ -362,7 +382,7 @@ def test_create_event_one_failed_recipient_does_not_block_others():
     inter = _build_interface(module)
     inter._mail_outgoing.send_raw_message.side_effect = [RuntimeError("smtp down"), None]
     message = _imip_message(recipients=("a@example.com", "b@example.com"))
-    with patch(_BUILD_REQUEST, return_value=message):
+    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
         response, code = inter.create_event("cal-key", _BODY)
     assert response["error_code"] == "S000000"
     assert code == 201

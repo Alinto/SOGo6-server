@@ -240,6 +240,15 @@ def test_binary_attach_apple_filename(deserializer):
     assert attach.filename == "b.pdf"
 
 
+def test_cid_attach_left_out(deserializer):
+    """An ATTACH citing a part of its mail (cid:) designates nothing once read; the others are kept."""
+    text = _BINARY_ATTACH.replace(
+        "ATTACH;ENCODING=BASE64;VALUE=BINARY;FMTTYPE=application/pdf;{param}:cGRm\r\n",
+        "ATTACH;FILENAME=a.pdf:cid:f0@example.com\r\nATTACH:https://example.com/a.pdf\r\n",
+    )
+    assert [attach.url for attach in deserializer.deserialize(text).attachments] == ["https://example.com/a.pdf"]
+
+
 def test_example3_attendee(deserializer):
     event = deserializer.deserialize(ICAL_EXAMPLE_3)
     assert len(event.attendees) == 1

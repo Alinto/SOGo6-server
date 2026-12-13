@@ -4,7 +4,7 @@ Like ``InterfaceAgentCalendar``: no Flask context, no HTTP response formatting. 
 module goes up to the DAV dispatcher, which answers its HTTP status.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # pylint: disable=too-many-lines
 
 from dataclasses import replace
 from datetime import timedelta
@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from app.auth.User import User
-from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
+from app.config.settings.DomainSettings import (
+    CalendarContactSettings,
+    CalendarContactSettingsObj,
+    MailSettings,
+    MailSettingsObj,
+)
 from app.config.settings.UserSettings import UserCalendarGeneralSettings, UserGeneralSettings
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (
@@ -118,6 +123,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         # The user sources are read only to find the calendar users of a busy time request
         self._user_domain_settings: dict = user_domain_settings
+        self._calendar_settings: CalendarContactSettingsObj = CalendarContactSettingsObj(
+            user_domain_settings[CalendarContactSettings.subparent]
+        )
         self._schedules: bool | None = None
         # The acting user and the owner of the calendars, by owner: the user on its own calendars, and on the calendar
         # of another user, that user, read once in the request (see _calendar_user_for)
@@ -503,17 +511,24 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self, calendar_name: str, object_name: str, data: bytes, filename: str, mime_type: str
     ) -> str:
         """Add a file to an event found in the request, for its organizer (see ModuleCalendar.create_event_file), and
-        return its key. No iMIP: a change of files makes no new revision."""
+        return its key, then send its invitation again with all its files, when the server sends the invitations of the
+        user."""
         event: CalEvent = self._event_with_files(calendar_name=calendar_name, object_name=object_name)
+        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
         stored: CalEventFile
         _, stored = self.module.create_event_file(
-            calendar_user=self._calendar_user_for(self._require_calendar(calendar_name)),
+            calendar_user=calendar_user,
             event_key=event.require_key,
             data=data,
             filename=filename,
             mime_type=mime_type,
         )
         del self._events_by_name[(calendar_name, object_name)]
+        # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
+        for message in self.module.get_imip_builder().build_request(
+            calendar_user, event.require_key, self._calendar_settings
+        ):
+            self._send(message)
         return stored.key
 
     def update_event_file(
@@ -522,9 +537,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """Replace a file of an event found in the request by a new one, under a new key it returns (see
         ModuleCalendar.update_event_file)."""
         event: CalEvent = self._event_with_files(calendar_name=calendar_name, object_name=object_name)
+        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
         stored: CalEventFile
         _, stored = self.module.update_event_file(
-            calendar_user=self._calendar_user_for(self._require_calendar(calendar_name)),
+            calendar_user=calendar_user,
             event_key=event.require_key,
             file_key=file_key,
             data=data,
@@ -532,17 +548,24 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             mime_type=mime_type,
         )
         del self._events_by_name[(calendar_name, object_name)]
+        # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
+        for message in self.module.get_imip_builder().build_request(
+            calendar_user, event.require_key, self._calendar_settings
+        ):
+            self._send(message)
         return stored.key
 
     def delete_event_file(self, calendar_name: str, object_name: str, file_key: str) -> None:
         """Remove a file from an event found in the request (see ModuleCalendar.delete_event_file)."""
         event: CalEvent = self._event_with_files(calendar_name=calendar_name, object_name=object_name)
-        self.module.delete_event_file(
-            calendar_user=self._calendar_user_for(self._require_calendar(calendar_name)),
-            event_key=event.require_key,
-            file_key=file_key,
-        )
+        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
+        self.module.delete_event_file(calendar_user=calendar_user, event_key=event.require_key, file_key=file_key)
         del self._events_by_name[(calendar_name, object_name)]
+        # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
+        for message in self.module.get_imip_builder().build_request(
+            calendar_user, event.require_key, self._calendar_settings
+        ):
+            self._send(message)
 
     def schedules(self) -> bool:
         """Return whether the server sends the iMIP messages of the writes of the user over DAV (RFC 6638): unless
@@ -575,8 +598,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """
         Create an event or a task in a calendar from the VCALENDAR of a client, as the REST API does: the series, then
         each of its modified occurrences as "this occurrence" (see CalObjectDeserializerIcal). Its floating dates are
-        read in the time zone of the calendar. When the server schedules (see schedules), each component of an event
-        the user organizes sends its REQUEST, as by the REST API.
+        read in the time zone of the calendar. When the server schedules (see schedules), an event the user organizes
+        sends its REQUEST once written, the series and its occurrences in one message per attendee.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -612,17 +635,20 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         created: CalEvent = self.module.create_event(
             calendar_user=calendar_user, calendar_key=calendar.require_key, event=series, organizer=organizer
         )
-        self._send(ImipBuilder.build_request(created, calendar_user))
         for occurrence in deserializer.deserialize_with_update([created], body)[1:]:
-            written: CalEvent = self.module.update_event(
+            self.module.update_event(
                 calendar_user=calendar_user,
                 event_key=occurrence.require_key,
                 event_update=occurrence,
                 organizer=organizer,
             )
-            self._send(ImipBuilder.build_request(written, calendar_user))
+        # The series and its occurrences in one REQUEST per attendee
+        for message in self.module.get_imip_builder().build_request(
+            calendar_user, created.require_key, self._calendar_settings
+        ):
+            self._send(message)
 
-    def update_event(  # pylint: disable=too-many-locals
+    def update_event(  # pylint: disable=too-many-locals,too-many-branches
         self, calendar_name: str, object_name: str, body: str, keep_answers: bool = False
     ) -> None:
         """
@@ -633,9 +659,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         only what changed, and takes from an attendee only what an attendee may change, on each component, once given
         back what the client of an attendee rewrites (see _object_deserializer). Its floating dates are read in the time
         zone of the event replaced. When the server schedules (see schedules), the iMIP messages are sent as by the REST
-        API, by component: the CANCEL of an occurrence deleted, the REQUEST of a new
-        revision of an event the user organizes, the REPLY of a new answer of the user. The files of an event the user
-        organizes that it no longer cites are removed then (see _files_left_out).
+        API: the CANCEL of an occurrence deleted and the REPLY of a new answer of the user, by component, and for a new
+        revision of an event the user organizes, or files it no longer cites removed (see _files_left_out), the whole
+        object once written, in one REQUEST per attendee with the files left.
 
         :param calendar_name: The name of the calendar in the path
         :type calendar_name: str
@@ -651,7 +677,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :raises BugException: for an event not found in the request
         """
         stored: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
-        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
+        calendar: CalCalendar = self._require_calendar(calendar_name)
+        calendar_user: CalendarUser = self._calendar_user_for(calendar)
         deserializer: CalObjectDeserializerIcal = self._object_deserializer(
             default_timezone=stored[0].timezone, calendar_user=calendar_user
         )
@@ -688,7 +715,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                         sequence=occurrence.sequence,
                     )
                     self._send(
-                        InterfaceDavCalendar._message(calendar_user=calendar_user, stored=occurrence, written=declined)
+                        InterfaceDavCalendar._reply(calendar_user=calendar_user, stored=occurrence, written=declined)
                     )
                     continue
                 cancelled: CalEvent | None = self.module.delete_event(
@@ -697,6 +724,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 self._send(None if cancelled is None else ImipBuilder.build_cancel(cancelled))
             by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
+            # Files removed or a new revision: the whole object goes once written, its files removed
+            revised: bool = bool(left_out)
             for event in events:
                 written: CalEvent = self.module.update_event(
                     calendar_user=calendar_user,
@@ -705,15 +734,24 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                     organizer=organizer,
                 )
                 # A new occurrence is compared with its series
-                self._send(
-                    InterfaceDavCalendar._message(
-                        calendar_user=calendar_user, stored=by_slot.get(event.recurrence_id, stored[0]), written=written
+                previous: CalEvent = by_slot.get(event.recurrence_id, stored[0])
+                if not calendar_user.organizes(written):
+                    self._send(
+                        InterfaceDavCalendar._reply(calendar_user=calendar_user, stored=previous, written=written)
                     )
-                )
+                elif written.sequence > previous.sequence:
+                    # A client sends its whole object back on any change: a REQUEST for a new revision only
+                    revised = True
             for file in left_out:
                 self.module.delete_event_file(
                     calendar_user=calendar_user, event_key=stored[0].require_key, file_key=file.key
                 )
+            if revised:
+                # One REQUEST per attendee, with the whole object and its files (RFC 8607 section 3.12.6)
+                for message in self.module.get_imip_builder().build_request(
+                    calendar_user, stored[0].require_key, self._calendar_settings
+                ):
+                    self._send(message)
         del self._events_by_name[(calendar_name, object_name)]
 
     def delete_event(self, calendar_name: str, object_name: str, reply: bool = True) -> None:
@@ -853,14 +891,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 raise RequestException(error=err.ERROR_DAV_ORGANIZER_NOT_OWNER)
 
     @staticmethod
-    def _message(calendar_user: CalendarUser, stored: CalEvent, written: CalEvent) -> ImipMessage | None:
-        """Return the iMIP message of a component written in a calendar, compared with the one it replaced: the REQUEST
-        of a new revision of an event the user organizes, a client sending its whole object back on any change, else
-        the REPLY of a new answer of the user."""
-        if calendar_user.organizes(written):
-            if written.sequence <= stored.sequence:
-                return None
-            return ImipBuilder.build_request(written, calendar_user)
+    def _reply(calendar_user: CalendarUser, stored: CalEvent, written: CalEvent) -> ImipMessage | None:
+        """Return the REPLY of a component of an invitation written in a calendar, when the answer of the user changed
+        from the one it replaced."""
         mail: str = calendar_user.owner.mail
         if written.attendance_status_for(mail) == stored.attendance_status_for(mail):
             return None

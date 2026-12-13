@@ -248,9 +248,10 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             event: CalEvent = self._event_deserializer.deserialize(body)
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
             created: CalEvent = self.module.create_event(calendar_user, calendar_key, event, organizer)
-            imip_msg: ImipMessage | None = ImipBuilder.build_request(created, calendar_user)
-            if imip_msg is not None:
-                ImipSender.send(self._mail_outgoing, imip_msg)
+            ImipSender.send_all(
+                self._mail_outgoing,
+                self.module.get_imip_builder().build_request(calendar_user, created.require_key, self.settings),
+            )
             return create_api_base_response(self._event_serializer.serialize(created), code=201)
         except RequestException as ex:
             logger_api.error("create_event failed for user %s calendar %s: %s", self.user.uid, calendar_key, ex)
@@ -288,11 +289,14 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
                 # The following occurrences of a series changed are a new object, and the series cut before them a new
                 # revision (see CalendarSourceDb.split_event)
                 if updated.uid != existing.uid:
-                    cut: CalEvent = self.module.get_event(calendar_user, event_key)
-                    messages.append(ImipBuilder.build_request(cut, calendar_user))
+                    messages.extend(
+                        self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings)
+                    )
                 # A new revision only: the reminders and the TRANSP of the organizer are its own
                 if updated.uid != existing.uid or updated.sequence > existing.sequence:
-                    messages.append(ImipBuilder.build_request(updated, calendar_user))
+                    messages.extend(
+                        self.module.get_imip_builder().build_request(calendar_user, updated.require_key, self.settings)
+                    )
             elif updated.attendance_status_for(calendar_user.owner.mail) != answer:
                 # An attendee replies when their answer changed
                 messages.append(ImipBuilder.build_reply(updated, calendar_user))
@@ -353,15 +357,21 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
     def create_event_file(
         self, event_key: str, data: bytes, filename: str, mime_type: str
     ) -> tuple[dict[str, Any], int]:
-        """Add a file to an event its organizer writes; no iMIP, a change of files making no new revision."""
+        """Add a file to an event its organizer writes, then send its invitation again with all its files."""
         try:
             stored: CalEventFile
+            calendar_user: CalendarUser = self._event_user_for(event_key)
             _, stored = self.module.create_event_file(
-                calendar_user=self._event_user_for(event_key),
+                calendar_user=calendar_user,
                 event_key=event_key,
                 data=data,
                 filename=filename,
                 mime_type=mime_type,
+            )
+            # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
+            ImipSender.send_all(
+                self._mail_outgoing,
+                self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings),
             )
             return create_api_base_response(self._file_serializer.serialize(stored), code=201)
         except RequestException as ex:
@@ -371,13 +381,15 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
     def update_event_file(
         self, event_key: str, file_key: str, data: bytes, filename: str, mime_type: str
     ) -> tuple[dict[str, Any], int]:
-        """Replace a file of an event by a new one, under a new key; no iMIP."""
+        """Replace a file of an event by a new one, under a new key, then send its invitation again with all its
+        files."""
         try:
             stored: CalEventFile
+            calendar_user: CalendarUser = self._event_user_for(event_key)
             # The arguments of the module, which hands them on to its file processor the same way
             # pylint: disable=duplicate-code
             _, stored = self.module.update_event_file(
-                calendar_user=self._event_user_for(event_key),
+                calendar_user=calendar_user,
                 event_key=event_key,
                 file_key=file_key,
                 data=data,
@@ -385,16 +397,25 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
                 mime_type=mime_type,
             )
             # pylint: enable=duplicate-code
+            # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
+            ImipSender.send_all(
+                self._mail_outgoing,
+                self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings),
+            )
             return create_api_base_response(self._file_serializer.serialize(stored))
         except RequestException as ex:
             logger_api.error("update_event_file failed for user %s event %s: %s", self.user.uid, event_key, ex)
             return create_api_base_response(None, ex.error)
 
     def delete_event_file(self, event_key: str, file_key: str) -> tuple[dict[str, Any], int]:
-        """Remove a file from an event; no iMIP."""
+        """Remove a file from an event, then send its invitation again with the files left."""
         try:
-            self.module.delete_event_file(
-                calendar_user=self._event_user_for(event_key), event_key=event_key, file_key=file_key
+            calendar_user: CalendarUser = self._event_user_for(event_key)
+            self.module.delete_event_file(calendar_user=calendar_user, event_key=event_key, file_key=file_key)
+            # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
+            ImipSender.send_all(
+                self._mail_outgoing,
+                self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings),
             )
             return create_api_base_response(None)
         except RequestException as ex:

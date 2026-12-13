@@ -2,10 +2,13 @@
 from datetime import datetime, timezone
 
 from app.module.calendar.imip.ImipEmailTemplate import ImipEmailTemplate
+from app.module.calendar.imip.ImipFile import ImipFile
+from app.module.calendar.imip.ImipFiles import ImipFiles
 from app.module.calendar.imip.ImipMessage import ImipMessage
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 
@@ -82,3 +85,15 @@ def test_html_escapes_the_event():
     assert "<script>" not in page and "<b>Room" not in page
     assert "&lt;script&gt;x&lt;/script&gt;" in page
     assert "a &amp; b" in page
+
+
+def test_files_listed():
+    """The files a mail attaches are listed, and the ones it leaves out named with their size."""
+    attached = CalEventFile(key="f0", filename="plan<1>.pdf", mime_type="application/pdf", size=2048)
+    left = CalEventFile(key="f1", filename="big.zip", mime_type="application/zip", size=9 * 1024 * 1024)
+    message = _msg()
+    message.files = ImipFiles(attached=[ImipFile(file=attached, data=b"", content_id="f0@x")], left_out=[left])
+    text = ImipEmailTemplate.text(message=message, title="Team sync")
+    assert "Files: plan<1>.pdf (2.0 KB)" in text
+    assert "Not attached: big.zip (9.0 MB)" in text
+    assert "plan&lt;1&gt;.pdf (2.0 KB)" in ImipEmailTemplate.html(message=message, title="Team sync")

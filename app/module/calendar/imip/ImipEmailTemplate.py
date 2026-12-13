@@ -9,6 +9,8 @@ from app.module.calendar.CalendarConst import (
     IMIP_TEXT_ALL_DAY,
     IMIP_TEXT_ATTENDEES_LABEL,
     IMIP_TEXT_CANCEL,
+    IMIP_TEXT_FILES_LABEL,
+    IMIP_TEXT_FILES_LEFT_OUT_LABEL,
     IMIP_TEXT_ORGANIZER_LABEL,
     IMIP_TEXT_REPLY,
     IMIP_TEXT_REQUEST,
@@ -17,10 +19,12 @@ from app.module.calendar.CalendarConst import (
 )
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
+from app.utils.strings import readable_size
 
 if TYPE_CHECKING:
     from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.model.CalEventFile import CalEventFile
 
 _TEXT: dict[ImipMethod, str] = {
     ImipMethod.REQUEST: IMIP_TEXT_REQUEST,
@@ -50,7 +54,8 @@ _dict_serializer: CalEventSerializerDict = CalEventSerializerDict()
 
 class ImipEmailTemplate:
     """Writes the text and the HTML of an iMIP email: who sends what, then the title, the time of the event in its time
-    zone (from dates_with_tz, UTC without one), its place, organizer, attendees and description. Untranslated English,
+    zone (from dates_with_tz, UTC without one), its place, organizer, attendees, the files the mail attaches and the
+    ones it leaves out, and its description. Untranslated English,
     as the subjects; the values of the event are escaped in the HTML."""
 
     @staticmethod
@@ -107,7 +112,17 @@ class ImipEmailTemplate:
                 for attendee in event.attendees
             ]
             rows.append((IMIP_TEXT_ATTENDEES_LABEL, ", ".join(attendees)))
+        if message.files.attached:
+            attached: list[CalEventFile] = [file.file for file in message.files.attached]
+            rows.append((IMIP_TEXT_FILES_LABEL, ImipEmailTemplate._files(attached)))
+        if message.files.left_out:
+            rows.append((IMIP_TEXT_FILES_LEFT_OUT_LABEL, ImipEmailTemplate._files(message.files.left_out)))
         return rows
+
+    @staticmethod
+    def _files(files: list[CalEventFile]) -> str:
+        """Return the names of files with their size."""
+        return ", ".join(f"{file.filename} ({readable_size(file.size)})" for file in files)
 
     @staticmethod
     def _when(event: CalEvent) -> str | None:

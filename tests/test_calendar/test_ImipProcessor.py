@@ -21,12 +21,13 @@ from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFreque
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
+from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
-_serializer = CalEventSerializerIcal()
+_serializer = CalEventsSerializerIcal(CalEventSerializerIcal())
 
 
 # ---------------------------------------------------------------------------
@@ -58,7 +59,7 @@ def _make_event(**kwargs):
 
 
 def _build_imip_bytes(event: CalEvent, method: str) -> bytes:
-    return _serializer.build_imip(event, method).encode("utf-8")
+    return _serializer.build_imip([event], method).encode("utf-8")
 
 
 def _fake_user(uid="organizer@example.com"):

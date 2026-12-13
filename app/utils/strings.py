@@ -104,6 +104,16 @@ def lower_addresses(*mails: str | None) -> frozenset[str]:
     case."""
     return frozenset(mail.lower() for mail in mails if mail)
 
+
+def readable_size(octets: int) -> str:
+    """Return a size as a person reads it: octets below 1 KB, else KB or MB with one decimal, 1024-based."""
+    if octets < 1024:
+        return f"{octets} B"
+    if octets < 1024 * 1024:
+        return f"{octets / 1024:.1f} KB"
+    return f"{octets / (1024 * 1024):.1f} MB"
+
+
 def get_domain_from_contact(string_input: str) -> str|None:
     """
     A contact is either directly a mail "foo@bar.nu" or a full name

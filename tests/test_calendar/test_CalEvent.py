@@ -395,3 +395,21 @@ def test_organizer_content_keeps_files():
     stored.apply_organizer_content(parsed)
     assert stored.title == "Moved"
     assert [f.key for f in stored.files] == ["k1"]
+
+
+# ========== files_within ==========
+
+
+def _file(key, size):
+    return CalEventFile(key=key, filename=f"{key}.txt", mime_type="text/plain", size=size)
+
+
+def test_files_within_skips_one_too_big():
+    """A file the limit no longer holds is left out, a smaller one after it still fits."""
+    event = CalEvent(files=[_file("a", 3), _file("b", 5), _file("c", 2)])
+    assert [file.key for file in event.files_within(6)] == ["a", "c"]
+
+
+def test_files_within_without_limit():
+    event = CalEvent(files=[_file("a", 3), _file("b", 5)])
+    assert [file.key for file in event.files_within(None)] == ["a", "b"]

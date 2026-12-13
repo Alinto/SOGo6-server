@@ -274,8 +274,9 @@ class EventFileProcessor:
     @staticmethod
     def write_series(source: CalendarSource, event: CalEvent, files: list[CalEventFile]) -> ScopeResult:
         """Write the files of the series of an event on each of its rows, its master and its detached occurrences. The
-        attendees of the server get them by propagation of the result; the iMIP does not carry them, so the rows keep
-        their revision (SEQUENCE): a new one without a REQUEST would make the next answers of the others obsolete."""
+        attendees of the server get them by propagation of the result, the others by the invitation the interface
+        sends again with the files, under the same revision (SEQUENCE): a new one would make the answers of the
+        external attendees obsolete."""
         master: CalEvent = source.get_master_event_by_uid(event.require_uid) or event
         rows: list[CalEvent] = [master] + [
             occurrence

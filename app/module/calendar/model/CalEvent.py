@@ -417,6 +417,18 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         if self.organizer is not None:
             self.organizer.schedule_agent = agent
 
+    def files_within(self, size_limit: int | None) -> list[CalEventFile]:
+        """Return the files of the event its invitation mail attaches: in their order while their total stays within
+        ``size_limit`` octets (None: no limit), one the limit no longer holds left out, a smaller one after it may
+        still fit."""
+        within: list[CalEventFile] = []
+        total: int = 0
+        for file in self.files:
+            if size_limit is None or total + file.size <= size_limit:
+                within.append(file)
+                total += file.size
+        return within
+
     def without_schedule_agent(self) -> CalEvent:
         """Return a copy of the event as the server delivers it to a calendar user: without the SCHEDULE-AGENT of its
         organizer and its attendees, which a scheduling message never carries (RFC 6638 section 7.1)."""

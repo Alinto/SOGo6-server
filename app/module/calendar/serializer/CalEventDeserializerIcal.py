@@ -466,7 +466,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         return _ParticipantFields(
             organizer=organizer,
             attendees=[self._parse_attendee(p) for p in self._get_multi(vevent, "attendee")],
-            attachments=[self._parse_attach(p) for p in attach_props],
+            attachments=[self._parse_attach(p) for p in attach_props if not self._is_cid_attach(p)],
             files_cited=[self._file_deserializer.deserialize(p) for p in attach_props if self._cites_file(p)],
             categories=self._extract_categories(vevent),
             related_to=related_to,
@@ -581,6 +581,13 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
     def _is_binary(prop: Any) -> bool:
         """Return whether an ATTACH property holds the bytes of a file (RFC 5545 section 3.8.1.1)."""
         return prop.params.get("ENCODING", "").upper() == "BASE64" or prop.params.get("VALUE", "").upper() == "BINARY"
+
+    @staticmethod
+    def _is_cid_attach(prop: Any) -> bool:
+        """Return whether an ATTACH property has the value cid:<id>: the Content-ID of a part of the mail that carried
+        the iCalendar (RFC 2392, RFC 6047 section 5.1), which no longer exists once the iCalendar is read. It is
+        ignored."""
+        return not CalEventDeserializerIcal._is_binary(prop) and str(prop).lower().startswith("cid:")
 
     @staticmethod
     def _cites_file(prop: Any) -> bool:

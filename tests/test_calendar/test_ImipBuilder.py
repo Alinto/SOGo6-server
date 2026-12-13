@@ -1,18 +1,22 @@
 """Unit tests for ImipBuilder."""
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
 
+from app.config.settings.DomainSettings import CalendarContactSettingsObj
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalendarUser import CalendarUser
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
-
+from tests.test_calendar.fake_sources import FakeSources
+from tests.test_calendar.fake_storage import FakeStorage
 
 _UTC = timezone.utc
 
@@ -20,6 +24,7 @@ _UTC = timezone.utc
 def _make_event(**kwargs):
     defaults = dict(
         uid="evt@example.com",
+        key="evt-key",
         title="Meeting",
         date_start=datetime(2026, 6, 1, 9, tzinfo=_UTC),
         date_end=datetime(2026, 6, 1, 10, tzinfo=_UTC),
@@ -45,9 +50,18 @@ def _fake_user(uid="bob@example.com"):
 
 # ========== Tests for ImipBuilder.build_request ==========
 
+
+def _request(event, calendar_user):
+    """Return the only REQUEST of a single component, None when none goes."""
+    messages = ImipBuilder(FakeStorage(), FakeSources(event)).build_request(
+        calendar_user, event.key, CalendarContactSettingsObj()
+    )
+    return messages[0] if messages else None
+
+
 def test_build_request_returns_message():
     event = _make_event(organizer=_organizer(), attendees=[_attendee()])
-    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
+    msg = _request(event, _fake_user("alice@example.com"))
     assert msg is not None
     assert msg.method == ImipMethod.REQUEST
     assert msg.from_email == "alice@example.com"
@@ -55,20 +69,117 @@ def test_build_request_returns_message():
     assert "METHOD:REQUEST" in msg.ical_content
 
 
+def _stored(storage, key, size):
+    storage.blobs[key] = (b"x" * size, "application/pdf")
+    return CalEventFile(key=key, filename=f"{key}.pdf", mime_type="application/pdf", size=size)
+
+
+def _settings(**settings):
+    return CalendarContactSettingsObj(settings)
+
+
+def test_build_request_cites_its_files():
+    """The files a REQUEST attaches are cited by their Content-ID, the ones beyond the limit are not."""
+    storage = FakeStorage()
+    files = [_stored(storage, "f0", 3), _stored(storage, "f1", 2 * 1024 * 1024)]
+    event = _make_event(organizer=_organizer(), attendees=[_attendee()], files=files)
+    (msg,) = ImipBuilder(storage, FakeSources(event)).build_request(
+        _fake_user("alice@example.com"), event.key, _settings(SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB=1)
+    )
+    unfolded = msg.ical_content.replace("\r\n ", "")
+    attach = [line for line in unfolded.split("\r\n") if line.startswith("ATTACH")]
+    assert attach == ["ATTACH;FILENAME=f0.pdf;FMTTYPE=application/pdf;SIZE=3:cid:f0@example.com"]
+    assert [(file.file.key, file.data) for file in msg.files.attached] == [("f0", b"xxx")]
+    assert [file.key for file in msg.files.left_out] == ["f1"]
+
+
+@pytest.mark.parametrize("enabled, gone, attached", [(False, False, []), (True, True, [])])
+def test_build_request_without_files(enabled, gone, attached):
+    """No file when the domain turns them off; a file no longer stored is only named."""
+    storage = FakeStorage()
+    file = _stored(storage, "f0", 3)
+    if gone:
+        del storage.blobs["f0"]
+    event = _make_event(organizer=_organizer(), attendees=[_attendee()], files=[file])
+    (msg,) = ImipBuilder(storage, FakeSources(event)).build_request(
+        _fake_user("alice@example.com"), event.key, _settings(SOGO_D_CALENDAR_INVITATION_FILES_ENABLED=enabled)
+    )
+    assert msg.files.attached == attached
+    assert [file.key for file in msg.files.left_out] == (["f0"] if gone else [])
+
+
+def test_build_request_storage_failure_leaves_the_file_out():
+    """A storage that fails to read a file leaves it out: the invitation goes, the event being written already."""
+    storage = FakeStorage()
+    file = _stored(storage, "f0", 3)
+    storage.load = MagicMock(side_effect=OSError("storage down"))
+    event = _make_event(organizer=_organizer(), attendees=[_attendee()], files=[file])
+    (msg,) = ImipBuilder(storage, FakeSources(event)).build_request(
+        _fake_user("alice@example.com"), event.key, _settings()
+    )
+    assert (msg.files.attached, [left.key for left in msg.files.left_out]) == ([], ["f0"])
+
+
+def test_build_request_one_message_per_set_of_components():
+    """Each attendee gets one REQUEST with the components it attends, each one citing the files: read on the
+    occurrence that invites when the series has no attendee."""
+    storage = FakeStorage()
+    files = [_stored(storage, "f0", 3)]
+    series = _make_event(
+        key="s", organizer=_organizer(), attendees=[_attendee(), _attendee("carol@example.com")], files=files
+    )
+    occurrence = _make_event(
+        key="o",
+        organizer=_organizer(),
+        attendees=[_attendee(), _attendee("dave@example.com")],
+        recurrence_id=datetime(2026, 6, 8, 9, tzinfo=_UTC),
+        files=files,
+    )
+    messages = ImipBuilder(storage, FakeSources(series, occurrence)).build_request(
+        _fake_user("alice@example.com"), "o", _settings()
+    )
+    sent = {tuple(msg.to_emails): msg for msg in messages}
+    assert sorted(sent) == [("bob@example.com",), ("carol@example.com",), ("dave@example.com",)]
+    assert sent[("bob@example.com",)].ical_content.count("BEGIN:VEVENT") == 2
+    assert sent[("carol@example.com",)].ical_content.count("RECURRENCE-ID") == 0
+    assert sent[("dave@example.com",)].ical_content.count("RECURRENCE-ID") == 1
+    for msg in messages:
+        assert msg.ical_content.count("cid:f0@example.com") == msg.ical_content.count("BEGIN:VEVENT")
+    uninvited = replace(series, attendees=[])
+    (only,) = ImipBuilder(storage, FakeSources(uninvited, occurrence)).build_request(
+        _fake_user("alice@example.com"), "s", _settings()
+    )
+    assert [file.file.key for file in only.files.attached] == ["f0"]
+
+
+def test_build_request_by_an_attendee_is_empty():
+    series = _make_event(organizer=_organizer(), attendees=[_attendee()])
+    assert ImipBuilder(FakeStorage(), FakeSources(series)).build_request(
+        _fake_user("bob@example.com"), series.key, _settings()
+    ) == []
+
+
+def test_build_request_of_an_event_not_found_is_empty():
+    """The event written is read again; one no longer found sends nothing, the write standing."""
+    assert ImipBuilder(FakeStorage(), FakeSources()).build_request(
+        _fake_user("alice@example.com"), "gone", _settings()
+    ) == []
+
+
 def test_build_request_no_organizer_returns_none():
     event = _make_event(attendees=[_attendee()])
-    assert ImipBuilder.build_request(event, _fake_user("alice@example.com")) is None
+    assert _request(event, _fake_user("alice@example.com")) is None
 
 
 def test_build_request_no_attendees_returns_none():
     event = _make_event(organizer=_organizer())
-    assert ImipBuilder.build_request(event, _fake_user("alice@example.com")) is None
+    assert _request(event, _fake_user("alice@example.com")) is None
 
 
 def test_build_request_multiple_attendees_all_in_to():
     attendees = [_attendee("b@x.com"), _attendee("c@x.com")]
     event = _make_event(organizer=_organizer(), attendees=attendees)
-    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
+    msg = _request(event, _fake_user("alice@example.com"))
     assert set(msg.to_emails) == {"b@x.com", "c@x.com"}
 
 
@@ -84,7 +195,7 @@ def test_build_request_multiple_attendees_all_in_to():
 def test_build_request_by_owner_or_acting_user(organizer, sent):
     calendar_user = CalendarUser(user=_fake_user("carol@example.com").user, owner=_fake_user("bob@example.com").owner)
     event = _make_event(organizer=_organizer(organizer), attendees=[_attendee("guest@example.com")])
-    assert (ImipBuilder.build_request(event, calendar_user) is not None) is sent
+    assert (_request(event, calendar_user) is not None) is sent
 
 
 # ========== Tests for ImipBuilder.build_cancel ==========
@@ -166,7 +277,7 @@ def test_build_request_skips_client_attendees():
         CalAttendee(email="dave@example.com", schedule_agent=ScheduleAgent.NONE),
     ]
     event = _make_event(organizer=_organizer(), attendees=attendees)
-    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
+    msg = _request(event, _fake_user("alice@example.com"))
     assert msg.to_emails == ["bob@example.com"]
     # Never in a scheduling message
     assert "SCHEDULE-AGENT" not in msg.ical_content
@@ -175,7 +286,7 @@ def test_build_request_skips_client_attendees():
 def test_build_request_and_cancel_all_by_client():
     attendees = [CalAttendee(email="carol@example.com", schedule_agent=ScheduleAgent.CLIENT)]
     event = _make_event(organizer=_organizer(), attendees=attendees)
-    assert ImipBuilder.build_request(event, _fake_user("alice@example.com")) is None
+    assert _request(event, _fake_user("alice@example.com")) is None
     assert ImipBuilder.build_cancel(event) is None
 
 
@@ -188,7 +299,7 @@ def test_build_reply_by_client():
 def test_build_request_not_to_the_organizer_among_the_attendees():
     attendees = [_attendee(), CalAttendee(email="alice@example.com")]
     event = _make_event(organizer=_organizer(), attendees=attendees)
-    msg = ImipBuilder.build_request(event, _fake_user("alice@example.com"))
+    msg = _request(event, _fake_user("alice@example.com"))
     assert msg.to_emails == ["bob@example.com"]
 
 

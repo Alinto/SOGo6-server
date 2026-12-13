@@ -111,6 +111,7 @@ TEST COVERAGE:
         c. Refusals change nothing: no access (404), key through another event or forged (404), JSON body
            (400), no file part (422), beyond the request limit (413)
         d. Replace (new key, former one gone) and remove (also from the copy of the attendee)
+        e. In the invitation mails of LOGIN_2: attached, sent again when a file is added or removed
   S   Sharing and ACL (cross-account, LOGIN_1 shares with LOGIN_2, LOGIN_3 without share):
         a. Share management by the owner (PATCH, PUT, POST), refused to the others
         b. Discovery (/shared-calendars) and subscription (/calendars)
@@ -3182,7 +3183,80 @@ check_code "DELETE the file again" "$CODE" "404"
 check_error_code "DELETE the file again" "S000636"
 
 
-step "F5. Event files - cleanup"
+step "F5. Event files - in the invitation mails"
+info "The invitation of an event carries its files as attachments of its mail, and goes again with all of them when one
+  is added or removed. Needs a mailbox for LOGIN_2, read with the REST API."
+
+# Counts the mails of this subject in the inbox of a user. Arguments: authorization header, subject.
+mail_count() {
+    local auth="$1" subject="$2" box
+    req "$BASE/mailboxes" -H "$auth" > /dev/null
+    box=$(extract '.data[0].id')
+    req "$BASE/mailboxes/$box/folders/INBOX/mails?sort_by=date&sort_order=desc&page_size=100" -H "$auth" > /dev/null
+    body | jq --arg subject "$subject" '[.data[]? | select(.subject == $subject)] | length'
+}
+
+# Waits for more than <count> mails of this subject, then prints the names of the files of the newest one, "none"
+# without file, "no mail" when it does not arrive. Arguments: authorization header, subject, count before.
+newest_mail_files() {
+    local auth="$1" subject="$2" before="$3" box uid mails
+    req "$BASE/mailboxes" -H "$auth" > /dev/null
+    box=$(extract '.data[0].id')
+    for _ in $(seq 1 20); do
+        req "$BASE/mailboxes/$box/folders/INBOX/mails?sort_by=date&sort_order=desc&page_size=100" -H "$auth" > /dev/null
+        mails=$(body | jq -c --arg subject "$subject" '[.data[]? | select(.subject == $subject)]')
+        if [ "$(jq 'length' <<< "$mails")" -gt "$before" ]; then
+            uid=$(jq -r 'max_by(.uid | tonumber) | .uid' <<< "$mails")
+            req "$BASE/mailboxes/$box/folders/INBOX/mails/$uid" -H "$auth" > /dev/null
+            body | jq -r '[.data.attachments[]?.filename] | if length == 0 then "none" else join(",") end'
+            return 0
+        fi
+        sleep 1
+    done
+    echo "no mail"
+}
+
+# Checks the files of the newest invitation: check_mail_files <label> <subject> <count before> <expected>
+check_mail_files() {
+    local got; got=$(newest_mail_files "$H_AUTH_2" "$2" "$3")
+    [ "$got" = "$4" ] && ok "$1: $4" || fail "$1 - expected '$4', got '$got'"
+}
+
+CODE=$(req "$BASE/mailboxes" -H "$H_AUTH_2")
+if [ "$CODE" = "200" ]; then
+    M_SUBJECT="Invitation: Mailed files ${CAL_KEY:0:8}"
+    M_COUNT=$(mail_count "$H_AUTH_2" "$M_SUBJECT")
+    CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
+        -d "{
+            \"title\": \"Mailed files ${CAL_KEY:0:8}\",
+            \"date_start\": \"2037-09-25T09:00:00Z\",
+            \"date_end\":   \"2037-09-25T10:00:00Z\",
+            \"attendees\": [{\"email\": \"$LOGIN_2\", \"name\": \"User Two\", \"status\": \"needs-action\"}]
+        }")
+    check_code "POST event inviting LOGIN_2" "$CODE" "201"
+    M_EVT=$(extract '.data.key')
+    check_mail_files "files of the invitation" "$M_SUBJECT" "$M_COUNT" "none"
+
+    printf 'hello' > "$F_FILE"
+    M_COUNT=$(mail_count "$H_AUTH_2" "$M_SUBJECT")
+    CODE=$(req -X POST "$BASE/events/$M_EVT/files" -H "$H_AUTH" -F "file=@$F_FILE;filename=note.txt;type=text/plain")
+    check_code "POST /events/$M_EVT/files" "$CODE" "201"
+    M_KEY=$(extract '.data.key')
+    check_mail_files "files of the invitation sent again" "$M_SUBJECT" "$M_COUNT" "note.txt"
+
+    M_COUNT=$(mail_count "$H_AUTH_2" "$M_SUBJECT")
+    CODE=$(req -X DELETE "$BASE/events/$M_EVT/files/$M_KEY" -H "$H_AUTH")
+    check_code "DELETE /events/$M_EVT/files/$M_KEY" "$CODE" "200"
+    check_mail_files "files of the invitation sent again after the removal" "$M_SUBJECT" "$M_COUNT" "none"
+
+    CODE=$(req -X DELETE "$BASE/events/$M_EVT" -H "$H_AUTH")
+    check_code "DELETE /events/$M_EVT" "$CODE" "200"
+else
+    echo -e "${YELLOW}  [SKIP]${RESET} files in the invitation mails: no mailbox served at $BASE (HTTP $CODE)"
+fi
+
+
+step "F6. Event files - cleanup"
 info "Deletes the two events of the F steps. Skipped without -d."
 
 rm -f "$FILE_HDRS" "$F_FILE" "$F_BIG"

@@ -850,6 +850,8 @@ class CalendarContactSettings(SogoSchema):
     SOGO_D_REMINDER_ALLOW_MAIL = fields.Boolean(load_default=True, dump_default=True) #Allow user to set reminder sent by email for events/tasks
 
     SOGO_D_CALENDAR_PUBLIC_LINK_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Allow users to expose a calendar through a public .ics subscription URL
+    SOGO_D_CALENDAR_INVITATION_FILES_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Attach the files of an event to its invitation mails
+    SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB = fields.Integer(load_default=5, dump_default=5, validate=validate.Range(min=0)) #Max size in MB of the files attached to an invitation mail, base64 not counted. 0 means no limit.
 
 class CalendarContactSettingsObj(SettingsObj):
     """
@@ -864,4 +866,6 @@ class CalendarContactSettingsObj(SettingsObj):
     SOGO_D_JITSI_LINK_ENABLED: bool = True
     SOGO_D_JITSI_BASE_URL: str = "https://meet.jit.si"
     SOGO_D_CALENDAR_PUBLIC_LINK_ENABLED: bool = True
+    SOGO_D_CALENDAR_INVITATION_FILES_ENABLED: bool = True
+    SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB: int = 5
     SOGO_D_REMINDER_ALLOW_MAIL: bool = True

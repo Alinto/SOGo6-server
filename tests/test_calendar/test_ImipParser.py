@@ -9,11 +9,13 @@ from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
+from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.utils.errors import ERROR_CALENDAR_ICS_PARSE_FAILED, ERROR_CALENDAR_IMIP_INVALID_REQUEST
 from app.utils.exceptions import RequestException
 
 
 _serializer = CalEventSerializerIcal()
+_imip_serializer = CalEventsSerializerIcal(_serializer)
 
 
 def _make_event():
@@ -37,28 +39,28 @@ def _build_email(ical: str, from_addr: str = "alice@example.com", to_addr: str =
 # ========== Tests for ImipParser.parse ==========
 
 def test_parse_request_method():
-    ical = _serializer.build_imip(_make_event(), "REQUEST")
+    ical = _imip_serializer.build_imip([_make_event()], "REQUEST")
     raw = _build_email(ical)
     result = ImipParser.parse(raw)
     assert result.method == ImipMethod.REQUEST
 
 
 def test_parse_reply_method():
-    ical = _serializer.build_imip(_make_event(), "REPLY")
+    ical = _imip_serializer.build_imip([_make_event()], "REPLY")
     raw = _build_email(ical)
     result = ImipParser.parse(raw)
     assert result.method == ImipMethod.REPLY
 
 
 def test_parse_cancel_method():
-    ical = _serializer.build_imip(_make_event(), "CANCEL")
+    ical = _imip_serializer.build_imip([_make_event()], "CANCEL")
     raw = _build_email(ical)
     result = ImipParser.parse(raw)
     assert result.method == ImipMethod.CANCEL
 
 
 def test_parse_extracts_from_and_to():
-    ical = _serializer.build_imip(_make_event(), "REQUEST")
+    ical = _imip_serializer.build_imip([_make_event()], "REQUEST")
     raw = _build_email(ical, from_addr="organizer@example.com", to_addr="attendee@example.com")
     result = ImipParser.parse(raw)
     assert result.from_email == "organizer@example.com"
@@ -66,7 +68,7 @@ def test_parse_extracts_from_and_to():
 
 
 def test_parse_extracts_event_uid():
-    ical = _serializer.build_imip(_make_event(), "REQUEST")
+    ical = _imip_serializer.build_imip([_make_event()], "REQUEST")
     raw = _build_email(ical)
     result = ImipParser.parse(raw)
     assert result.event.uid == "test-uid@example.com"
@@ -123,7 +125,7 @@ def test_parse_unknown_method_raises():
 
 
 def test_parse_stores_ical_content():
-    ical = _serializer.build_imip(_make_event(), "REQUEST")
+    ical = _imip_serializer.build_imip([_make_event()], "REQUEST")
     raw = _build_email(ical)
     result = ImipParser.parse(raw)
     assert "METHOD:REQUEST" in result.ical_content
@@ -133,13 +135,13 @@ def test_parse_stores_ical_content():
 # ========== Tests for ImipParser.detect_method (non-raising) ==========
 
 def test_detect_method_request():
-    ical = _serializer.build_imip(_make_event(), "REQUEST")
+    ical = _imip_serializer.build_imip([_make_event()], "REQUEST")
     assert ImipParser.detect_method(ical.encode("utf-8")) == ImipMethod.REQUEST
 
 
 def test_detect_method_reply_and_cancel():
-    reply = _serializer.build_imip(_make_event(), "REPLY")
-    cancel = _serializer.build_imip(_make_event(), "CANCEL")
+    reply = _imip_serializer.build_imip([_make_event()], "REPLY")
+    cancel = _imip_serializer.build_imip([_make_event()], "CANCEL")
     assert ImipParser.detect_method(reply.encode("utf-8")) == ImipMethod.REPLY
     assert ImipParser.detect_method(cancel.encode("utf-8")) == ImipMethod.CANCEL
 

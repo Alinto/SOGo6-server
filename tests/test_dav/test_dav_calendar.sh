@@ -49,6 +49,9 @@ POSITIONAL ARGUMENTS:
 Thunderbird is started headless on a temporary profile, removed at the end. Its checks are skipped when it is
 not installed; THUNDERBIRD names its binary when it is not in a usual place.
 
+The files of the invitation mails (F8) change two settings of the domain of the user through the admin API, as
+ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), given back at the end.
+
 TEST COVERAGE:
    1  Authentication (challenge, unknown login, alias of an account)
    2  Discovery (well-known URIs, principal, homes, root of SOGo 5)
@@ -77,7 +80,8 @@ TEST COVERAGE:
       REST, refused requests, the limit of attendees, invitations sent by the client, the attendee grid of Thunderbird
   F   Files of the events (RFC 8607 managed attachments): announced with their limits, added, written in the object
       and downloaded over DAV and REST, refused requests and limits, sent back by a client with or without MANAGED-ID,
-      copied, removed by a PUT without them, of an invitation, replaced and removed, of a series, in Thunderbird
+      copied, removed by a PUT without them, of an invitation, replaced and removed, of a series, in Thunderbird,
+      in the invitation mails (attached, sent again, size limit and setting of the domain)
 EOF
     exit 0
 }
@@ -177,7 +181,11 @@ TMPFILE="$WORKDIR/body"
 HDRFILE="$WORKDIR/headers"
 TB_PID=""
 
+# Whether step F8 changed the settings of the domain, given back at exit
+DOMAIN_CHANGED=""
 cleanup() {
+    # The domain settings step F8 changes, given back whatever the outcome of the run
+    [ -n "$DOMAIN_CHANGED" ] && restore_domain_settings
     if [ -n "$TB_PID" ]; then
         kill "$TB_PID" 2>/dev/null || true
         wait "$TB_PID" 2>/dev/null || true
@@ -3278,6 +3286,145 @@ END:VEVENT")
     check_code "the file removed with the series is gone" "$CODE" "404"
 else
     skip "files in Thunderbird"
+fi
+
+
+step "F8. Files - in the invitation mails"
+info "The invitation carries the files of the event as attachments of its mail, cited by cid: in its iCalendar, and
+  goes again with all of them when one is added or removed. The domain limits their size and can turn them off
+  (SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB, SOGO_D_CALENDAR_INVITATION_FILES_ENABLED), the invitation still
+  going again, without them; changed here through the admin API and given back at the end. Needs a mailbox for
+  $OTHER, read with the REST API."
+
+ADMIN_BASE="${BASE%/user/v1}/admin/v1"
+ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
+DOMAIN="${USER#*@}"
+
+# Changes the settings of the files of the invitations through the admin API: of the own configuration of the domain
+# of the user, else of the configuration every domain without one takes. A domain created for the run would take the
+# defaults of the schema for the settings it is not given (its mail and user sources among them): never done here.
+# Argument: the JSON of the settings.
+set_domain_settings() {
+    req -X PATCH "$DOMAIN_TARGET" -H "$H_ADMIN" -H "Content-Type: application/json" \
+        -d "{\"settings\": {\"CALENDAR_CONTACT_SETTINGS\": $1}}"
+}
+
+# Gives back the two settings their values from before the run.
+restore_domain_settings() {
+    set_domain_settings "$DOMAIN_SAVED" > /dev/null
+    DOMAIN_CHANGED=""
+}
+
+# Counts the mails of this subject in the inbox of a user. Arguments: authorization header, subject.
+mail_count() {
+    local auth="$1" subject="$2" box
+    req "$BASE/mailboxes" -H "$auth" > /dev/null
+    box=$(extract '.data[0].id')
+    req "$BASE/mailboxes/$box/folders/INBOX/mails?sort_by=date&sort_order=desc&page_size=100" -H "$auth" > /dev/null
+    body | jq --arg subject "$subject" '[.data[]? | select(.subject == $subject)] | length'
+}
+
+# Waits for more than <count> mails of this subject, then prints the names of the files of the newest one, "none"
+# without file, "no mail" when it does not arrive, and keeps its text in newest.txt. Arguments: authorization header,
+# subject, count before.
+newest_mail_files() {
+    local auth="$1" subject="$2" before="$3" box uid mails
+    req "$BASE/mailboxes" -H "$auth" > /dev/null
+    box=$(extract '.data[0].id')
+    for _ in $(seq 1 20); do
+        req "$BASE/mailboxes/$box/folders/INBOX/mails?sort_by=date&sort_order=desc&page_size=100" -H "$auth" > /dev/null
+        mails=$(body | jq -c --arg subject "$subject" '[.data[]? | select(.subject == $subject)]')
+        if [ "$(jq 'length' <<< "$mails")" -gt "$before" ]; then
+            uid=$(jq -r 'max_by(.uid | tonumber) | .uid' <<< "$mails")
+            req "$BASE/mailboxes/$box/folders/INBOX/mails/$uid" -H "$auth" > /dev/null
+            body | jq -r '[.data.contents[]? | select(.contentType == "text/plain") | .content] | join("")' \
+                > "$WORKDIR/newest.txt"
+            body | jq -r '[.data.attachments[]?.filename] | if length == 0 then "none" else join(",") end'
+            return 0
+        fi
+        sleep 1
+    done
+    echo "no mail"
+}
+
+CODE=$(req "$BASE/mailboxes" -H "$H_OTHER")
+if [ "$CODE" = "200" ]; then
+    CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
+        -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
+    check_code "POST admin /auth/login" "$CODE" "200"
+    H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
+    req "$ADMIN_BASE/config/domains/$DOMAIN" -H "$H_ADMIN" > /dev/null
+    if [ "$(extract '.data.domain_name')" = "$DOMAIN" ]; then
+        DOMAIN_TARGET="$ADMIN_BASE/config/domains/$DOMAIN"
+        SETTINGS_PATH='.data.settings.CALENDAR_CONTACT_SETTINGS'
+    else
+        DOMAIN_TARGET="$ADMIN_BASE/config/domain-default"
+        req "$DOMAIN_TARGET" -H "$H_ADMIN" > /dev/null
+        SETTINGS_PATH='.data.CALENDAR_CONTACT_SETTINGS'
+    fi
+    DOMAIN_SAVED=$(body | jq -c "$SETTINGS_PATH | {
+        SOGO_D_CALENDAR_INVITATION_FILES_ENABLED: (if has(\"SOGO_D_CALENDAR_INVITATION_FILES_ENABLED\")
+            then .SOGO_D_CALENDAR_INVITATION_FILES_ENABLED else null end),
+        SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB: (if has(\"SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB\")
+            then .SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB else null end)}")
+
+    SUBJECT="Invitation: Files mailed $RUN"
+    MAILED_OBJ="${CAL_PATH}files-mailed-$RUN.ics"
+    COUNT=$(mail_count "$H_OTHER" "$SUBJECT")
+    CODE=$(put "$MAILED_OBJ" "BEGIN:VEVENT
+UID:files-mailed-$RUN
+DTSTAMP:20370901T080000Z
+DTSTART:20370916T080000Z
+DTEND:20370916T090000Z
+SUMMARY:Files mailed $RUN
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT")
+    check_code "PUT of an invitation to $OTHER" "$CODE" "201"
+    check_equal "files of the invitation" "$(newest_mail_files "$H_OTHER" "$SUBJECT" "$COUNT")" "none"
+
+    printf 'hello' > "$WORKDIR/note.txt"
+    COUNT=$(mail_count "$H_OTHER" "$SUBJECT")
+    CODE=$(dav POST "$MAILED_OBJ?action=attachment-add" -H "Content-Type: text/plain" \
+        -H "Content-Disposition: attachment; filename=note.txt" --data-binary "@$WORKDIR/note.txt")
+    check_code "POST attachment-add" "$CODE" "201"
+    NOTE_KEY=$(header Cal-Managed-ID)
+    check_equal "files of the invitation sent again" "$(newest_mail_files "$H_OTHER" "$SUBJECT" "$COUNT")" "note.txt"
+
+    COUNT=$(mail_count "$H_OTHER" "$SUBJECT")
+    CODE=$(dav POST "$MAILED_OBJ?action=attachment-remove&managed-id=$NOTE_KEY")
+    check_code "POST attachment-remove" "$CODE" "204"
+    check_equal "files of the invitation sent again after the removal" \
+        "$(newest_mail_files "$H_OTHER" "$SUBJECT" "$COUNT")" "none"
+
+    DOMAIN_CHANGED=true
+    CODE=$(set_domain_settings '{"SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB": 1}')
+    check_code "PATCH admin domain: size limit of 1 MB" "$CODE" "200"
+    head -c 1572864 /dev/zero | tr '\0' 'x' > "$WORKDIR/big.txt"
+    COUNT=$(mail_count "$H_OTHER" "$SUBJECT")
+    CODE=$(dav POST "$MAILED_OBJ?action=attachment-add" -H "Content-Type: text/plain" \
+        -H "Content-Disposition: attachment; filename=big.txt" --data-binary "@$WORKDIR/big.txt")
+    check_code "POST attachment-add of 1.5 MB" "$CODE" "201"
+    BIG_KEY=$(header Cal-Managed-ID)
+    check_equal "files of the invitation beyond the limit" "$(newest_mail_files "$H_OTHER" "$SUBJECT" "$COUNT")" "none"
+    check_contains "text of the invitation beyond the limit" "$(cat "$WORKDIR/newest.txt")" \
+        "Not attached: big.txt (1.5 MB)"
+
+    CODE=$(set_domain_settings '{"SOGO_D_CALENDAR_INVITATION_FILES_ENABLED": false}')
+    check_code "PATCH admin domain: files of the invitations off" "$CODE" "200"
+    COUNT=$(mail_count "$H_OTHER" "$SUBJECT")
+    CODE=$(dav POST "$MAILED_OBJ?action=attachment-add" -H "Content-Type: text/plain" \
+        -H "Content-Disposition: attachment; filename=note.txt" --data-binary "@$WORKDIR/note.txt")
+    check_code "POST attachment-add, files off" "$CODE" "201"
+    check_equal "invitation sent again without its files, files off" \
+        "$(newest_mail_files "$H_OTHER" "$SUBJECT" "$COUNT")" "none"
+    restore_domain_settings
+
+    CODE=$(dav DELETE "$MAILED_OBJ")
+    check_code "DELETE of the invitation" "$CODE" "204"
+else
+    skip "files in the invitation mails: no mailbox served at $BASE (HTTP $CODE)"
 fi
 
 

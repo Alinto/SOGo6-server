@@ -19,6 +19,7 @@ from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
+from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
@@ -38,6 +39,8 @@ from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFreque
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
+from tests.test_calendar.fake_sources import FakeSources
+from tests.test_calendar.fake_storage import FakeStorage
 
 _UTC = timezone.utc
 DISPLAYNAME = DavName(namespace="DAV:", name="displayname")
@@ -91,6 +94,10 @@ class FakeModuleCalendar:
     def __init__(self, calendars):
         self.calendars = calendars
         self.users = []
+        # The events created, the storage of the files and the builder of the REQUEST, which reads them again
+        self.created = []
+        self.storage = FakeStorage()
+        self.imip_builder = RecordingImipBuilder(self)
         # The listing, the type, the user, the calendar, the bounds, expand and the names of each read
         self.reads = []
         self.events = None
@@ -152,9 +159,15 @@ class FakeModuleCalendar:
     def delete_task(self, calendar_user, task_key):
         self.deleted.append(("task", calendar_user.user, task_key))
 
+    def get_imip_builder(self):
+        return self.imip_builder
+
     def create_event(self, calendar_user, calendar_key, event, organizer):
         self.written.append(("create event", calendar_key, event, organizer))
-        return replace(event, key="k-new")
+        created = replace(event, key="k-new")
+        self.created.append(created)
+        return created
+
 
     def create_task(self, calendar_user, calendar_key, task):
         self.written.append(("create task", calendar_key, task))
@@ -231,12 +244,42 @@ class FakeUserProfile:
         return {part.upper(): self.calendar_preferences}
 
 
+class ModuleEvents(FakeSources):
+    """The events of the fake calendar module as last written, the ones it created included, read again by key."""
+
+    def __init__(self, module):
+        super().__init__()
+        self._module = module
+
+    def require_event(self, user_uid, event_key):
+        by_key = {event.key: event for event in [*(self._module.events or EVENTS), *self._module.created]}
+        for action, key, *written in self._module.written:
+            if action == "update event":
+                by_key[key] = replace(written[0], key=key)
+        self.events = list(by_key.values())
+        return super().require_event(user_uid, event_key)
+
+
+class RecordingImipBuilder(ImipBuilder):
+    """The builder of the calendar module, on the events of the fake one, keeping the key of each REQUEST asked."""
+
+    def __init__(self, module):
+        super().__init__(module.storage, ModuleEvents(module))
+        self.requested = []
+
+    def build_request(self, calendar_user, event_key, domain_settings):
+        self.requested.append(event_key)
+        return super().build_request(calendar_user, event_key, domain_settings)
+
+
 class FakeMailOutgoing:
     def __init__(self):
         self.sent = []
+        self.messages = []
 
     def send_raw_message(self, identity, message):
         self.sent.append((message["To"], message["Subject"]))
+        self.messages.append(message)
 
 
 def _built(monkeypatch, interface_class=InterfaceDavCalendar):
@@ -248,7 +291,7 @@ def _built(monkeypatch, interface_class=InterfaceDavCalendar):
     return interface_class(
         process_setting=None,
         user=USER,
-        user_domain_settings={"MAIL_SETTINGS": {}},
+        user_domain_settings={"MAIL_SETTINGS": {}, "CALENDAR_CONTACT_SETTINGS": {}},
         cache=None,
         calendar_serializer=FakeCalendarSerializer(),
         calendar_deserializer=FakeCalendarDeserializer(),
@@ -1625,3 +1668,74 @@ def test_update_event_files_cited_read_before_the_write(interface):
     ics = _object_ics("ATTACH;MANAGED-ID=k1:https://h/x.ics/k1", "ATTACH:https://h/x.ics/k2")
     _updated(interface, "single@example.org.ics", ics)
     assert deleted == []
+
+
+# ========== files of the invitations ==========
+
+
+def _invited(interface, monkeypatch):
+    """Make the user the organizer of the weekly event, with bob as attendee."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.module.events = [
+        replace(
+            EVENTS[1],
+            organizer=CalOrganizer(email="alice@example.org"),
+            attendees=[CalAttendee(email="bob@example.org")],
+        )
+    ]
+
+
+def test_file_change_sends_invitation_again(interface, monkeypatch):
+    """Each change of the files of an event sends its invitation again with all of them (RFC 8607 section 3.12.6),
+    the object read again in its calendar."""
+    _invited(interface, monkeypatch)
+    interface.module.create_event_file = lambda **kwargs: (EVENTS[1], _FILE)
+    name = {"calendar_name": "personal", "object_name": "weekly@example.org.ics"}
+    interface.get_event(**name)
+    interface.create_event_file(**name, data=b"pdf", filename="a.pdf", mime_type="application/pdf")
+    assert interface.module.imip_builder.requested == ["k-master"]
+    assert [to for to, _ in _sent(interface)] == ["bob@example.org"]
+
+
+def test_file_change_scheduled_by_the_client(interface, monkeypatch):
+    _invited(interface, monkeypatch)
+    interface._user_module.calendar_preferences["SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV"] = True
+    interface.module.delete_event_file = lambda **kwargs: EVENTS[1]
+    name = {"calendar_name": "personal", "object_name": "weekly@example.org.ics"}
+    interface.get_event(**name)
+    interface.delete_event_file(**name, file_key="k1")
+    assert _sent(interface) == []
+
+
+def test_update_removing_files_sends_the_object_once(interface, monkeypatch):
+    """A PUT of the organizer removing files sends the whole object once they are removed, not a REQUEST still
+    carrying them."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    deleted = _with_two_files(interface, organizer=CalOrganizer(email="alice@example.org"))
+    interface.module.events[0].attendees = [CalAttendee(email="bob@example.org")]
+    _updated(
+        interface,
+        "single@example.org.ics",
+        _object_ics("SEQUENCE:1", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org"),
+    )
+    assert deleted == ["k1", "k2"]
+    assert interface.module.imip_builder.requested == ["k-single"]
+    assert [to for to, _ in _sent(interface)] == ["bob@example.org"]
+
+
+def test_created_invitation_carries_its_files(interface, monkeypatch):
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    create = interface.module.create_event
+
+    def create_with_file(**kwargs):
+        interface.module.created.append(replace(create(**kwargs), files=[_FILE]))
+        return interface.module.created[-1]
+
+    interface.module.create_event = create_with_file
+    interface.module.storage.blobs[_FILE.key] = (b"pdf", _FILE.mime_type)
+    ics = _event_ics(
+        "meeting", "SUMMARY:Meeting", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org"
+    )
+    interface.create_event(calendar_name="personal", object_name="meeting.ics", body=ics)
+    (message,) = interface._mail_outgoing.messages
+    assert message.get_content_type() == "multipart/mixed"

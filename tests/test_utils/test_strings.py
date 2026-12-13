@@ -6,6 +6,7 @@ from app.utils.strings import (
     lower_login_domain,
     parse_url_str,
     quote,
+    readable_size,
     sogo5_identifier,
     strip_accents,
     unquote,
@@ -88,3 +89,8 @@ def test_unquote():
 )
 def test_sogo5_identifier(value, escaped):
     assert sogo5_identifier(value) == escaped
+
+
+@pytest.mark.parametrize("octets, text", [(512, "512 B"), (1536, "1.5 KB"), (5 * 1024 * 1024, "5.0 MB")])
+def test_readable_size(octets, text):
+    assert readable_size(octets) == text

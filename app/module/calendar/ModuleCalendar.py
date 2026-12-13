@@ -13,6 +13,7 @@ from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerial
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.module.calendar.serializer.CalCalendarSerializerIcal import CalCalendarSerializerIcal
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyEngine, FreeBusyPrefs
+from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
 from app.module.calendar.imip.ImipProcessor import ImipProcessor
@@ -69,7 +70,7 @@ if TYPE_CHECKING:
 # Apologize for the looong class content. This needs rework !
 #TODO : Shorten ModuleCalendar class
 # pylint: disable=too-many-lines
-class ModuleCalendar:  # pylint: disable=too-many-public-methods
+class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instance-attributes
     """Module for calendar and event operations."""
 
     def __init__(
@@ -89,6 +90,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             module_args={"process_setting": process_settings, "source": StorageSource.CALENDAR, "db": self._db},
         )
         self._files: EventFileProcessor = EventFileProcessor(storage, sources=self._sources, acl=self._acl)
+        self._imip_builder: ImipBuilder = ImipBuilder(storage, sources=self._sources)
 
     def __del__(self) -> None:
         if hasattr(self, "_db"):
@@ -699,6 +701,11 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     #
     # iMIP - thin wrappers delegating to ImipProcessor
     #
+    def get_imip_builder(self) -> ImipBuilder:
+        """Return the builder of the iMIP messages of the imip package, on the calendars and the storage of the
+        module."""
+        return self._imip_builder
+
     def process_imip(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:
         """Process an incoming iMIP message, dispatching on its iTIP method.
 

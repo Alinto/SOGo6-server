@@ -3,10 +3,11 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
-from icalendar import Component
+from icalendar import Calendar, Component
 
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalEventsSerializer import CalEventsSerializer
+from app.module.calendar.serializer.EnvelopeIcal import EnvelopeIcal
 from app.utils.datetime.DateTimeUtils import to_utc
 
 if TYPE_CHECKING:
@@ -51,6 +52,15 @@ class CalEventsSerializerIcal(CalEventsSerializer[list]):
             )
             for event in events
         ]
+
+    def build_imip(self, events: list[CalEvent], method: str) -> str:
+        """Build the iTIP VCALENDAR of an iMIP message (RFC 6047): its METHOD, then the components of one object, a
+        single one or a series with its detached occurrences (RFC 5546 section 3.2.2.1). method is one of REQUEST,
+        REPLY, CANCEL, ADD, REFRESH, COUNTER, DECLINECOUNTER."""
+        vcalendar: Calendar = EnvelopeIcal.new_vcalendar(method=method.upper())
+        for component in self.serialize(events):
+            vcalendar.add_component(component)
+        return vcalendar.to_ical().decode("utf-8")
 
     def _build_component(self, event: CalEvent, series_all_day: bool | None, slots: set[datetime]) -> Component:
         """Build the component of an event, from the type of the series of its UID and the slots of the detached

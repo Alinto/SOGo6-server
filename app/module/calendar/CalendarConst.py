@@ -123,6 +123,9 @@ IMIP_TEXT_WHERE_LABEL: str = "Where"
 IMIP_TEXT_ORGANIZER_LABEL: str = "Organizer"
 IMIP_TEXT_ATTENDEES_LABEL: str = "Attendees"
 IMIP_TEXT_ALL_DAY: str = "all day"
+IMIP_TEXT_FILES_LABEL: str = "Files"
+# Files beyond the size limit of the domain, or no longer stored
+IMIP_TEXT_FILES_LEFT_OUT_LABEL: str = "Not attached"
 
 # User-facing words of the email reminder message (subject prefix + body labels).
 #

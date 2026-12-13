@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app.module.calendar.imip.ImipFiles import ImipFiles
 from app.module.calendar.imip.ImipMethod import ImipMethod
 
 if TYPE_CHECKING:
@@ -21,3 +22,5 @@ class ImipMessage:
     from_email: str
     to_emails: list[str] = field(default_factory=list)
     ical_content: str = ""
+    # The files of the event a REQUEST carries, none for the other methods
+    files: ImipFiles = field(default_factory=ImipFiles)

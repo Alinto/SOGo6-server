@@ -3,47 +3,93 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING
 
+from app.module.calendar.imip.ImipFiles import ImipFiles
 from app.module.calendar.imip.ImipMessage import ImipMessage
 from app.module.calendar.imip.ImipMethod import ImipMethod
+from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
+from app.manager.storage.ClientStorage import ClientStorage
+from app.module.calendar.imip.ImipFile import ImipFile
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
+from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
+from app.utils.exceptions import RequestException
+from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
+    from app.config.settings.DomainSettings import CalendarContactSettingsObj
+    from app.module.calendar.source.CalendarSource import CalendarSource
+    from app.module.calendar.source.CalendarSources import CalendarSources
     from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.model.CalEventFile import CalEventFile
     from app.module.calendar.model.CalendarUser import CalendarUser
 
-_serializer: CalEventSerializerIcal = CalEventSerializerIcal()
+_events_serializer: CalEventsSerializerIcal = CalEventsSerializerIcal(CalEventSerializerIcal())
 
 
 class ImipBuilder:
     """Builds outgoing iMIP email payloads from CalEvent objects (RFC 6047).
 
     A message goes only to the calendar users whose SCHEDULE-AGENT leaves the scheduling to the server, and never
-    carries this parameter (RFC 6638 section 7.1).
+    carries this parameter (RFC 6638 section 7.1). A REQUEST carries the whole object of the event and its files,
+    read in the calendars and the storage of the calendar module, which builds it (ModuleCalendar.get_imip_builder);
+    the other messages have none.
     """
 
-    @staticmethod
-    def build_request(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
-        """Build a METHOD:REQUEST message addressed to the attendees the server schedules.
+    def __init__(self, storage: ClientStorage, sources: CalendarSources) -> None:
+        """``storage`` holds the bytes of the files of the events, ``sources`` the calendars they are read in."""
+        self._storage: ClientStorage = storage
+        self._sources: CalendarSources = sources
 
-        Sent when an organizer creates or updates an event with attendees.
-        Returns None if the event has no organizer or no attendee the server schedules, or if someone else organizes
-        it: an attendee storing or editing an invitation never sends it in the name of its organizer.
+    def build_request(
+        self, calendar_user: CalendarUser, event_key: str, domain_settings: CalendarContactSettingsObj
+    ) -> list[ImipMessage]:
+        """Build the REQUEST its organizer sends for an event created, revised or whose files changed: the whole
+        object read again, its series and its detached occurrences, or the occurrences of an invitation to some only
+        (see _components). Each attendee the server schedules gets one message with the components it attends
+        (RFC 5546 section 3.2.2.1), carrying the files the domain of the user lets it attach (see _files), cited as
+        cid:<Content-ID> (RFC 6047 section 5.1). None when someone else organizes the event: an attendee storing or
+        editing an invitation never sends it in the name of its organizer.
+
+        :param calendar_user: The user writing the event and the owner of its calendar
+        :type calendar_user: CalendarUser
+        :param event_key: The key of the event written, or of one of its components
+        :type event_key: str
+        :param domain_settings: The calendar settings of the domain of the user
+        :type domain_settings: CalendarContactSettingsObj
+        :return: One message per set of components attended, none without an attendee the server schedules
+        :rtype: list[ImipMessage]
         """
-        if not event.organizer or not calendar_user.organizes(event):
-            return None
-        recipients: list[str] = ImipBuilder._recipients(event)
-        if not recipients:
-            return None
-        ical = _serializer.build_imip(event.without_schedule_agent(), "REQUEST")
-        return ImipMessage(
-            method=ImipMethod.REQUEST,
-            event=event,
-            from_email=event.organizer.email,
-            to_emails=recipients,
-            ical_content=ical,
-        )
+        events: list[CalEvent] = self._components(calendar_user=calendar_user, event_key=event_key)
+        if not events:
+            return []
+        series: CalEvent = next((event for event in events if event.recurrence_id is None), events[0])
+        if not series.organizer or not calendar_user.organizes(series):
+            return []
+        attended: dict[str, list[int]] = {}
+        for index, event in enumerate(events):
+            for recipient in ImipBuilder._recipients(event):
+                attended.setdefault(recipient, []).append(index)
+        if not attended:
+            return []
+        files: ImipFiles = self._files(events=events, domain_settings=domain_settings)
+        recipients_of: dict[tuple[int, ...], list[str]] = {}
+        for recipient, indexes in attended.items():
+            recipients_of.setdefault(tuple(indexes), []).append(recipient)
+        return [
+            ImipMessage(
+                method=ImipMethod.REQUEST,
+                event=events[indexes[0]],
+                from_email=series.organizer.email,
+                to_emails=recipients,
+                ical_content=_events_serializer.build_imip(
+                    [ImipBuilder._with_cid_attachments(events[i].without_schedule_agent(), files) for i in indexes],
+                    "REQUEST",
+                ),
+                files=files,
+            )
+            for indexes, recipients in recipients_of.items()
+        ]
 
     @staticmethod
     def build_cancel(event: CalEvent) -> ImipMessage | None:
@@ -57,7 +103,7 @@ class ImipBuilder:
         recipients: list[str] = ImipBuilder._recipients(event)
         if not recipients:
             return None
-        ical = _serializer.build_imip(event.without_schedule_agent(), "CANCEL")
+        ical = _events_serializer.build_imip([event.without_schedule_agent()], "CANCEL")
         return ImipMessage(
             method=ImipMethod.CANCEL,
             event=event,
@@ -91,7 +137,7 @@ class ImipBuilder:
         if replying_attendee is None:
             return None
         reply_event: CalEvent = dataclasses.replace(event, attendees=[replying_attendee])
-        ical = _serializer.build_imip(reply_event.without_schedule_agent(), "REPLY")
+        ical = _events_serializer.build_imip([reply_event.without_schedule_agent()], "REPLY")
         return ImipMessage(
             method=ImipMethod.REPLY,
             event=reply_event,
@@ -115,6 +161,69 @@ class ImipBuilder:
             ],
         )
         return ImipBuilder.build_reply(declined, calendar_user)
+
+    def _components(self, calendar_user: CalendarUser, event_key: str) -> list[CalEvent]:
+        """Return the components of the object of an event, its series first. None when it is no longer found: the
+        event is written already, its invitation is not sent rather than the write failing."""
+        try:
+            source: CalendarSource
+            event: CalEvent
+            source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
+        except RequestException as ex:
+            logger_calendar.error("Invitation of event %s not built: %s", event_key, ex)
+            return []
+        series: CalEvent | None = source.get_master_event_by_uid(event.require_uid)
+        return ([series] if series is not None else []) + source.get_all_occurrences_by_uid(event.require_uid)
+
+    def _files(self, events: list[CalEvent], domain_settings: CalendarContactSettingsObj) -> ImipFiles:
+        """Return the files a REQUEST attaches and the ones it only names, as the domain allows: none when it turns
+        them off (SOGO_D_CALENDAR_INVITATION_FILES_ENABLED), within its size limit in MB otherwise, 0 being no limit
+        (SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB; see CalEvent.files_within). The files are the same on every
+        component: read on one the attendees are invited to, a series having none when only an occurrence invites. A
+        file no longer stored, or that the storage fails to read, is only named, the invitation going all the same.
+        Each is cited as cid:<key>@<domain of the organizer>."""
+        if not domain_settings.SOGO_D_CALENDAR_INVITATION_FILES_ENABLED:
+            return ImipFiles()
+        invited: CalEvent = next((event for event in events if event.attendees), events[0])
+        limit: int = domain_settings.SOGO_D_CALENDAR_INVITATION_FILES_SIZE_LIMIT_MB
+        within: list[CalEventFile] = invited.files_within(limit * 1024 * 1024 if limit else None)
+        left_out: list[CalEventFile] = [file for file in invited.files if file not in within]
+        domain: str = invited.organizer.email.rsplit("@", 1)[-1] if invited.organizer is not None else ""
+        attached: list[ImipFile] = []
+        for file in within:
+            try:
+                payload: tuple[bytes, str] | None = self._storage.load(ClientStorage.make_reference(file.key))
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                # The event is written already: its invitation goes without the file
+                logger_calendar.error(
+                    "File %s of event %s not read for its invitation: %s", file.key, invited.uid, exc
+                )
+                payload = None
+            if payload is None:
+                logger_calendar.warning("File %s of event %s left out of its invitation", file.key, invited.uid)
+                left_out.append(file)
+                continue
+            attached.append(ImipFile(file=file, data=payload[0], content_id=f"{file.key}@{domain}"))
+        return ImipFiles(attached=attached, left_out=left_out)
+
+    @staticmethod
+    def _with_cid_attachments(event: CalEvent, files: ImipFiles) -> CalEvent:
+        """Return a copy of a component with an ATTACH:cid: for each file its mail attaches (RFC 6047 section 5.1)."""
+        return dataclasses.replace(
+            event,
+            attachments=[
+                *event.attachments,
+                *(
+                    CalAttachment(
+                        url=f"cid:{attached.content_id}",
+                        filename=attached.file.filename,
+                        mime_type=attached.file.mime_type,
+                        size=attached.file.size,
+                    )
+                    for attached in files.attached
+                ),
+            ],
+        )
 
     @staticmethod
     def _recipients(event: CalEvent) -> list[str]:
