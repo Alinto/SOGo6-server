@@ -15,6 +15,7 @@ from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventSyncMeta import CalEventSyncMeta
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
@@ -271,3 +272,90 @@ def test_delete_task_on_visible_class_with_erase_right():
     module, source = _build_module(_PUBLIC_ONLY, _event(EventVisibility.PUBLIC, ComponentType.TASK))
     module.delete_task(_calendar_user(), "evt-key")
     source.delete_event.assert_called_once_with("evt@example.com")
+
+
+# ========== a text search never reveals a masked event ==========
+
+def _search_module(event, rights=None):
+    module, source = _build_module(rights or _PUBLIC_ONLY)
+    module._sources.get_all.return_value = [source]
+    module._sources.get_all_events.return_value = [event]
+    module._sources.get_all_tasks.return_value = [event]
+    return module
+
+
+@pytest.mark.parametrize("method", ["get_all_events", "get_all_tasks"])
+def test_search_drops_masked_items(method):
+    module = _search_module(_event(EventVisibility.CONFIDENTIAL))
+    assert getattr(module, method)(_calendar_user(), None, None, "secret", _KEY) == []
+
+
+@pytest.mark.parametrize("method", ["get_all_events", "get_all_tasks"])
+def test_search_keeps_fully_visible_items(method):
+    module = _search_module(_event(EventVisibility.PUBLIC))
+    assert [item.title for item in getattr(module, method)(_calendar_user(), None, None, "secret", _KEY)] == ["Secret meeting"]
+
+
+def test_listing_without_search_still_shows_masked_events():
+    module = _search_module(_event(EventVisibility.CONFIDENTIAL))
+    assert [item.title for item in module.get_all_events(_calendar_user(), None, None, None, _KEY)] == ["Busy"]
+
+
+# ========== import: updating an existing event requires MODIFY on it ==========
+
+def _ics(extra="", uid="evt@example.com"):
+    return (f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n"
+            "DTSTAMP:20260601T080000Z\r\nLAST-MODIFIED:20260601T080000Z\r\nDTSTART:20260602T100000Z\r\n"
+            f"DTEND:20260602T110000Z\r\nSUMMARY:Overwritten\r\n{extra}END:VEVENT\r\nEND:VCALENDAR\r\n")
+
+
+def _import_module(visibility, rights=None):
+    """Alice's calendar holds one event of the given class; Bob holds _PUBLIC_ONLY unless told otherwise."""
+    event = _event(visibility)
+    module, source = _build_module(rights or _PUBLIC_ONLY, event)
+    module._cache = MagicMock()
+    module._sources.get.return_value = source
+    source.get_sync_metadata.return_value = [CalEventSyncMeta(
+        db_id=1, key="evt-key", uid="evt@example.com", recurrence_id=None, sequence=0,
+        updated_at=datetime(2026, 5, 1, tzinfo=timezone.utc))]
+    source.get_event.return_value = event
+    source.get_master_event_by_uid.return_value = event
+    return module, source
+
+
+@pytest.mark.parametrize("visibility", [EventVisibility.PRIVATE, EventVisibility.CONFIDENTIAL])
+def test_import_skips_existing_event_without_modify(visibility):
+    module, source = _import_module(visibility)
+    result = module.apply_import(_user(_ME), _KEY, _ics())
+    assert (result.updated, result.skipped) == (0, 1)
+    source.update_event.assert_not_called()
+
+
+def test_import_updates_existing_event_with_modify():
+    module, source = _import_module(EventVisibility.PUBLIC)
+    assert module.apply_import(_user(_ME), _KEY, _ics()).updated == 1
+    source.update_event.assert_called_once()
+
+
+def test_import_cannot_move_event_to_class_without_modify():
+    module, source = _import_module(EventVisibility.PUBLIC)
+    assert module.apply_import(_user(_ME), _KEY, _ics("CLASS:PRIVATE\r\n")).skipped == 1
+    source.update_event.assert_not_called()
+
+
+def test_import_of_new_event_only_needs_create():
+    module, source = _import_module(EventVisibility.PRIVATE, _CREATE_ONLY)
+    assert module.apply_import(_user(_ME), _KEY, _ics(uid="new@example.com")).inserted == 1
+    source.insert_event.assert_called_once()
+
+
+def test_import_cannot_add_occurrence_to_series_without_modify():
+    module, source = _import_module(EventVisibility.PRIVATE)
+    result = module.apply_import(_user(_ME), _KEY, _ics("RECURRENCE-ID:20260602T100000Z\r\n"))
+    assert (result.inserted, result.skipped) == (0, 1)
+    source.insert_event.assert_not_called()
+
+
+def test_owner_import_updates_any_class():
+    module, _ = _import_module(EventVisibility.PRIVATE)
+    assert module.apply_import(_user(_OWNER), _KEY, _ics()).updated == 1

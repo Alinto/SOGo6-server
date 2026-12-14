@@ -102,7 +102,7 @@ def _build_module(sources: dict):
     module._db = MagicMock()
     module._cache = MagicMock()
     module._acl = MagicMock()
-    module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars: items
+    module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars, **_kwargs: items
     module._acl.sanitize_events.side_effect = lambda events, permissions: events
     sources_mock = MagicMock()
     sources_mock.get_all.return_value = list(sources.values())
@@ -485,7 +485,7 @@ def test_get_events_applies_acl_masking():
     event = _make_event(key="evt-key")
     source = _make_source("cal-key", events=[event])
     module = _build_module({"cal-key": source})
-    module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars: []  # ACL hides everything
+    module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars, **_kwargs: []  # ACL hides everything
     results = module.get_all_events(_fake_user(), None, None, None, "cal-key")
     assert results == []
 

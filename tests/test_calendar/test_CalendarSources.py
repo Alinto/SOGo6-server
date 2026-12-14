@@ -196,7 +196,7 @@ def test_get_freebusy_events_excludes_non_participating_calendars():
     src_in.get_all_events.return_value = [_event(9)]
     src_out = MagicMock(calendar=_cal(include_in_freebusy=False))
     src_out.get_all_events.return_value = [_event(11)]
-    sources.get_all = MagicMock(return_value=[src_in, src_out])
+    sources.get_owned = MagicMock(return_value=[src_in, src_out])
 
     events = sources.get_freebusy_events("u")
 
@@ -210,8 +210,53 @@ def test_get_freebusy_events_merges_and_sorts_participating_calendars():
     src_a.get_all_events.return_value = [_event(14)]
     src_b = MagicMock(calendar=_cal())
     src_b.get_all_events.return_value = [_event(8)]
-    sources.get_all = MagicMock(return_value=[src_a, src_b])
+    sources.get_owned = MagicMock(return_value=[src_a, src_b])
 
     events = sources.get_freebusy_events("u")
 
     assert [e.uid for e in events] == ["e8", "e14"]
+
+
+# ========== calendars shared with the user are not theirs ==========
+
+def _build_sources_with_shared():
+    """Bob owns "mine" (empty); Alice shares "shared" with him, holding an event at 9."""
+    sources = _build_sources()
+    mine = CalCalendar(key="mine", user_uid="bob@x", name="Mine", source_type=CalendarSourceType.LOCAL)
+    shared = CalCalendar(key="shared", user_uid="alice@x", name="Alice", source_type=CalendarSourceType.LOCAL)
+    by_key = {"mine": MagicMock(calendar=mine), "shared": MagicMock(calendar=shared)}
+    by_key["mine"].get_all_events.return_value = []
+    by_key["mine"].get_master_event_by_uid.return_value = None
+    by_key["shared"].get_all_events.return_value = [_event(9)]
+    by_key["shared"].get_master_event_by_uid.return_value = _event(9)
+    sources._repo_calendar.find_all.return_value = [mine]
+    sources._repo_calendar.find_by_key_only.return_value = shared
+    sources._repo_calendar.get_default_calendar_for_user.return_value = None
+    sources._share = MagicMock()
+    sources._share.get_keys_shared_with.return_value = [MagicMock(key="shared")]
+    sources._share.get_keys_shared_with_anyone_in_domain.return_value = []
+    sources.get = lambda calendar: by_key[calendar.key]
+    return sources, by_key
+
+
+def test_get_owned_leaves_out_shared_calendars():
+    sources, by_key = _build_sources_with_shared()
+    assert sources.get_all("bob@x") == [by_key["mine"], by_key["shared"]]
+    assert sources.get_owned("bob@x") == [by_key["mine"]]
+
+
+def test_freebusy_ignores_calendars_shared_with_the_user():
+    sources, _ = _build_sources_with_shared()
+    assert sources.get_freebusy_events("bob@x") == []
+
+
+def test_find_by_uid_ignores_calendars_shared_with_the_user():
+    """The invitation Alice already holds is not Bob's copy."""
+    sources, _ = _build_sources_with_shared()
+    assert sources.find_by_uid("bob@x", "e9") is None
+
+
+def test_attendee_without_own_calendar_never_resolves_to_a_shared_one():
+    sources, _ = _build_sources_with_shared()
+    sources._repo_calendar.find_all.return_value = []
+    assert sources._resolve_attendee_source("bob@x") is None

@@ -86,10 +86,18 @@ class CalendarSources:
                     seen_keys.add(cal.key)
         return shared
 
+    def get_owned(self, user_uid: str) -> list[CalendarSource]:
+        """Return a source for every calendar owned by user_uid, leaving out those shared with them.
+
+        For what concerns the user themself (their availability, the invitations they receive): a
+        calendar shared with them belongs to somebody else.
+        """
+        return [self.get(cal) for cal in self._repo_calendar.find_all(user_uid)]
+
     def get_all(self, user_uid: str) -> list[CalendarSource]:
         """Return a source for every calendar owned by, or shared with, user_uid.
 
-        This is the access-resolution set (event lookup by key, iMIP, ACL masking): it ignores
+        This is the access-resolution set (event lookup by key, ACL masking): it ignores
         subscriptions. Listings shown to the user go through :meth:`get_listed` instead.
         """
         owned: list[CalCalendar] = self._repo_calendar.find_all(user_uid)
@@ -121,12 +129,15 @@ class CalendarSources:
         return self.get(cal) if cal is not None else None
 
     def find_by_uid(self, user_uid: str, uid: str) -> tuple[CalendarSource, CalEvent] | None:
-        """Find a master event by RFC 5545 UID across all calendars of user_uid.
+        """Find a master event by RFC 5545 UID across the calendars owned by user_uid.
+
+        Calendars shared with the user are left out: the same invitation sent to both the user and the
+        owner of such a calendar must reach the user's own copy, never the owner's.
 
         Returns (source, event) for the first calendar containing a master row with that UID,
         or None if no such event exists.
         """
-        for source in self.get_all(user_uid):
+        for source in self.get_owned(user_uid):
             event: CalEvent | None = source.get_master_event_by_uid(uid)
             if event is not None:
                 return source, event
@@ -212,13 +223,14 @@ class CalendarSources:
         start: datetime | None = None,
         end: datetime | None = None,
     ) -> list[CalEvent]:
-        """Return events from every calendar that participates in free/busy.
+        """Return events from every calendar owned by user_uid that participates in free/busy.
 
+        Calendars shared with the user are left out: their events are the owner's, not the user's.
         Calendars flagged include_in_freebusy=False are skipped entirely, so their events
         never contribute to the owner's busy slots.
         """
         events: list[CalEvent] = []
-        for source in self.get_all(user_uid):
+        for source in self.get_owned(user_uid):
             if not source.calendar.include_in_freebusy:
                 continue
             events.extend(source.get_all_events(start, end))
@@ -381,9 +393,9 @@ class CalendarSources:
                 logger_calendar.warning("Could not remove event uid=%s from attendee %s: %s", updated.uid, email, exc)
 
     def _resolve_attendee_source(self, attendee_email: str) -> CalendarSource | None:
-        """Return the default writable calendar source for an attendee, or None if external."""
+        """Return the default writable calendar source owned by an attendee, or None if external."""
         source: CalendarSource | None = self.get_default(attendee_email)
         if source is None:
-            writable: list[CalendarSource] = [s for s in self.get_all(attendee_email) if s.is_writable()]
+            writable: list[CalendarSource] = [s for s in self.get_owned(attendee_email) if s.is_writable()]
             source = writable[0] if writable else None
         return source

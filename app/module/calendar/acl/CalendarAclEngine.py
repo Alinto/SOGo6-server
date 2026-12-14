@@ -140,6 +140,7 @@ class CalendarAclEngine:
 
     def sanitize_listing(
         self, calendar_user: CalendarUser, items: list[CalEvent], calendars: dict[str, CalCalendar],
+        drop_masked: bool = False,
     ) -> list[CalEvent]:
         """Apply per-calendar ACL masking to a flat, order-preserving list of events or tasks.
 
@@ -147,6 +148,9 @@ class CalendarAclEngine:
         masking entries the acting user may only partially see (a shared calendar granting
         VIEW_DATETIME only, etc.). Items whose calendar is not in ``calendars`` are passed through
         unchanged. Input order is preserved (sanitize is applied per item).
+
+        With ``drop_masked``, entries that would be masked are left out instead: a text search
+        matches the hidden fields, so returning a masked match would reveal what they contain.
         """
         if not items:
             return items
@@ -164,7 +168,10 @@ class CalendarAclEngine:
                     else CalendarUser(user=calendar_user.user, owner=User(uid=calendar.user_uid))
                 )
                 permissions_cache[calendar_key] = self.get_permissions(calendar, owner_calendar_user)
-            result.extend(self.sanitize_events([item], permissions_cache[calendar_key]))
+            permissions: CalendarPermissions = permissions_cache[calendar_key]
+            if drop_masked and permissions.level_for_visibility(item.visibility) == CalendarShareLevel.VIEW_DATETIME:
+                continue
+            result.extend(self.sanitize_events([item], permissions))
         return result
 
     @staticmethod

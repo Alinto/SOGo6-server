@@ -181,6 +181,13 @@ class ClientMailServer(metaclass=ABCMeta):
         """
 
     @abstractmethod
+    def get_folder_owner(self, folder_path: str) -> str | None:
+        """
+        Return the mail server login of the user who shared this folder with the logged user,
+        None if the logged user owns it.
+        """
+
+    @abstractmethod
     def delete_folder(self, folder_path: str, do_children:bool = True) -> None:
         """
         Delete the specified mail folder. Meaning:

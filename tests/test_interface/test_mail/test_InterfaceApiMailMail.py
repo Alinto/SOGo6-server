@@ -1,4 +1,9 @@
 # pylint: disable=invalid-sequence-index
+from types import SimpleNamespace
+
+import pytest
+
+from app.interface.mail import InterfaceApiMailMail as interface_module
 from app.interface.mail.InterfaceApiMailMail import InterfaceApiMailMail
 from app.utils.exceptions import RequestException
 from app.utils import errors as err
@@ -155,6 +160,75 @@ def test_get_mail_detail_module_error():
 
     assert result["error_code"] == "S000303"
     assert status_code == 404
+
+# ========== Tests for the invitations of an opened mail ==========
+
+def _open_invitation(monkeypatch, is_folder_owned, account_id="0", folder_name="INBOX", method="REQUEST"):
+    """Open a mail holding an iMIP message; return the API answer and the payloads given to the calendar."""
+    processed = []
+
+    class FakeModuleCalendar:
+        """Record the iMIP messages to process."""
+        def __init__(self, _process_setting):
+            pass
+
+        def process_imip(self, calendar_user, ical_bytes, from_email):
+            """Record the call."""
+            processed.append((calendar_user.owner.uid, ical_bytes, from_email))
+
+    monkeypatch.setattr(interface_module, "ModuleCalendar", FakeModuleCalendar)
+    fake_module = FakeModuleMail()
+    fake_module.is_folder_owned = is_folder_owned
+    fake_module.get_mail_detail_result = {
+        "uid": 42,
+        "from": {"email": "client@example.com"},
+        "mail_type": ["event"],
+        "mail_type_data": [{"ics_content": f"METHOD:{method}"}],
+    }
+    interface = make_interface(fake_module)
+    interface.process_setting = None
+    interface.user = SimpleNamespace(uid="me")
+    return interface.get_mail_detail(account_id, folder_name, "42"), processed
+
+
+@pytest.mark.parametrize("account_id", ["0", "external"])
+def test_invitation_in_own_folder_is_processed(monkeypatch, account_id):
+    """A mail of the user's own folders (main or external account) updates their calendar."""
+    checked = []
+
+    def is_folder_owned(*args):
+        checked.append(args)
+        return True
+
+    (_, status_code), processed = _open_invitation(monkeypatch, is_folder_owned, account_id)
+
+    assert status_code == 200
+    assert checked == [(account_id, "INBOX")]
+    assert processed == [("me", b"METHOD:REQUEST", "client@example.com")]
+
+
+@pytest.mark.parametrize("method", ["REQUEST", "REPLY", "CANCEL"])
+def test_invitation_in_shared_folder_is_not_processed(monkeypatch, method):
+    """Reading a mail in a colleague's folder changes no calendar, the mail is still displayed."""
+    (result, status_code), processed = _open_invitation(
+        monkeypatch, lambda *_args: False, folder_name="shared/alice@example.org", method=method)
+
+    assert status_code == 200
+    assert result["data"]["uid"] == 42
+    assert not processed
+
+
+def test_invitation_folder_check_failure_still_displays_the_mail(monkeypatch):
+    """If the folder's owner cannot be read, nothing is processed and the mail is displayed."""
+    def is_folder_owned(*_args):
+        raise RequestException("IMAP down", err.ERROR_IMAP_FAILED)
+
+    (result, status_code), processed = _open_invitation(monkeypatch, is_folder_owned)
+
+    assert status_code == 200
+    assert result["data"]["uid"] == 42
+    assert not processed
+
 
 # ========== Tests for delete_mail ==========
 

@@ -515,8 +515,11 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error deleting event %s", event_key)
             raise RequestException(error=err.ERROR_UNKOWN) from exc
 
-    def _sanitize_listing(self, calendar_user: CalendarUser, items: list[CalEvent]) -> list[CalEvent]:
-        """Resolve the user's calendars and delegate per-calendar ACL masking to the ACL engine."""
+    def _sanitize_listing(self, calendar_user: CalendarUser, items: list[CalEvent], search: str | None) -> list[CalEvent]:
+        """Resolve the user's calendars and delegate per-calendar ACL masking to the ACL engine.
+
+        On a text search, the items the user only sees masked are dropped (see sanitize_listing).
+        """
         if not items:
             return items
         calendars: dict[str, CalCalendar] = {
@@ -524,7 +527,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             for source in self._sources.get_all(calendar_user.owner.uid)
             if source.calendar.key is not None
         }
-        return self._acl.sanitize_listing(calendar_user, items, calendars)
+        return self._acl.sanitize_listing(calendar_user, items, calendars, drop_masked=bool(search))
 
     def get_all_events(
         self,
@@ -550,7 +553,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             events: list[CalEvent] = self._sources.get_all_events(calendar_user.owner.uid, start, end, search, key,
                                                                   subscribed_keys, listed_shared_keys)
             logger_calendar.debug("returned %d events (calendar=%s)", len(events), key or "all")
-            return self._sanitize_listing(calendar_user, events)
+            return self._sanitize_listing(calendar_user, events, search)
         except RequestException:
             raise
         except Exception as exc:
@@ -727,7 +730,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             listed_shared_keys: list[str] | None = None if key else self._subscribed_shared_keys(calendar_user.user)
             tasks: list[CalEvent] = self._sources.get_all_tasks(calendar_user.owner.uid, start, end, search, key, listed_shared_keys)
             logger_calendar.debug("returned %d tasks (calendar=%s)", len(tasks), key or "all")
-            return self._sanitize_listing(calendar_user, tasks)
+            return self._sanitize_listing(calendar_user, tasks, search)
         except RequestException:
             raise
         except Exception as exc:
@@ -921,6 +924,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         row are updated; events absent from the payload are left untouched (unlike a mirror
         sync).
 
+        Creating events requires CREATE on the calendar. Updating an existing one also requires
+        MODIFY on it, as update_event does: the events the importer may not modify are skipped.
+
         Events whose datetimes carry no explicit timezone (RFC 5545 floating time) are
         anchored to the destination calendar's timezone - itself defaulted to the user's
         timezone at creation time.
@@ -941,6 +947,19 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
         if self._cache is None:
             raise BugException("ModuleCalendar requires a cache for calendar sync")
+        permissions: CalendarPermissions | None = source.calendar.permissions
+        if permissions is None:
+            raise BugException("apply_import called before permissions were resolved")
+        calendar_user: CalendarUser = CalendarUser(user=user, owner=User(uid=source.calendar.user_uid))
+
+        def can_update(stored: CalEvent, incoming: CalEvent) -> bool:
+            """Tell if the importer may modify the stored event into the incoming one."""
+            try:
+                self._check_modify(permissions, stored, incoming, calendar_user)
+            except RequestException:
+                return False
+            return True
+
         engine: SyncEngine = SyncEngine(sources=self._sources, cache=self._cache)
         return engine.apply_ics(
             source.calendar, ics_text,
@@ -948,6 +967,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             default_timezone=source.calendar.timezone,
             rewrite_owner_email=user.mail if IMPORT_REWRITES_OWNERSHIP else None,
             remove_attendees=IMPORT_REMOVES_ATTENDEES,
+            can_update=can_update,
         )
 
     #

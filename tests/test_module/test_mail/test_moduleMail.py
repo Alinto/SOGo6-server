@@ -15,6 +15,7 @@ from app.factory.share.shareMailFolder import FOLDER_PERMISSION_CODE_TO_RIGHT
 
 
 ACCOUNT_ID = "default"
+MAIN_ACCOUNT_ID = "0"
 
 
 class FakeClientMailServer:
@@ -42,6 +43,7 @@ class FakeClientMailServer:
         self.fetch_mail_raw_result = 'Subject: Test\r\n\r\nBody'
         self.get_acl_result = [('user1@example.com', {'userCanViewFolder': 1})]
         self.get_acl_raw_result = [('user1@example.com', 'lr')]
+        self.folder_owner = None  # login of the user who shared the folder
         self.folder_owned = True   # False = the folder was shared with the user (other users namespace)
 
         # Call tracking
@@ -69,6 +71,9 @@ class FakeClientMailServer:
 
     def is_folder_owned(self, folder_path):
         return self.folder_owned
+
+    def get_folder_owner(self, folder_path):
+        return self.folder_owner
 
     def get_folder_with_subfolders(self, folder_path, include_subfolders=True):
         """Return the given folder path, optionally followed by the paths of all its subfolders.
@@ -698,7 +703,7 @@ def test_get_folder_share_success(monkeypatch):
         ('anyone', 'l'),
     ]
 
-    result = module.get_folder_share(ACCOUNT_ID, "INBOX")
+    result = module.get_folder_share(MAIN_ACCOUNT_ID, "INBOX")
 
     to_users = {entry.to_user for entry in result}
     assert 'user1@example.com' in to_users
@@ -715,7 +720,7 @@ def test_get_folder_share_skips_owner(monkeypatch):
     module, fake_client = _make_module(monkeypatch)
     fake_client.get_acl_raw_result = [(module.user.uid, 'lrswipkxtea'), ('user1@example.com', 'lr')]
 
-    result = module.get_folder_share(ACCOUNT_ID, "INBOX")
+    result = module.get_folder_share(MAIN_ACCOUNT_ID, "INBOX")
 
     assert [entry.to_user for entry in result] == ['user1@example.com']
 
@@ -726,7 +731,7 @@ def test_patch_folder_share_success(monkeypatch):
     fake_client.get_acl_raw_result = [('user2@example.com', 'l')]
 
     users = [{"uid": "user1@example.com", "rights": {"user_can_view_folder": 1, "user_can_read_mails": 1}}]
-    result = module.patch_folder_share(ACCOUNT_ID, "INBOX", users)
+    result = module.patch_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
 
     assert len(fake_client.set_acl_raw_calls) == 1
     folder_path, identifier, imap_rights = fake_client.set_acl_raw_calls[0]
@@ -745,9 +750,9 @@ def test_patch_folder_share_does_not_touch_db(monkeypatch):
     monkeypatch.setattr(module, '_get_db', lambda: pytest.fail("folder share must not use the DB"))
 
     users = [{"uid": "user1@example.com", "rights": {"user_can_view_folder": 1}}]
-    module.patch_folder_share(ACCOUNT_ID, "INBOX", users)
-    module.put_folder_share(ACCOUNT_ID, "INBOX", users)
-    module.get_folder_share(ACCOUNT_ID, "INBOX")
+    module.patch_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
+    module.put_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
+    module.get_folder_share(MAIN_ACCOUNT_ID, "INBOX")
 
 
 def test_patch_folder_share_anyone_maps_to_imap_identifier(monkeypatch):
@@ -755,7 +760,7 @@ def test_patch_folder_share_anyone_maps_to_imap_identifier(monkeypatch):
     module, fake_client = _make_module(monkeypatch)
 
     users = [{"uid": "<default>", "rights": {"user_can_view_folder": 1}}]
-    result = module.patch_folder_share(ACCOUNT_ID, "INBOX", users)
+    result = module.patch_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
 
     assert fake_client.set_acl_raw_calls[0][1] == "anyone"
     assert "<default>" in {entry.to_user for entry in result}
@@ -767,7 +772,7 @@ def test_patch_folder_share_with_self_raises(monkeypatch):
 
     users = [{"uid": module.user.uid, "rights": {"user_can_view_folder": 1}}]
     with pytest.raises(RequestException) as exc_info:
-        module.patch_folder_share(ACCOUNT_ID, "INBOX", users)
+        module.patch_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
 
     assert exc_info.value.error == err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF
     assert fake_client.set_acl_raw_calls == []
@@ -783,12 +788,50 @@ def test_put_folder_share_revokes_missing_users(monkeypatch):
     ]
 
     users = [{"uid": "user1@example.com", "rights": {"user_can_view_folder": 1}}]
-    result = module.put_folder_share(ACCOUNT_ID, "INBOX", users)
+    result = module.put_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
 
     # The owner's own ACL entry is never revoked
     assert fake_client.delete_acl_calls == [("INBOX", "user2@example.com"), ("INBOX", "anyone")]
     assert fake_client.set_acl_raw_calls[0][1] == "user1@example.com"
     assert {entry.to_user for entry in result} == {"user1@example.com"}
+
+
+def test_folder_admin_cannot_change_the_real_owner(monkeypatch):
+    """A user administering a folder shared with them cannot lower its owner's rights."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.folder_owner = 'Alice@example.com'
+
+    users = [{"uid": "alice@example.com", "rights": {"user_can_view_folder": 1}}]
+    for share in (module.patch_folder_share, module.put_folder_share, module.post_folder_share):
+        with pytest.raises(RequestException) as exc_info:
+            share(MAIN_ACCOUNT_ID, "shared/Alice@example.com/Projects", users)
+        assert exc_info.value.error == err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF
+    assert fake_client.set_acl_raw_calls == []
+
+
+def test_put_folder_share_by_admin_keeps_the_owner_and_themself(monkeypatch):
+    """Replacing the shares of a folder shared with the user revokes neither its owner nor the user."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.folder_owner = 'alice@example.com'
+    fake_client.get_acl_raw_result = [
+        ('alice@example.com', 'lrswipkxtea'), (module.user.login_mail_server, 'lra'), ('user2@example.com', 'l'),
+    ]
+
+    result = module.put_folder_share(MAIN_ACCOUNT_ID, "shared/alice@example.com/Projects", [])
+
+    assert [identifier for _, identifier in fake_client.delete_acl_calls] == ['user2@example.com']
+    assert result == []
+
+
+def test_put_folder_share_external_account_keeps_its_own_login(monkeypatch):
+    """On an external account the owner is the account's login, not the SOGo user."""
+    module, fake_client = _make_module(monkeypatch)
+    module.user.profile.external_accounts = {"ext": {"mail_server": {"username": "me@elsewhere.org"}}}
+    fake_client.get_acl_raw_result = [('me@elsewhere.org', 'lrswipkxtea'), ('user2@example.com', 'l')]
+
+    module.put_folder_share("ext", "INBOX", [])
+
+    assert [identifier for _, identifier in fake_client.delete_acl_calls] == ['user2@example.com']
 
 
 def test_post_folder_share_behaves_like_patch(monkeypatch):
@@ -797,7 +840,7 @@ def test_post_folder_share_behaves_like_patch(monkeypatch):
     fake_client.get_acl_raw_result = []
 
     users = [{"uid": "user1@example.com", "rights": {"user_can_view_folder": 1}}]
-    result = module.post_folder_share(ACCOUNT_ID, "INBOX", users)
+    result = module.post_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
 
     assert len(fake_client.set_acl_raw_calls) == 1
     assert result[0].to_user == "user1@example.com"
@@ -1303,6 +1346,15 @@ def test_get_mail_detail_without_rights_by_default(monkeypatch):
     assert not hasattr(fake_client, 'get_my_rights_raw_for_folders_calls')
 
 
+@pytest.mark.parametrize("owned", [True, False])
+def test_is_folder_owned(monkeypatch, owned):
+    """The answer comes from the mail client of the account."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.folder_owned = owned
+
+    assert module.is_folder_owned(ACCOUNT_ID, "shared/user2@example.org") is owned
+
+
 # ========== Tests for get_mail_detail error handling ==========
 
 def test_get_mail_detail_with_error(monkeypatch):
@@ -1673,7 +1725,7 @@ def test_put_folder_share_with_multiple_users(monkeypatch):
         {"uid": "user2@example.com", "rights": {"user_can_view_folder": 1}},
     ]
 
-    result = module.put_folder_share(ACCOUNT_ID, "INBOX", users)
+    result = module.put_folder_share(MAIN_ACCOUNT_ID, "INBOX", users)
 
     assert len(fake_client.set_acl_raw_calls) == 2
     identifiers = [call[1] for call in fake_client.set_acl_raw_calls]
@@ -2322,7 +2374,7 @@ def test_get_folder_share_skips_owner_by_imap_login(monkeypatch):
     module.user.login_mail_server = "john.doe@example.com"
     fake_client.get_acl_raw_result = [("John.Doe@example.com", "lrswipkxtea"), ("user1@example.com", "lr")]
 
-    result = module.get_folder_share(ACCOUNT_ID, "INBOX")
+    result = module.get_folder_share(MAIN_ACCOUNT_ID, "INBOX")
 
     assert [entry.to_user for entry in result] == ["user1@example.com"]
 
@@ -2333,7 +2385,7 @@ def test_share_with_own_imap_login_raises(monkeypatch):
     module.user.login_mail_server = "john.doe@example.com"
 
     with pytest.raises(RequestException) as exc_info:
-        module.patch_folder_share(ACCOUNT_ID, "INBOX", [{"uid": "john.doe@example.com", "rights": {"user_can_view_folder": 1}}])
+        module.patch_folder_share(MAIN_ACCOUNT_ID, "INBOX", [{"uid": "john.doe@example.com", "rights": {"user_can_view_folder": 1}}])
 
     assert exc_info.value.error == err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF
     assert fake_client.set_acl_raw_calls == []
@@ -2344,7 +2396,7 @@ def test_put_folder_share_keeps_entry_whatever_the_case(monkeypatch):
     module, fake_client = _make_module(monkeypatch)
     fake_client.get_acl_raw_result = [("Bob@Example.com", "l")]
 
-    module.put_folder_share(ACCOUNT_ID, "INBOX", [{"uid": "bob@example.com", "rights": {"user_can_view_folder": 1}}])
+    module.put_folder_share(MAIN_ACCOUNT_ID, "INBOX", [{"uid": "bob@example.com", "rights": {"user_can_view_folder": 1}}])
 
     assert fake_client.delete_acl_calls == []
 

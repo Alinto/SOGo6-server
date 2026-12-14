@@ -228,8 +228,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         """Delete a calendar."""
         try:
             shared_uids: list[str] = self.module.delete_calendar(self.user, key)
-            for shared_uid in shared_uids:
-                self._user_module.remove_folder_key(shared_uid, "CALENDAR", key, owner_key="SUBS")
+            self._remove_folder_subs_keys(shared_uids, key)
             return create_api_base_response(None)
         except RequestException as ex:
             logger_api.error("delete_calendar failed for user %s key %s: %s", self.user.uid, key, ex)
@@ -837,10 +836,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             entries: list[AclEntry] = self.module.put_calendar_share(self.user, key, users)
             new_uids: set[str] = {u["uid"] for u in users}
             self._grant_folder_subs_keys(users, key)
-            for revoked_uid in previous_uids - new_uids:
-                if revoked_uid == cs.ANYONE_TO_USER:
-                    continue
-                self._user_module.remove_folder_key(revoked_uid, "CALENDAR", key, owner_key="SUBS")
+            self._remove_folder_subs_keys(previous_uids - new_uids, key)
             return create_api_base_response(self._serialize_share_entries(entries))
         except RequestException as ex:
             logger_api.error("put_calendar_share failed for user %s key %s: %s", self.user.uid, key, ex)
@@ -923,6 +919,20 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         for target_uid in targets:
             self._user_module.add_folder_key(target_uid, "CALENDAR", key, owner_key="SUBS", keep_existing=True,
                                              value={"display": True, "name": name})
+
+    def _remove_folder_subs_keys(self, uids: Iterable[str], key: str) -> None:
+        """Unsubscribe the given users from a calendar they lost access to (folders.CALENDAR.SUBS).
+
+        Best-effort: the share is already gone, and a subscription without its share grants nothing.
+        The "anyone" pseudo-user has no folders, and a user who never logged in has no profile yet.
+        """
+        for uid in uids:
+            if uid == cs.ANYONE_TO_USER:
+                continue
+            try:
+                self._user_module.remove_folder_key(uid, "CALENDAR", key, owner_key="SUBS")
+            except RequestException as ex:
+                logger_api.warning("Could not unsubscribe user %s from calendar %s: %s", uid, key, ex)
 
     def _serialize_share_entries(self, entries: list[AclEntry]) -> list[dict[str, Any]]:
         """Resolve each ACL entry's to_user into the API's CalendarShareUserSchema shape.
