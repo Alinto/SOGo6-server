@@ -275,3 +275,22 @@ def test_questions_asked_on_a_terminal(tmp_path, monkeypatch):
         "process:SOGO_P_DB_TYPE": "postgresql",
         "process:SOGO_P_REDIS_URL": "redis://r:6379/0",
     }
+
+
+def test_key_without_value_is_reported_dropped(tmp_path):
+    result = migrate(tmp_path, "{\n  SOGoGlobalAddressBookFirstEntries = ;\n  SOGoLanguage = French;\n}")
+    assert result.code == 0
+    assert result.users["USER_GENERAL"]["SOGO_U_LANGUAGE"] == "French"
+    (entry,) = result.entries("SOGoGlobalAddressBookFirstEntries")
+    assert (entry["category"], entry["scope"], entry["line"]) == ("DROPPED", "Input", f"{tmp_path}/sogo.conf:2")
+
+
+def test_redis_question_has_no_hint(tmp_path):
+    result = migrate(tmp_path, '{ SOGoMemcachedHost = "cache.example.com"; }')
+    assert result.entries("SOGoMemcachedHost", "DEPLOYMENT")
+    root = mig.PDict({"SOGoMemcachedHost": "cache.example.com"})
+    migration = mig.Migration(
+        root, {}, mig.Schema.load(mig.HERE / "sogo6_schema.json"), mig.Options(), mig.Answers({}, {}, False), set()
+    )
+    (redis,) = [q for q in migration.process_questions() if q.target == "SOGO_P_REDIS_URL"]
+    assert redis.hint == ""

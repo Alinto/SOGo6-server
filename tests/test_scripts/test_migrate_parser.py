@@ -211,3 +211,16 @@ def test_normalize_color():
     assert pe.normalize_color("#FF00AA") == "#ff00aa"
     assert pe.normalize_color("#0F0") == "#00ff00"
     assert pe.normalize_color("red") is None
+
+
+def test_key_without_value_is_dropped():
+    parser = mig.PlistParser(
+        "{\n  SOGoGlobalAddressBookFirstEntries = ;\n  A = 1;\n  B = { C = ; };\n  D =\n}", "test.conf"
+    )
+    root = parser.parse()
+    assert root == {"A": "1", "B": {}}
+    assert parser.empty == [
+        ("SOGoGlobalAddressBookFirstEntries", "test.conf:2"),
+        ("C", "test.conf:4"),
+        ("D", "test.conf:5"),
+    ]

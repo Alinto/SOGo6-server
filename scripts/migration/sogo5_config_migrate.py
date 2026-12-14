@@ -87,6 +87,7 @@ class PlistParser:
         self.filename = filename
         self.pos = 0
         self.warnings: List[str] = []
+        self.empty: List[Tuple[str, str]] = []  # (key, file:line) of "key = ;": dropped, not stored
 
     def error(self, expected: str) -> InputError:
         line = self.text.count("\n", 0, self.pos) + 1
@@ -158,6 +159,13 @@ class PlistParser:
             if not self.text.startswith("=", self.pos):
                 raise self.error("=")
             self.pos += 1
+            self.skip()
+            if self.text.startswith((";", "}"), self.pos):
+                # "key = ;" has no value: dropped, the rest of the file is still read
+                self.empty.append((key, line))
+                if self.text.startswith(";", self.pos):
+                    self.pos += 1
+                continue
             value = self.value()
             if key in result:
                 self.warnings.append(f"duplicate key {key!r} at {result.lines[key]} and {line}: the last one wins")
@@ -238,8 +246,8 @@ class PlistParser:
         return PlistData(bytes.fromhex(hex_text))
 
 
-def parse_plist_file(path: Path) -> Tuple[PDict, List[str]]:
-    """Parse one plist file. Returns the root dictionary and the parser warnings."""
+def parse_plist_file(path: Path) -> Tuple[PDict, List[str], List[Tuple[str, str]]]:
+    """Parse one plist file. Returns the root dictionary, the parser warnings and the keys without value."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -247,7 +255,7 @@ def parse_plist_file(path: Path) -> Tuple[PDict, List[str]]:
     except UnicodeDecodeError:
         text = path.read_text(encoding="latin-1")
     parser = PlistParser(text, str(path))
-    return parser.parse(), parser.warnings
+    return parser.parse(), parser.warnings, parser.empty
 
 
 def file_sha256(path: Path) -> str:
@@ -1570,7 +1578,7 @@ class Migration:
 
     # ------------------------------------------------------------------------------------------------ process
     def process_questions(self) -> List[Question]:
-        """Spec 9.1: the database and Redis are asked, never derived from sogo.conf (hints only)."""
+        """Spec 9.1: the database and Redis are asked, never derived from sogo.conf (database hints only)."""
         profile = self.root.get("SOGoProfileURL")
         db_hint: Dict[str, str] = {}
         if isinstance(profile, str):
@@ -1585,10 +1593,6 @@ class Migration:
                 }
             except ValueError:
                 pass
-        memcached = self.root.get("SOGoMemcachedHost")
-        redis_hint = ""
-        if isinstance(memcached, str) and memcached and not memcached.startswith("/"):
-            redis_hint = f"redis://{memcached.split(':')[0]}:6379/0 (SOGo 5 memcached host)"
         ssl_hint = " (SOGo 5 MySQL4SSLEnabled = YES)" if pe.bool_value(self.root.get("MySQL4SSLEnabled")) else ""
 
         def _int_port(value: Any) -> Optional[str]:
@@ -1625,7 +1629,7 @@ class Migration:
             Question("process:SOGO_P_DB_NAME", "SOGo 6 database name", "SOGO_P_DB_NAME", hint=db_hint.get("name", "")),
             Question("process:SOGO_P_DB_USER", "SOGo 6 database user", "SOGO_P_DB_USER", hint=db_hint.get("user", "")),
             Question("process:SOGO_P_DB_PASS", "SOGo 6 database password", "SOGO_P_DB_PASS", secret=True),
-            Question("process:SOGO_P_REDIS_URL", "Redis URL", "SOGO_P_REDIS_URL", hint=redis_hint, check=_redis),
+            Question("process:SOGO_P_REDIS_URL", "Redis URL", "SOGO_P_REDIS_URL", check=_redis),
         ]
         for question in questions:
             self.questions[question.qid] = question
@@ -1666,17 +1670,23 @@ def load_inputs(
     """Shallow merge of the root dictionaries, in order (SOGo 5 addEntriesFromDictionary:)."""
     root = PDict()
     warnings: List[str] = []
-    for path in configs:
-        data, file_warnings = parse_plist_file(path)
+
+    def parse(path: Path) -> PDict:
+        data, file_warnings, empty = parse_plist_file(path)
         warnings.extend(file_warnings)
         report.inputs.append((str(path), file_sha256(path)))
+        for key, line in empty:
+            note = "no value (key = ;): ignored"
+            report.add(Entry(key=key, scope="Input", category=pe.DROPPED, line=line, notes=[("INFO", note)]))
+        return data
+
+    for path in configs:
+        data = parse(path)
         for key, value in data.items():
             root[key] = value
             root.lines[key] = data.lines[key]
     if gnustep is not None:
-        data, file_warnings = parse_plist_file(gnustep)
-        warnings.extend(file_warnings)
-        report.inputs.append((str(gnustep), file_sha256(gnustep)))
+        data = parse(gnustep)
         sogod = data.get("sogod")
         if isinstance(sogod, dict):
             for key, value in sogod.items():
@@ -2022,7 +2032,7 @@ def run(args: argparse.Namespace) -> int:
         migration.transform()
         migration.resolve_process()
         migration.report.inputs = report0.inputs
-        migration.report.entries[:0] = legacy_report.entries
+        migration.report.entries[:0] = copy.deepcopy(report0.entries) + legacy_report.entries
         for warning in parse_warnings:
             migration.report.messages.append(("WARNING", warning))
         return migration
@@ -2045,7 +2055,9 @@ def run(args: argparse.Namespace) -> int:
         )
         if pending:
             print(
-                f"{len(pending)} question(s) follow (empty answer: skip, the value is left ACTION REQUIRED).",
+                f"{len(pending)} question(s) follow (empty answer: skip, the value is left ACTION REQUIRED).\n"
+                "Nothing is final: every answer can be changed later, by editing the generated files "
+                "or by running the script again (answers except passwords are kept in migration_answers.json).",
                 file=sys.stderr,
             )
     # second pass: with the answers (asked now on a terminal)
