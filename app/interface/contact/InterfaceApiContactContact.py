@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from app.config.settings.DomainSettings import (
     CalendarContactSettings,
@@ -129,11 +129,11 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
                 source_type=CardSourceType.LOCAL,
             )
             created: CardAddressBook = self.module.create_addressbook(self.user, book)
-            
+
             # Add the addressbook key to the user's folders
             if created.key:
                 self._user_module.add_folder_key(self.user.uid, "ADDRESSBOOKS", created.key)
-            
+
             return create_api_base_response(self._addressbook_serializer.serialize(created), code=201)
         except RequestException as ex:
             logger_api.error("create_addressbook failed for user %s: %s", self.user.uid, ex)
@@ -389,7 +389,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             #Check if the key is a user source
             gab = self._user_source_module.get_user_source_by_uid(key)
             if gab:
-                total, results = self._user_source_module.search_for_one_us(key, "", self.user, collection_param.page_size, collection_param.first_item)
+                total, results = self._user_source_module.search_for_one_us(cast(str, key), "", self.user, collection_param.page_size, collection_param.first_item)
                 return total, *create_api_base_response({"contacts": results})
 
             order: Order = Order.DESC if collection_param.sort_order == "desc" else Order.ASC
@@ -426,7 +426,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
         try:
             if len(query.strip()) < self._user_module_settings.SOGO_D_AUTOCOMPLETION_MIN_LEN:
                 return create_api_base_response({"suggestions": []})
-            
+
             #Personnal AddressBooks (owned + subscribed shared ones)
             contacts, _ = self.module.get_contacts(self.user, search=query, limit=AUTOCOMPLETE_DEFAULT_LIMIT, resolve_images=False)
             lists = self.module.search_all_lists(self.user, search=query, limit=AUTOCOMPLETE_DEFAULT_LIMIT)
@@ -434,7 +434,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             #Global AddressBooks
             module_us = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
             gab = module_us.search_for_all_us(search=query, user=self.user, limit=AUTOCOMPLETE_DEFAULT_LIMIT)
-            
+
             suggestions: list[dict[str, Any]] = (
                 self._gab_autocomplete_serializer.serialize(gab)
                 + self._autocomplete_serializer.serialize(contacts)

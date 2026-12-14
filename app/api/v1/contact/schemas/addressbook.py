@@ -186,6 +186,7 @@ class ContactSharePatchSchema(ContactShareUserSchema):
     """
 
     class Meta:
+        """Set the order of the fields"""
         ordered = True
 
     @staticmethod
@@ -214,6 +215,7 @@ class ContactSharePutSchema(ContactShareUserSchema):
     """
 
     class Meta:
+        """Set the order of the fields"""
         ordered = True
 
     @staticmethod
@@ -254,6 +256,7 @@ class ContactSharePostSchema(ContactShareUserSchema):
     """
 
     class Meta:
+        """Set the order of the fields"""
         ordered = True
 
     @staticmethod

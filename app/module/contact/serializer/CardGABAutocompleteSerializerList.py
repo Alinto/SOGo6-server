@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 from app.module.contact.serializer.GABContactsSerializer import GABContactsSerializer
 
@@ -16,7 +16,7 @@ class CardGABAutocompleteSerializerList(GABContactsSerializer[list]):
         suggestions: list[dict[str, Any]] = []
         for contact in data:
             address_book = {"key": contact["us_uid"], "name": contact["us_name"]}
-                
+
             if len(contact["emails"]) > 1:
                 suggestions.extend(self._suggestion(contact, email, address_book) for email in contact["emails"])
             else:
