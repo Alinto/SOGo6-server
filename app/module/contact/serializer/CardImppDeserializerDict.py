@@ -11,4 +11,10 @@ class CardImppDeserializerDict(Deserializer[dict[str, Any], CardImpp]):
 
     def deserialize(self, data: dict[str, Any]) -> CardImpp:
         """Convert a dict into a CardImpp."""
-        return CardImpp(uri=data.get("uri", ""), type=data.get("type"))
+        return CardImpp(
+            uri=data.get("uri", ""),
+            type=data.get("type"),
+            pref=data.get("pref"),
+            group=data.get("group"),
+            service=data.get("service"),
+        )

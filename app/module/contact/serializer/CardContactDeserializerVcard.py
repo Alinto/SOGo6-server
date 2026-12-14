@@ -91,25 +91,25 @@ class CardContactDeserializerVcard(CardContactDeserializer[str], ABC):
                 contact.role = FormatEngineVcard.unescape_text(line.value)
             elif name == vc.PROP_EMAIL:
                 types, pref = self._parse_type_pref(line)
-                contact.emails.append(CardEmail(value=line.value, types=types, pref=pref))
+                contact.emails.append(CardEmail(value=line.value, types=types, pref=pref, group=line.group))
             elif name == vc.PROP_TEL:
                 types, pref = self._parse_type_pref(line)
                 contact.phones.append(CardPhone(number=self._strip_prefix(line.value, vc.TEL_URI_PREFIX),
-                                                types=types, pref=pref))
+                                                types=types, pref=pref, group=line.group))
             elif name == vc.PROP_ADR:
                 contact.addresses.append(self._parse_adr(line))
             elif name == vc.PROP_URL:
-                contact.urls.append(CardUrl(value=line.value, type=self._first_type(line)))
+                contact.urls.append(CardUrl(value=line.value, type=self._first_type(line), group=line.group))
             elif name == vc.PROP_IMPP:
-                contact.impp.append(CardImpp(uri=line.value, type=self._first_type(line)))
+                contact.impp.append(self._parse_impp(line))
             elif name == vc.PROP_CATEGORIES:
                 contact.categories = [FormatEngineVcard.unescape_text(part) for part in FormatEngineVcard.split_values(line.value)]
             elif name == vc.PROP_NOTE:
                 contact.note = FormatEngineVcard.unescape_text(line.value)
             elif name == vc.PROP_BDAY:
-                self._apply_date(contact, "birthday", line.value)
+                self._apply_date(contact, "birthday", self._date_value(line))
             elif name in (vc.PROP_ANNIVERSARY, vc.PROP_X_ANNIVERSARY):
-                self._apply_date(contact, "anniversary", line.value)
+                self._apply_date(contact, "anniversary", self._date_value(line))
             elif name == vc.PROP_GEO:
                 contact.geo = self._decode_geo(line.value)
             elif name == vc.PROP_KEY:
@@ -125,7 +125,8 @@ class CardContactDeserializerVcard(CardContactDeserializer[str], ABC):
             elif name == vc.PROP_REV:
                 contact.rev = self._parse_timestamp(line.value)
             else:
-                contact.extra_properties[name] = FormatEngineVcard.unescape_text(line.value)
+                # Kept with its group and its parameters, written back as read (see CardContactSerializerVcard)
+                contact.extra_properties[FormatEngineVcard.head(line)] = FormatEngineVcard.unescape_text(line.value)
         return contact
 
     #
@@ -153,11 +154,23 @@ class CardContactDeserializerVcard(CardContactDeserializer[str], ABC):
         parts += [None] * (7 - len(parts))
         types, pref = self._parse_type_pref(line)
         return CardAddress(po_box=parts[0], extended=parts[1], street=parts[2], locality=parts[3],
-                           region=parts[4], postal_code=parts[5], country=parts[6], types=types, pref=pref)
+                           region=parts[4], postal_code=parts[5], country=parts[6], types=types, pref=pref,
+                           group=line.group)
+
+    def _parse_impp(self, line: ContentLine) -> CardImpp:
+        """Map an IMPP onto a CardImpp: its first TYPE, its preference and its group. The subclass of a vendor whose
+        client gives it other parameters overrides this."""
+        types, pref = self._parse_type_pref(line)
+        return CardImpp(uri=line.value, type=types[0] if types else None, pref=pref, group=line.group)
+
+    def _date_value(self, line: ContentLine) -> str:
+        """The date of a BDAY or an ANNIVERSARY, as written. The subclass of a vendor whose client writes a date
+        without year otherwise overrides this."""
+        return line.value
 
     @staticmethod
     def _first_type(line: ContentLine) -> str | None:
-        """First TYPE value of a single-typed property (URL, IMPP), or None."""
+        """First TYPE value of a single-typed property (URL), or None."""
         return line.first_param(vc.PARAM_TYPE)
 
     @staticmethod

@@ -52,7 +52,7 @@ class ContactSourceDirectory(ContactSource):  # pylint: disable=unused-argument
 
     def get_contacts(
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, object_names: list[str] | None = None,
     ) -> list[CardContact]:
         # TODO: query the directory (require a search term for large
         # directories) and map each entry to a CardContact.
@@ -79,7 +79,7 @@ class ContactSourceDirectory(ContactSource):  # pylint: disable=unused-argument
 
     def get_lists(
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, object_names: list[str] | None = None,
     ) -> list[CardList]:
         # A directory has no distribution lists; lists are a local-book concept only.
         raise NotImplementedError("TODO: the directory has no distribution lists")

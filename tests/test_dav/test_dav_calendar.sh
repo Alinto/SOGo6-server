@@ -87,6 +87,9 @@ TEST COVERAGE:
   P   New time proposed (iTIP COUNTER): proposed in its copy as Apple Calendar writes it, read by the organizer and
       mailed to it, withdrawn; to an organizer over DAV, read in its object with its schedule tag unchanged, kept when
       written back without it, declined and accepted over REST; one occurrence of a series proposed by Apple Calendar
+  C   Address books (CardDAV): discovery, a contact of Apple Contacts written and read in vCard 3.0 and 4.0 with its
+      groups and labels, kept by the web interface, groups, refused writes, search, properties, shared address books,
+      directories, the clients of Apple (single address book of macOS, alias), deletion
 EOF
     exit 0
 }
@@ -581,15 +584,15 @@ for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
     check_code "OPTIONS $path" "$CODE" "200"
     check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND PROPPATCH REPORT "
     if [ "$path" = /dav/ ]; then
-        check_equal "DAV" "$(header DAV)" "1, calendar-access"
+        check_equal "DAV" "$(header DAV)" "1, calendar-access, addressbook"
     else
-        check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
+        check_equal "DAV" "$(header DAV)" "1, calendar-access, addressbook, calendar-auto-schedule, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
     fi
 done
 CODE=$(dav OPTIONS "$CAL_PATH")
 check_code "OPTIONS of a calendar" "$CODE" "200"
 check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND PROPPATCH REPORT "
-check_equal "DAV" "$(header DAV)" "1, calendar-access, calendar-auto-schedule, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
+check_equal "DAV" "$(header DAV)" "1, calendar-access, addressbook, calendar-auto-schedule, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
 
 step "7. Methods - refused and unknown"
 info "PUT and DELETE write a calendar object only, PROPPATCH the properties of a resource: the other writing methods, and PUT and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501. A resource refuses with 403 each property it does not write, and the others with 424: nothing is written (RFC 4918 section 9.2). Removing a property it does not have is not an error."
@@ -3658,6 +3661,313 @@ check_lines "proposals read by the organizer, by occurrence" "$(body | jq -r --a
 2036-06-16T08:00 none"
 CODE=$(req -X DELETE "$BASE/events/$PROPOSED_SERIES_KEY" -H "$H_OTHER")
 check_code "DELETE /events of the series by the organizer" "$CODE" "200"
+
+
+# -- C. ADDRESS BOOKS (CARDDAV) ------------------------------------------------
+
+XMLNS_CR='xmlns:D="DAV:" xmlns:CR="urn:ietf:params:xml:ns:carddav" xmlns:CS="http://calendarserver.org/ns/"'
+CONTACTS_PATH="${PRINCIPAL}Contacts/"
+# Same as dav, with a vCard PUT. Arguments: path, vCard, arguments of curl.
+put_vcard() {
+    local path="$1" vcard="$2"
+    shift 2
+    printf '%s' "$vcard" > "$WORKDIR/object.vcf"
+    dav PUT "$path" -H "Content-Type: text/vcard; charset=utf-8" --data-binary "@$WORKDIR/object.vcf" "$@"
+}
+# Same as dav, with an addressbook-multiget of the vCards. Arguments: path, version, hrefs.
+card_multiget() {
+    local path="$1" version="$2" hrefs="" href
+    shift 2
+    for href in "$@"; do hrefs="$hrefs<D:href>$href</D:href>"; done
+    dav REPORT "$path" -H "Depth: 1" -H "Content-Type: application/xml" \
+        -d "<CR:addressbook-multiget $XMLNS_CR><D:prop><D:getetag/><CR:address-data version=\"$version\"/></D:prop>$hrefs</CR:addressbook-multiget>"
+}
+# Same as dav, with an addressbook-query. Arguments: path, elements of the filter, other elements of the report.
+card_query() {
+    dav REPORT "$1" -H "Depth: 1" -H "Content-Type: application/xml" \
+        -d "<CR:addressbook-query $XMLNS_CR><D:prop><D:getetag/><CR:address-data/></D:prop><CR:filter test=\"anyof\">$2</CR:filter>${3:-}</CR:addressbook-query>"
+}
+# Name SOGo 5 gives a folder of another user it is subscribed to (asCSSIdentifier), as the path names it
+sogo5_name() { printf '%s' "$1" | sed -e 's/_/_U_/g' -e 's/\./_D_/g' -e 's/@/_A_/g'; }
+
+
+step "C1. Address books - discovery"
+info "The server announces CardDAV, the principal its home of address books, which lists the default one under \"personal\" as SOGo 5, with its change tag, the vCard it reads and the privileges of the owner; the home has the privileges of the default address book, which Contacts of macOS reads when the account is added."
+
+CODE=$(dav OPTIONS "$CONTACTS_PATH")
+check_code "OPTIONS of the home of the address books" "$CODE" "200"
+check_contains "DAV header" "$(header DAV)" "addressbook"
+CODE=$(dav PROPFIND "$PRINCIPAL" -H "Depth: 0" -H "Content-Type: application/xml" \
+    -d "<D:propfind $XMLNS_CR><D:prop><CR:addressbook-home-set/><CR:directory-gateway/></D:prop></D:propfind>")
+check_code "PROPFIND of the principal" "$CODE" "207"
+check_equal "addressbook-home-set" "$(xpath "string(//*[local-name()='addressbook-home-set']/*[local-name()='href'])")" \
+    "$CONTACTS_PATH"
+DIRECTORIES=$(xpath "//*[local-name()='directory-gateway']/*[local-name()='href']/text()")
+CODE=$(dav PROPFIND "$CONTACTS_PATH" -H "Depth: 1" -H "Content-Type: application/xml" \
+    -d "<D:propfind $XMLNS_CR><D:prop><D:resourcetype/><CS:getctag/><CR:supported-address-data/><D:current-user-privilege-set/></D:prop></D:propfind>")
+check_code "PROPFIND Depth 1 of the home of the address books" "$CODE" "207"
+check_contains "address books of the home" "$(hrefs)" "${CONTACTS_PATH}personal/"
+check_contains "personal is an address book" "$(xpath "//*[local-name()='response'][*[local-name()='href']='${CONTACTS_PATH}personal/']//*[local-name()='resourcetype']")" "addressbook"
+check_contains "vCard read" "$(xpath "//*[local-name()='response'][*[local-name()='href']='${CONTACTS_PATH}personal/']//*[local-name()='supported-address-data']")" 'version="4.0"'
+check_contains "privileges of the owner" "$(xpath "//*[local-name()='response'][*[local-name()='href']='${CONTACTS_PATH}personal/']//*[local-name()='current-user-privilege-set']")" "bind"
+check_contains "privileges of the home, the ones of the default address book" "$(xpath "//*[local-name()='response'][*[local-name()='href']='${CONTACTS_PATH}']//*[local-name()='current-user-privilege-set']")" "bind"
+
+
+step "C2. Address books - a contact written by Apple Contacts"
+info "A contact of Apple Contacts is created in an address book of the user, read back in vCard 3.0 by GET and in vCard 4.0 by addressbook-multiget, its groups (item1) and its labels kept; replaced on the entity tag read; its labels kept when the web interface edits it; its photo served, its entity tag the same in a listing, which reads no photo, and changed by another photo."
+
+CODE=$(req -X POST "$BASE/addressbooks" -H "Content-Type: application/json" -H "$H_AUTH" \
+    -d "{\"name\": \"DAV book $RUN\"}")
+check_code "POST /addressbooks (DAV book)" "$CODE" "201"
+CARD_BOOK_KEY=$(extract '.data.key')
+CARD_BOOK="${CONTACTS_PATH}${CARD_BOOK_KEY}/"
+CARD_UID="carddav-$RUN"
+CARD="${CARD_BOOK}${CARD_UID}.vcf"
+APPLE_CARD="BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Apple Inc.//macOS 15.1//EN
+N:Martin;Alice;;;
+FN:Alice Martin
+item1.EMAIL;type=INTERNET;type=pref:alice-$RUN@example.org
+item1.X-ABLabel:_\$!<Other>!\$_
+item2.TEL:+33 6 12 34 56 78
+item2.X-ABLabel:Club
+X-ABUID:$CARD_UID:ABPerson
+UID:$CARD_UID
+END:VCARD
+"
+propfind "$CARD_BOOK" 0 "CS:getctag" >/dev/null
+CTAG_BEFORE=$(prop "$CARD_BOOK" getctag)
+CODE=$(put_vcard "$CARD" "$APPLE_CARD" -H "If-None-Match: *")
+check_code "PUT of a new contact" "$CODE" "201"
+CODE=$(dav GET "$CARD")
+check_code "GET of the contact" "$CODE" "200"
+ETAG=$(header ETag)
+check_contains "vCard 3.0" "$(body)" "VERSION:3.0"
+check_contains "group of the address" "$(body)" "item1.EMAIL"
+check_contains "label of the address" "$(body)" "item1.X-ABLABEL:_\$!<Other>!\$_"
+check_contains "property of Apple kept" "$(body)" "X-ABUID:$CARD_UID:ABPerson"
+propfind "$CARD_BOOK" 0 "CS:getctag" >/dev/null
+[ "$(prop "$CARD_BOOK" getctag)" != "$CTAG_BEFORE" ] && ok "change tag changed by the creation" \
+    || fail "change tag unchanged by the creation"
+CODE=$(card_multiget "$CARD_BOOK" "4.0" "$CARD" "${CARD_BOOK}unknown.vcf")
+check_code "addressbook-multiget in vCard 4.0" "$CODE" "207"
+check_contains "vCard 4.0" "$(xpath "string(//*[local-name()='address-data'])")" "VERSION:4.0"
+check_contains "unknown contact" "$(prop_status "${CARD_BOOK}unknown.vcf" getetag)$(xpath "string(//*[local-name()='response'][*[local-name()='href']='${CARD_BOOK}unknown.vcf']/*[local-name()='status'])")" "404"
+CODE=$(put_vcard "$CARD" "${APPLE_CARD/FN:Alice Martin/FN:Alice M.}" -H 'If-Match: "stale"')
+check_code "PUT on an entity tag no longer the one stored" "$CODE" "412"
+CODE=$(put_vcard "$CARD" "${APPLE_CARD/FN:Alice Martin/FN:Alice M.}" -H "If-Match: $ETAG")
+check_code "PUT on the entity tag read" "$CODE" "204"
+CODE=$(req "$BASE/addressbooks/$CARD_BOOK_KEY/contacts" -H "$H_AUTH")
+CARD_KEY=$(body | jq -r --arg uid "$CARD_UID" '[.data.contacts[]? // .data[]? | select(.uid == $uid)][0].key // empty')
+check_equal "name read over REST" "$(body | jq -r --arg uid "$CARD_UID" '[.data.contacts[]? // .data[]? | select(.uid == $uid)][0].display_name // empty')" "Alice M."
+CODE=$(req "$BASE/addressbooks/$CARD_BOOK_KEY/contacts/$CARD_KEY" -H "$H_AUTH")
+EMAILS=$(body | jq -c '.data.emails')
+CODE=$(req -X PATCH "$BASE/addressbooks/$CARD_BOOK_KEY/contacts/$CARD_KEY" -H "Content-Type: application/json" \
+    -H "$H_AUTH" -d "{\"note\": \"Edited in the web interface\", \"emails\": $EMAILS}")
+check_code "PATCH of the contact over REST, the addresses sent back as read" "$CODE" "200"
+CODE=$(dav GET "$CARD")
+check_contains "group of the address kept by the web interface" "$(body)" "item1.EMAIL"
+check_contains "note written by the web interface" "$(body)" "Edited in the web interface"
+PHOTO_1="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+PHOTO_2="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+CODE=$(put_vcard "$CARD" "${APPLE_CARD/END:VCARD/PHOTO;ENCODING=b;TYPE=PNG:$PHOTO_1
+END:VCARD}" -H "If-Match: $(header ETag)")
+check_code "PUT of a photo" "$CODE" "204"
+CODE=$(dav GET "$CARD")
+PHOTO_ETAG=$(header ETag)
+check_contains "photo served" "$(unfold < "$TMPFILE")" "PHOTO;ENCODING=b;TYPE=PNG:$PHOTO_1"
+propfind "$CARD_BOOK" 1 "D:getetag" >/dev/null
+check_equal "entity tag of the listing" "$(prop "$CARD" getetag)" "$PHOTO_ETAG"
+CODE=$(put_vcard "$CARD" "${APPLE_CARD/END:VCARD/PHOTO;ENCODING=b;TYPE=PNG:$PHOTO_2
+END:VCARD}" -H "If-Match: $PHOTO_ETAG")
+check_code "PUT of another photo" "$CODE" "204"
+CODE=$(dav GET "$CARD")
+check_contains "other photo served" "$(unfold < "$TMPFILE")" "PHOTO;ENCODING=b;TYPE=PNG:$PHOTO_2"
+[ "$(header ETag)" != "$PHOTO_ETAG" ] && ok "entity tag changed by the photo" || fail "entity tag unchanged by the photo"
+
+
+step "C3. Address books - groups"
+info "A vCard group is a distribution list of the address book, its members the contacts of the address book it names by UID; a contact never turns into a group."
+
+GROUP="${CARD_BOOK}group-$RUN.vcf"
+CODE=$(put_vcard "$GROUP" "BEGIN:VCARD
+VERSION:3.0
+FN:Team $RUN
+X-ADDRESSBOOKSERVER-KIND:group
+X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:$CARD_UID
+X-ADDRESSBOOKSERVER-MEMBER:mailto:nobody@example.org
+UID:group-$RUN
+END:VCARD
+")
+check_code "PUT of a group" "$CODE" "201"
+CODE=$(req "$BASE/addressbooks/$CARD_BOOK_KEY/lists" -H "$H_AUTH")
+check_equal "members of the list over REST" \
+    "$(body | jq -r --arg key "$CARD_KEY" '[.data.lists[]? // .data[]? | select(.name | startswith("Team"))][0].members | map(select(. == $key)) | length')" "1"
+CODE=$(dav GET "$GROUP")
+check_contains "group in vCard 3.0" "$(body)" "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:$CARD_UID"
+CODE=$(card_multiget "$CARD_BOOK" "4.0" "$GROUP")
+check_contains "group in vCard 4.0" "$(xpath "string(//*[local-name()='address-data'])")" "KIND:group"
+CODE=$(put_vcard "$CARD" "${APPLE_CARD/VERSION:3.0/VERSION:3.0
+X-ADDRESSBOOKSERVER-KIND:group}")
+check_code "PUT turning a contact into a group" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-address-data"
+
+
+step "C4. Address books - refused writes"
+info "A UID already in the address book, another type than vCard, several vCards, a name without .vcf and a path below an object are refused."
+
+CODE=$(put_vcard "${CARD_BOOK}other-$RUN.vcf" "$APPLE_CARD")
+check_code "PUT of a UID already in the address book" "$CODE" "409"
+check_contains "condition" "$(body)" "no-uid-conflict"
+CODE=$(dav PUT "${CARD_BOOK}vlist-$RUN.vcf" -H "Content-Type: text/x-vlist" --data-binary "@$WORKDIR/object.vcf")
+check_code "PUT of a list of SOGo 5 (text/x-vlist)" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-address-data"
+CODE=$(put_vcard "${CARD_BOOK}two-$RUN.vcf" "${APPLE_CARD//$CARD_UID/two-$RUN}${APPLE_CARD//$CARD_UID/three-$RUN}")
+check_code "PUT of two vCards" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-address-data"
+CODE=$(put_vcard "${CARD_BOOK}noext-$RUN" "${APPLE_CARD//$CARD_UID/noext-$RUN}")
+check_code "PUT of a name without .vcf" "$CODE" "404"
+CODE=$(put_vcard "${CARD}/below.vcf" "${APPLE_CARD//$CARD_UID/below-$RUN}")
+check_code "PUT below an object" "$CODE" "409"
+
+
+step "C5. Address books - search"
+info "addressbook-query selects the contacts by their properties, as Apple Contacts and Thunderbird search, refuses an unknown collation and answers 507 past its limit."
+
+CODE=$(card_query "$CARD_BOOK" "<CR:prop-filter name=\"FN\"><CR:text-match>alice m</CR:text-match></CR:prop-filter><CR:prop-filter name=\"EMAIL\"><CR:text-match>alice-$RUN</CR:text-match></CR:prop-filter>")
+check_code "addressbook-query on the name or the address" "$CODE" "207"
+check_equal "contacts found" "$(hrefs)" "$CARD"
+CODE=$(card_query "$CARD_BOOK" "<CR:prop-filter name=\"item2.TEL\"><CR:param-filter name=\"TYPE\"><CR:is-not-defined/></CR:param-filter></CR:prop-filter>")
+check_equal "contact found by the group of its number" "$(hrefs)" "$CARD"
+CODE=$(card_query "$CARD_BOOK" "<CR:prop-filter name=\"FN\"><CR:text-match collation=\"i;klingon\">a</CR:text-match></CR:prop-filter>")
+check_code "unknown collation" "$CODE" "403"
+check_contains "condition" "$(body)" "supported-collation"
+CODE=$(card_query "$CARD_BOOK" "" "<CR:limit><CR:nresults>1</CR:nresults></CR:limit>")
+check_contains "past its limit" "$(xpath "string(//*[local-name()='response'][*[local-name()='href']='$CARD_BOOK']/*[local-name()='status'])")" "507"
+
+
+step "C6. Address books - properties"
+info "The owner writes the name and the description of an address book (PROPPATCH), and removes its description."
+
+CODE=$(dav PROPPATCH "$CARD_BOOK" -H "Content-Type: application/xml" \
+    -d "<D:propertyupdate $XMLNS_CR><D:set><D:prop><D:displayname>DAV book renamed</D:displayname><CR:addressbook-description>Written over DAV</CR:addressbook-description></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH of the name and the description" "$CODE" "207"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH")
+check_equal "name read over REST" "$(body | jq -r --arg key "$CARD_BOOK_KEY" '[.data.addressbooks[]? // .data[]? | select(.key == $key)][0].name // empty')" "DAV book renamed"
+CODE=$(dav PROPPATCH "$CARD_BOOK" -H "Content-Type: application/xml" \
+    -d "<D:propertyupdate $XMLNS_CR><D:remove><D:prop><CR:addressbook-description/></D:prop></D:remove></D:propertyupdate>")
+check_code "PROPPATCH removing the description" "$CODE" "207"
+
+
+step "C7. Address books - shared with the user"
+info "$OTHER shares an address book with the user: listed in the home of the user under its SOGo 5 name once subscribed, read only with the right to view, written with the right to edit."
+
+CODE=$(req -X POST "$BASE/addressbooks" -H "Content-Type: application/json" -H "$H_OTHER" \
+    -d "{\"name\": \"Shared book $RUN\"}")
+check_code "POST /addressbooks of $OTHER" "$CODE" "201"
+SHARED_KEY=$(extract '.data.key')
+CODE=$(req -X POST "$BASE/addressbooks/$SHARED_KEY/contacts" -H "Content-Type: application/json" -H "$H_OTHER" \
+    -d "{\"display_name\": \"Shared contact $RUN\", \"first_name\": \"Shared\"}")
+check_code "POST of a contact of $OTHER" "$CODE" "201"
+SHARED_UID=$(extract '.data.uid')
+share_book() {
+    req -X PUT "$BASE/addressbooks/$SHARED_KEY/share" -H "Content-Type: application/json" -H "$H_OTHER" \
+        -d "[{\"c_email\": \"$USER\", \"uid\": \"$USER\", \"user_class\": \"user\", \"subscribe\": true,
+              \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": $1, \"can_erase_objects\": false}}]"
+}
+CODE=$(share_book false)
+check_code "share to view, subscribed" "$CODE" "200"
+SHARED_BOOK="${CONTACTS_PATH}$(sogo5_name "$OTHER")_${SHARED_KEY}/"
+CODE=$(propfind "$CONTACTS_PATH" 1 "D:current-user-privilege-set")
+check_contains "shared address book listed under its SOGo 5 name" "$(hrefs)" "$SHARED_BOOK"
+check_not_contains "privileges to view" "$(xpath "//*[local-name()='response'][*[local-name()='href']='$SHARED_BOOK']//*[local-name()='current-user-privilege-set']")" "write-content"
+SHARED_CARD="${SHARED_BOOK}${SHARED_UID}.vcf"
+CODE=$(dav GET "$SHARED_CARD")
+check_code "GET of a contact shared" "$CODE" "200"
+CODE=$(put_vcard "$SHARED_CARD" "$(body | sed 's/^FN:.*/FN:Written by the user/')")
+check_code "PUT with the right to view" "$CODE" "403"
+check_contains "condition" "$(body)" "need-privileges"
+CODE=$(share_book true)
+check_code "share to edit" "$CODE" "200"
+CODE=$(dav GET "$SHARED_CARD")
+CODE=$(put_vcard "$SHARED_CARD" "$(body | sed 's/^FN:.*/FN:Written by the user/')")
+check_code "PUT with the right to edit" "$CODE" "204"
+CODE=$(req -X DELETE "$BASE/addressbooks/$SHARED_KEY" -H "$H_OTHER")
+check_code "DELETE of the address book of $OTHER" "$CODE" "200"
+
+
+step "C8. Address books - directory"
+info "A directory of the domain is an address book read only, named by its source as SOGo 5 named it: searched by addressbook-query, never written."
+
+if [ -z "$DIRECTORIES" ]; then
+    skip "no directory in the domain (US_IS_ADDRESSBOOK)"
+else
+    # $OTHER is an entry of one of the directories of the domain at least
+    FOUND=""
+    for DIRECTORY in $DIRECTORIES; do
+        CODE=$(card_query "$DIRECTORY" "<CR:prop-filter name=\"EMAIL\"><CR:text-match>${OTHER%%@*}</CR:text-match></CR:prop-filter>")
+        check_code "addressbook-query on the directory $DIRECTORY" "$CODE" "207"
+        case "$(xpath "string(//*[local-name()='address-data'])")" in *"$OTHER"*) FOUND="$DIRECTORY" ;; esac
+    done
+    [ -n "$FOUND" ] && ok "entry of $OTHER found in $FOUND" || fail "entry of $OTHER found in no directory"
+    CODE=$(put_vcard "${DIRECTORY}dav-$RUN.vcf" "${APPLE_CARD//$CARD_UID/dav-$RUN}")
+    check_code "PUT in a directory" "$CODE" "403"
+fi
+
+
+step "C9. Address books - clients of Apple"
+info "Contacts of macOS reads a single address book per account: the default one, or the one of the alias of its login; Contacts of iOS searches the directories rather than listing them, and writes a birthday without year in 1604, which only the clients of Apple read back in that form."
+
+CODE=$(dav PROPFIND "$CONTACTS_PATH" -H "Depth: 1" -H "Content-Type: application/xml" \
+    -A "macOS/15.1 (24B83) AddressBookCore/2706" -d "<D:propfind $XMLNS><D:prop><D:displayname/></D:prop></D:propfind>")
+check_lines "home of Contacts of macOS" "$(hrefs)" "$CONTACTS_PATH
+${CONTACTS_PATH}personal/"
+ALIAS_HOME="/dav/$USER!$CARD_BOOK_KEY/Contacts/"
+CODE=$(curl -s -o "$TMPFILE" -w "%{http_code}" -X PROPFIND -u "$USER!$CARD_BOOK_KEY:$PASS" -H "Depth: 1" \
+    -A "macOS/15.1 (24B83) AddressBookCore/2706" -H "Content-Type: application/xml" \
+    -d "<D:propfind $XMLNS><D:prop><D:displayname/></D:prop></D:propfind>" "$DAV$ALIAS_HOME")
+check_code "PROPFIND of the home with the alias of the address book" "$CODE" "207"
+check_lines "home of the alias" "$(hrefs)" "$ALIAS_HOME
+${ALIAS_HOME}${CARD_BOOK_KEY}/"
+CODE=$(dav PROPFIND "$CONTACTS_PATH" -H "Depth: 1" -H "Content-Type: application/xml" \
+    -A "iOS/18.4 (22E240) dataaccessd/1.0" -d "<D:propfind $XMLNS><D:prop><D:displayname/></D:prop></D:propfind>")
+for DIRECTORY in $DIRECTORIES; do check_not_contains "home of Contacts of iOS" "$(hrefs)" "$DIRECTORY"; done
+BIRTHDAY_CARD="${CARD_BOOK}birthday-$RUN.vcf"
+CODE=$(put_vcard "$BIRTHDAY_CARD" "BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Apple Inc.//iOS 18.4//EN
+N:Durand;Paul;;;
+FN:Paul Durand
+BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15
+item1.IMPP;X-SERVICE-TYPE=Skype;type=pref:skype:paul-$RUN
+item1.X-ABLabel:_\$!<Other>!\$_
+UID:birthday-$RUN
+END:VCARD
+" -H "If-None-Match: *" -A "iOS/18.4 (22E240) dataaccessd/1.0")
+check_code "PUT of a birthday without year by Contacts of iOS" "$CODE" "201"
+CODE=$(dav GET "$BIRTHDAY_CARD" -A "iOS/18.4 (22E240) dataaccessd/1.0")
+check_contains "birthday without year read by Contacts of iOS" "$(body)" "BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15"
+check_contains "messaging service read by Contacts of iOS" "$(body)" "item1.IMPP;X-SERVICE-TYPE=Skype;"
+CODE=$(dav GET "$BIRTHDAY_CARD")
+check_contains "birthday without year read by another client" "$(body)" "BDAY:--03-15"
+CODE=$(req "$BASE/addressbooks/$CARD_BOOK_KEY/contacts" -H "$H_AUTH")
+check_equal "birthday without year read over REST" "$(body | jq -r --arg uid "birthday-$RUN" '[.data.contacts[]? // .data[]? | select(.uid == $uid)][0].birthday // empty')" "--03-15"
+
+
+step "C10. Address books - deletion"
+info "A contact and a group are deleted, then the address book over REST."
+
+CODE=$(dav DELETE "$GROUP")
+check_code "DELETE of the group" "$CODE" "204"
+CODE=$(dav DELETE "$CARD" -H 'If-Match: "stale"')
+check_code "DELETE on an entity tag no longer the one stored" "$CODE" "412"
+CODE=$(dav DELETE "$CARD")
+check_code "DELETE of the contact" "$CODE" "204"
+CODE=$(dav GET "$CARD")
+check_code "GET of the contact deleted" "$CODE" "404"
+CODE=$(req -X DELETE "$BASE/addressbooks/$CARD_BOOK_KEY" -H "$H_AUTH")
+check_code "DELETE of the address book over REST" "$CODE" "200"
 
 
 step "62. Delete - test calendar"

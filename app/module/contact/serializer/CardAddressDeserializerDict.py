@@ -21,4 +21,5 @@ class CardAddressDeserializerDict(Deserializer[dict[str, Any], CardAddress]):
             country=data.get("country"),
             types=data.get("types", []),
             pref=data.get("pref"),
+            group=data.get("group"),
         )

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.db import tables as tbl
+from app.module.contact.ContactConst import CONTACT_OBJECT_EXTENSION
 from app.module.contact.repository.RepositoryAddressBook import RepositoryAddressBook
 from app.module.contact.repository.RepositoryContact import RepositoryContact
 from app.module.contact.repository.RepositoryContactList import RepositoryContactList
@@ -65,12 +66,12 @@ class ContactSourceDb(ContactSource):
 
     def get_contacts(
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, object_names: list[str] | None = None,
     ) -> list[CardContact]:
         """Return non-deleted contacts of the book, paginated, sorted (display_name by default) and searched."""
         sort_column: str = sort_by if sort_by in SORTABLE_COLUMNS else tbl.COL_CT_DISPLAY_NAME.name
         return self._repo_contact.find_by_addressbook(
-            self._addressbook.require_key, search, offset, limit, sort_column, order,
+            self._addressbook.require_key, search, offset, limit, sort_column, order, object_names=object_names,
         )
 
     def count_contacts(self, search: str | None = None) -> int:
@@ -86,7 +87,9 @@ class ContactSourceDb(ContactSource):
         return self._repo_contact.find_by_uid(self._addressbook.require_key, uid)
 
     def insert_contact(self, contact: CardContact) -> CardContact:
-        """Persist a new contact and bump the book ctag."""
+        """Persist a new contact, named after its UID when no client named it, and bump the book ctag."""
+        if contact.object_name is None:
+            contact.object_name = contact.require_uid + CONTACT_OBJECT_EXTENSION
         created: CardContact = self._repo_contact.insert(contact)
         self._bump_ctag()
         return created
@@ -107,12 +110,12 @@ class ContactSourceDb(ContactSource):
 
     def get_lists(
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, object_names: list[str] | None = None,
     ) -> list[CardList]:
         """Return non-deleted lists of the book, paginated, sorted (name by default) and name-filtered; members populated."""
         sort_column: str = sort_by if sort_by in LIST_SORTABLE_COLUMNS else tbl.COL_LST_NAME.name
         lists: list[CardList] = self._repo_list.find_by_addressbook(
-            self._addressbook.require_key, search, offset, limit, sort_column, order,
+            self._addressbook.require_key, search, offset, limit, sort_column, order, object_names=object_names,
         )
         for card_list in lists:
             card_list.members = self._repo_list.find_member_keys(card_list.require_key)
@@ -137,7 +140,10 @@ class ContactSourceDb(ContactSource):
         return card_list
 
     def insert_list(self, card_list: CardList) -> CardList:
-        """Persist a new list and its membership, bump the book ctag, and return it with members populated."""
+        """Persist a new list and its membership, named after its UID when no client named it, bump the book ctag,
+        and return it with members populated."""
+        if card_list.object_name is None and card_list.uid is not None:
+            card_list.object_name = card_list.uid + CONTACT_OBJECT_EXTENSION
         members: list[str] = card_list.members
         created: CardList = self._repo_list.insert(card_list)
         self._repo_list.replace_members(created.require_key, members)

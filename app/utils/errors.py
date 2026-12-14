@@ -287,6 +287,7 @@ ERROR_CONTACT_IMPORT_PARSE_FAILED            = E("S000718", "Failed To Parse The
 ERROR_CONTACT_DISPLAY_NAME_REQUIRED          = E("S000719", "Contact Display Name Is Required", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CONTACT_SHARING_DISABLED               = E("S000720", "Address Book Sharing Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_CONTACT_CANNOT_SUBSCRIBE_OWN           = E("S000721", "Cannot Subscribe To Your Own Address Book", HTTPStatus.BAD_REQUEST)
+ERROR_CONTACT_FIELD_TOO_LONG                 = E("S000722", "Contact Field Longer Than It Can Be Stored", HTTPStatus.UNPROCESSABLE_ENTITY)
 
 #AGENT / TASK
 ERROR_JOB_NOT_FOUND        = E("S000800", "Job Not Found", HTTPStatus.NOT_FOUND)
@@ -344,6 +345,13 @@ ERROR_DAV_ORGANIZER_NOT_OUTBOX_OWNER = E("S001222", "Organizer Is Not The Owner 
 ERROR_DAV_ACTION_INVALID          = E("S001223", "Action Of The POST Missing Or Unknown", HTTPStatus.FORBIDDEN)
 ERROR_DAV_RID_NOT_SUPPORTED       = E("S001224", "Files Of A Single Occurrence Not Supported", HTTPStatus.FORBIDDEN)
 ERROR_DAV_MANAGED_ID_INVALID      = E("S001225", "Managed ID Missing, Unexpected Or Unknown", HTTPStatus.FORBIDDEN)
+ERROR_DAV_COLLATION_NOT_SUPPORTED = E("S001226", "Collation Of A Text Match Not Supported", HTTPStatus.FORBIDDEN)
+ERROR_DAV_ADDRESS_DATA_CONVERSION_NOT_SUPPORTED = E(
+    "S001227", "Address Data Asked In A Type Or Version Not Supported", HTTPStatus.FORBIDDEN
+)
+ERROR_DAV_ADDRESS_DATA_NOT_SUPPORTED = E("S001228", "Address Object Is Not Sent As vCard", HTTPStatus.FORBIDDEN)
+ERROR_DAV_ADDRESS_DATA_INVALID    = E("S001229", "Address Object Is Not One Valid vCard", HTTPStatus.FORBIDDEN)
+ERROR_DAV_ADDRESS_OBJECT_TOO_LARGE = E("S001230", "Address Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
 
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

@@ -44,3 +44,10 @@ def test_list_round_trip_members_as_uid_refs():
     assert back.description == "The team"
     assert back.uid == "list-1"
     assert back.members == ["m1", "m2"]  # member UIDs, resolved to keys at import time
+
+
+def test_list_vcard3_names_the_group_in_n():
+    """Contacts of macOS reads the name of a group in N, which a vCard 3.0 holds (RFC 2426)."""
+    lines = CardListSerializerVcard3().serialize(CardList(name="Team; A", uid="list-1")).split("\r\n")
+    assert ("N:Team\\; A" in lines, "FN:Team\\; A" in lines) == (True, True)
+    assert not any(line.startswith("N:") for line in CardListSerializerVcard4().serialize(_list()).split("\r\n"))

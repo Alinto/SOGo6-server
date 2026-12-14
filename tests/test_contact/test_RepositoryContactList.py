@@ -2,6 +2,7 @@
 from unittest.mock import MagicMock
 
 from app.config.db import tables as tbl
+from app.module.contact.model.CardList import CardList
 from app.module.contact.repository.RepositoryContactList import RepositoryContactList
 
 _COLS = tuple(col.name for col in tbl.ALL_LST_COL)
@@ -84,3 +85,35 @@ def test_purge_orphan_members_drops_vanished_refs_only():
     RepositoryContactList(db).purge_orphan_members({"lst-live"}, {"ct-live"})
     deleted_values = {call.kwargs["condition"].param_value for call in db.delete_row_in_table.call_args_list}
     assert deleted_values == {"lst-gone", "ct-gone"}
+
+
+# ========== object_name ==========
+
+def test_row_to_list_reads_the_object_name():
+    assert RepositoryContactList._row_to_list(_row(object_name="team.vcf")).object_name == "team.vcf"
+
+
+def test_insert_writes_the_object_name():
+    db = MagicMock()
+    db.insert_in_table.return_value = 1
+    db.select_from_table.return_value = [_row()]
+    RepositoryContactList(db).insert(CardList(name="Team", uid="u1", addressbook_key="ab-k", object_name="team.vcf"))
+    kwargs = db.insert_in_table.call_args.kwargs
+    assert kwargs["values_tuple"][0][kwargs["column_tuple"].index(tbl.COL_LST_OBJECT_NAME.name)] == "team.vcf"
+
+
+def test_find_by_addressbook_of_object_names():
+    db = MagicMock()
+    db.select_from_table.return_value = []
+    RepositoryContactList(db).find_by_addressbook("ab-k", object_names=["a.vcf", "b.vcf"])
+    by_names = db.select_from_table.call_args.kwargs["condition"].conditions[1]
+    assert [(c.param_name, c.param_value) for c in by_names.conditions] == [
+        ("object_name", "a.vcf"),
+        ("object_name", "b.vcf"),
+    ]
+
+
+def test_find_by_addressbook_without_object_name_reads_nothing():
+    db = MagicMock()
+    assert RepositoryContactList(db).find_by_addressbook("ab-k", object_names=[]) == []
+    db.select_from_table.assert_not_called()

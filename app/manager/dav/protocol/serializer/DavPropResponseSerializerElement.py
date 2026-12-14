@@ -5,6 +5,8 @@ from http import HTTPStatus
 from xml.etree.ElementTree import Element, SubElement
 
 from app.manager.dav.protocol.DavProtocolConst import DAV_PROP, DAV_PROPSTAT, DAV_RESPONSE, DAV_STATUS
+from app.manager.dav.protocol.model.DavAddressDataTypeSet import DavAddressDataTypeSet
+from app.manager.dav.protocol.model.DavCollationSet import DavCollationSet
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
@@ -14,6 +16,10 @@ from app.manager.dav.protocol.model.DavReportSet import DavReportSet
 from app.manager.dav.protocol.model.DavResourceType import DavResourceType
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
 from app.manager.dav.protocol.model.DavText import DavText
+from app.manager.dav.protocol.serializer.DavAddressDataTypeSetSerializerElement import (
+    DavAddressDataTypeSetSerializerElement,
+)
+from app.manager.dav.protocol.serializer.DavCollationSetSerializerElement import DavCollationSetSerializerElement
 from app.manager.dav.protocol.serializer.DavComponentSetSerializerElement import DavComponentSetSerializerElement
 from app.manager.dav.protocol.serializer.DavHrefSerializerElement import DavHrefSerializerElement
 from app.manager.dav.protocol.serializer.DavHrefsSerializerElement import DavHrefsSerializerElement
@@ -51,6 +57,10 @@ class DavPropResponseSerializerElement(Serializer[DavPropResponse, Element]):
         self._report_set_serializer: DavReportSetSerializerElement = DavReportSetSerializerElement()
         self._schedule_transp_serializer: DavScheduleTranspSerializerElement = DavScheduleTranspSerializerElement()
         self._text_serializer: DavTextSerializerElement = DavTextSerializerElement()
+        self._address_data_types_serializer: DavAddressDataTypeSetSerializerElement = (
+            DavAddressDataTypeSetSerializerElement()
+        )
+        self._collation_set_serializer: DavCollationSetSerializerElement = DavCollationSetSerializerElement()
 
     def serialize(self, data: DavPropResponse) -> Element:
         """Return the response element, with a propstat per status, or the status of the resource."""
@@ -92,6 +102,10 @@ class DavPropResponseSerializerElement(Serializer[DavPropResponse, Element]):
             prop.extend(self._supported_privilege_set_serializer.serialize(value))
         elif isinstance(value, DavReportSet):
             prop.extend(self._report_set_serializer.serialize(value))
+        elif isinstance(value, DavAddressDataTypeSet):
+            prop.extend(self._address_data_types_serializer.serialize(value))
+        elif isinstance(value, DavCollationSet):
+            prop.extend(self._collation_set_serializer.serialize(value))
         else:
             prop.extend(self._schedule_transp_serializer.serialize(value))
         return prop

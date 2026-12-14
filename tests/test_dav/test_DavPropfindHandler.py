@@ -74,6 +74,24 @@ def calendar_interface(monkeypatch):
     monkeypatch.setattr(resolver_module, "InterfaceDavCalendar", FakeCalendarInterface)
 
 
+class FakeContactInterface:
+    """The contact interface the principal names the directories with: none."""
+
+    def __init__(self, **kwargs):
+        self.built_with = kwargs
+
+    def serves(self):
+        return True
+
+    def get_all_directories(self):
+        return []
+
+
+@pytest.fixture(autouse=True)
+def contact_interface(monkeypatch):
+    monkeypatch.setattr(resolver_module, "InterfaceDavContact", FakeContactInterface)
+
+
 def _context(root="/dav/"):
     user = User("alice@example.org", "secret", cn="Alice Martin")
     user.mail = "alice@example.org"

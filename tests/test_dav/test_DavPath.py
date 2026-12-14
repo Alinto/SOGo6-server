@@ -76,3 +76,30 @@ def test_url_percent_encoded():
     assert DavPath.url(account=account, path="/dav/alice@example.org/Calendar/my cal/a%2Fb.ics/k1") == (
         "https://h/dav/alice@example.org/Calendar/my%20cal/a%252Fb.ics/k1"
     )
+
+
+# ========== Tests for addressbook_object_name ==========
+
+ADDRESSBOOK = "/dav/alice@example.org/Contacts/personal/"
+
+
+@pytest.mark.parametrize("object_name, name", [("u-1.vcf", "u-1.vcf"), ("a/b%2Fc@d.vcf", "a%2Fb%252Fc@d.vcf")])
+def test_addressbook_object_name(object_name, name):
+    path = DavPath.addressbook_object(account=ACCOUNT, addressbook_name="personal", object_name=object_name)
+    assert path == f"{ADDRESSBOOK}{name}"
+    assert DavPath.addressbook_object_name(account=ACCOUNT, addressbook_name="personal", path=path) == object_name
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/dav/alice@example.org/Contacts/k-work/u-1.vcf",
+        f"{ADDRESSBOOK}u-1",
+        f"{ADDRESSBOOK}u-1.ics",
+        f"{ADDRESSBOOK}u-1.vcf/x",
+        f"{ADDRESSBOOK}.vcf",
+        f"{ADDRESSBOOK}{'x' * 513}.vcf",
+    ],
+)
+def test_addressbook_object_name_of_another_path(path):
+    assert DavPath.addressbook_object_name(account=ACCOUNT, addressbook_name="personal", path=path) is None

@@ -7,6 +7,7 @@ from app.module.contact.model.CardEmail import CardEmail
 from app.module.contact.model.enums.CardKind import CardKind
 from app.module.contact.repository.RepositoryContact import RepositoryContact
 from app.module.contact.serializer.CardContactSerializerDict import CardContactSerializerDict
+from app.utils.db.Condition import OrCondition
 
 _COLS = tuple(col.name for col in tbl.ALL_CT_COL)
 _serializer = CardContactSerializerDict()
@@ -101,3 +102,47 @@ def test_all_photo_values_collects_through_deserializer():
         (None,),  # rows with no blob are skipped
     ]
     assert RepositoryContact(db).all_photo_values() == {"ref1", "ref2", "ref3"}
+
+
+# ========== object_name ==========
+
+def test_row_to_contact_reads_the_object_name():
+    blob = _serializer.serialize(CardContact(uid="u1", display_name="John Doe"))
+    assert RepositoryContact._row_to_contact(_row(blob, object_name="u1.vcf")).object_name == "u1.vcf"
+
+
+def test_insert_writes_the_object_name():
+    db = MagicMock()
+    db.insert_in_table.return_value = 1
+    db.select_from_table.return_value = [_row(_serializer.serialize(CardContact(uid="u1", display_name="John")))]
+    RepositoryContact(db).insert(CardContact(uid="u1", display_name="John", addressbook_key="ab-k",
+                                             object_name="card.vcf"))
+    kwargs = db.insert_in_table.call_args.kwargs
+    assert kwargs["values_tuple"][0][kwargs["column_tuple"].index(tbl.COL_CT_OBJECT_NAME.name)] == "card.vcf"
+
+
+def test_find_by_addressbook_of_object_names():
+    db = MagicMock()
+    db.select_from_table.return_value = []
+    RepositoryContact(db).find_by_addressbook("ab-k", object_names=["a.vcf", "b.vcf"])
+    by_names = db.select_from_table.call_args.kwargs["condition"].conditions[1]
+    assert isinstance(by_names, OrCondition)
+    assert [(c.param_name, c.param_value) for c in by_names.conditions] == [
+        ("object_name", "a.vcf"),
+        ("object_name", "b.vcf"),
+    ]
+
+
+def test_find_by_addressbook_without_object_name_reads_nothing():
+    db = MagicMock()
+    assert RepositoryContact(db).find_by_addressbook("ab-k", object_names=[]) == []
+    db.select_from_table.assert_not_called()
+
+
+def test_find_by_addressbook_of_object_names_by_batches(monkeypatch):
+    monkeypatch.setattr(RepositoryContact, "_VALUES_PER_READ", 2)
+    db = MagicMock()
+    db.select_from_table.return_value = []
+    RepositoryContact(db).find_by_addressbook("ab-k", object_names=["a.vcf", "b.vcf", "c.vcf"])
+    by_names = [call.kwargs["condition"].conditions[1] for call in db.select_from_table.call_args_list]
+    assert [[c.param_value for c in by_names[0].conditions], by_names[1].param_value] == [["a.vcf", "b.vcf"], "c.vcf"]

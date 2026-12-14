@@ -19,3 +19,11 @@ from app.manager.dav.protocol.model.enums.DavClient import DavClient
 )
 def test_from_user_agent(user_agent, client):
     assert DavClient.from_user_agent(user_agent) == client
+
+
+@pytest.mark.parametrize(
+    "user_agent",
+    ["macOS/15.1 (24B83) AddressBookCore/2706", "Mac OS X/10.15.7 (19H2) AddressBook/2452"],
+)
+def test_contacts_of_macos(user_agent):
+    assert DavClient.from_user_agent(user_agent) == DavClient.APPLE_CONTACTS

@@ -10,7 +10,7 @@ from app.module.contact.repository.RepositoryContactList import RepositoryContac
 from app.module.contact.source.ContactSourceDb import SORTABLE_COLUMNS, ContactSourceDb
 from app.utils import errors as err
 from app.utils.db.Condition import Order
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_contact
 from app.utils.strings import get_domain_from_mail
 
@@ -173,7 +173,7 @@ class ContactSources:
         self, user_uid: str, search: str | None = None, offset: int = 0, limit: int = 0,
         sort_by: str | None = None, order: Order = Order.ASC, addressbook_key: str | None = None,
         user_sources: dict[str, UserSourceSettingsObj] | None = None, resolve_ab: bool = True,
-        listed_shared_keys: Iterable[str] | None = None,
+        listed_shared_keys: Iterable[str] | None = None, object_names: list[str] | None = None,
     ) -> tuple[list[CardContact], int]:
         """Return a page of contacts plus the total count.
 
@@ -196,16 +196,22 @@ class ContactSources:
         :param resolve_ab: When True, stamp each contact with its address book name for the response.
         :param listed_shared_keys: Transverse case only - when not None, span the owned books plus
             these shared ones (see :meth:`get_listed`); when None, every accessible book.
+        :param object_names: One book only - when not None, only the contacts of these names, the total being their
+            number.
         :return: A tuple (contacts page, total count matching the filter).
         """
         if addressbook_key is not None:
             source = self.get_by_key(user_uid, addressbook_key, user_sources)
             if source is None:
                 raise RequestException(error=err.ERROR_CONTACT_ADDRESSBOOK_NOT_FOUND)
-            page: list[CardContact] = source.get_contacts(search, offset, limit, sort_by, order)
+            page: list[CardContact] = source.get_contacts(
+                search, offset, limit, sort_by, order, object_names=object_names
+            )
             if resolve_ab:
                 self._stamp_addressbook_name(page, {source.addressbook.key: source.addressbook.name})
-            return page, source.count_contacts(search)
+            return page, len(page) if object_names is not None else source.count_contacts(search)
+        if object_names is not None:
+            raise BugException("ContactSources.get_contacts reads contacts by name in one address book only")
 
         sources = self._listing_sources(user_uid, listed_shared_keys, user_sources)
         book_names: dict[str | None, str] = {src.addressbook.key: src.addressbook.name for src in sources}

@@ -342,11 +342,12 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
             if ClientStorage.is_reference(reference) and reference not in current:
                 self._file.delete(reference)
 
-    def get_contacts(
+    def get_contacts(  # pylint: disable=too-many-locals
         self, user: User, addressbook_key: str | None = None, search: str | None = None,
         offset: int = 0, limit: int = 0, sort_by: str | None = None, order: Order = Order.ASC,
         resolve_ab: bool = True, resolve_images: bool = True,
-        user_sources: dict[str, UserSourceSettingsObj] | None = None,
+        user_sources: dict[str, UserSourceSettingsObj] | None = None, object_names: list[str] | None = None,
+        keep_photo_references: bool = False,
     ) -> tuple[list[CardContact], int]:
         """Return a page of contacts plus the total count.
 
@@ -360,6 +361,11 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         :param resolve_images: When True, inline stored photos as data URIs; when False, drop the managed
             references (keeping external URIs) so a listing does not load every photo blob from storage.
         :param user_sources: Domain user sources by source_uid (None = local DB).
+        :param object_names: With addressbook_key, only the contacts of these names in the book, the total being
+            their number.
+        :param keep_photo_references: Without resolve_images, keep the managed references as stored instead of
+            dropping them: a reference changes with the content of its photo, so a digest of the contacts follows
+            their photos without loading them. The caller never serves them.
         :return: A tuple (contacts page, total count matching the filter).
         """
         try:
@@ -369,11 +375,12 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
                 user.uid, search=search, offset=offset, limit=limit, sort_by=sort_by,
                 order=order, addressbook_key=addressbook_key, user_sources=user_sources, resolve_ab=resolve_ab,
                 listed_shared_keys=None if addressbook_key is not None else self._subscribed_shared_keys(user),
+                object_names=object_names,
             )
             for contact in contacts:
                 if resolve_images:
                     contact.photos = self._file.load_all(contact.photos)
-                else:
+                elif not keep_photo_references:
                     contact.photos = [photo for photo in contact.photos if not ClientStorage.is_reference(photo)]
             return contacts, total
         except RequestException:
@@ -436,10 +443,15 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         self, user: User, addressbook_key: str, contact: CardContact,
         user_sources: dict[str, UserSourceSettingsObj] | None = None,
     ) -> CardContact:
-        """Persist a new contact in the address book and return it (uid/display name filled by apply_defaults)."""
+        """Persist a new contact in the address book and return it (uid/display name filled by apply_defaults). A UID
+        given names one contact or list of the book: ERROR_CONTACT_DUPLICATE otherwise."""
         source: ContactSource = self._get_writable_addressbook(
             user, addressbook_key, RIGHT_CREATE, user_sources=user_sources,
         )
+        if contact.uid is not None and (
+            source.get_contact_by_uid(contact.uid) is not None or source.get_list_by_uid(contact.uid) is not None
+        ):
+            raise RequestException(error=err.ERROR_CONTACT_DUPLICATE)
         created: CardContact = self._insert_contact(source, contact)
         created.photos = self._file.load_all(created.photos)
         return created
@@ -486,15 +498,17 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
     def get_all_lists(
         self, user: User, addressbook_key: str, search: str | None = None,
         offset: int = 0, limit: int = 0, sort_by: str | None = None, order: Order = Order.ASC,
-        user_sources: dict[str, UserSourceSettingsObj] | None = None,
+        user_sources: dict[str, UserSourceSettingsObj] | None = None, object_names: list[str] | None = None,
     ) -> tuple[list[CardList], int]:
         """Return a page of distribution lists of an address book plus the total count.
 
-        Lists are book-scoped (unlike the transverse contact listing): a list belongs to one book.
+        Lists are book-scoped (unlike the transverse contact listing): a list belongs to one book. With object_names,
+        only the lists of these names, the total being their number.
         """
         try:
             source: ContactSource = self._get_readable_addressbook(user, addressbook_key, user_sources)
-            return source.get_lists(search, offset, limit, sort_by, order), source.count_lists(search)
+            lists: list[CardList] = source.get_lists(search, offset, limit, sort_by, order, object_names=object_names)
+            return lists, len(lists) if object_names is not None else source.count_lists(search)
         except RequestException:
             raise
         except Exception as exc:
@@ -547,13 +561,19 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         self, user: User, addressbook_key: str, card_list: CardList,
         user_sources: dict[str, UserSourceSettingsObj] | None = None,
     ) -> CardList:
-        """Persist a new distribution list in the address book and return it (uid generated here)."""
+        """Persist a new distribution list in the address book and return it, with the UID given, else one generated
+        here. A UID given names one contact or list of the book: ERROR_CONTACT_LIST_DUPLICATE otherwise."""
         source: ContactSource = self._get_writable_addressbook(
             user, addressbook_key, RIGHT_CREATE, user_sources=user_sources,
         )
+        if card_list.uid is not None and (
+            source.get_contact_by_uid(card_list.uid) is not None or source.get_list_by_uid(card_list.uid) is not None
+        ):
+            raise RequestException(error=err.ERROR_CONTACT_LIST_DUPLICATE)
+        card_list.validate()
         self._validate_members(source, card_list.members)
         card_list.addressbook_key = source.addressbook.require_key
-        card_list.uid = generate_uuid()
+        card_list.uid = card_list.uid or generate_uuid()
         try:
             return source.insert_list(card_list)
         except RequestException:
@@ -573,6 +593,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         existing: CardList | None = source.get_list_by_key(key)
         if existing is None:
             raise RequestException(error=err.ERROR_CONTACT_LIST_NOT_FOUND)
+        list_update.validate()
         self._validate_members(source, list_update.members)
         # Identity columns are not mutable through an update: a list cannot be moved to another book
         # nor have its uid/key reassigned by the caller.
@@ -810,6 +831,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         # Members reference parsed contacts now carrying their persisted key; a member whose contact was
         # skipped (insert failed) has no key and is dropped.
         card_list.members = [member.key for member in card_list.member_contacts if member.key]
+        card_list.validate()
         existing: CardList | None = source.get_list_by_uid(card_list.uid) if card_list.uid else None
         if existing is not None:
             card_list.id = existing.id

@@ -11,4 +11,4 @@ class CardUrlDeserializerDict(Deserializer[dict[str, Any], CardUrl]):
 
     def deserialize(self, data: dict[str, Any]) -> CardUrl:
         """Convert a dict into a CardUrl."""
-        return CardUrl(value=data.get("value", ""), type=data.get("type"))
+        return CardUrl(value=data.get("value", ""), type=data.get("type"), group=data.get("group"))

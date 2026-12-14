@@ -1,6 +1,8 @@
 """Unit tests for ContactSourceDb (address book + contact persistence orchestration)."""
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.module.contact.model.CardAddressBook import CardAddressBook
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardList import CardList
@@ -161,3 +163,31 @@ def test_delete_list_clears_members_and_bumps_ctag():
     source._repo_list.delete_by_key.assert_called_once_with("ab-k", "lst-1")
     source._repo_list.delete_members.assert_called_once_with("lst-1")
     assert source._addressbook.ctag == 3
+
+
+# ========== object names ==========
+
+@pytest.mark.parametrize("given, stored", [(None, "u.vcf"), ("card.vcf", "card.vcf")])
+def test_insert_contact_names_it(given, stored):
+    """A contact is named by the client that created it, else after its UID."""
+    source = _build_source()
+    source._repo_contact.insert.side_effect = lambda c: c
+    assert source.insert_contact(CardContact(display_name="X", uid="u", object_name=given)).object_name == stored
+
+
+@pytest.mark.parametrize("given, stored", [(None, "l.vcf"), ("team.vcf", "team.vcf")])
+def test_insert_list_names_it(given, stored):
+    source = _build_source()
+    source._repo_list.insert.side_effect = lambda card_list: card_list
+    assert source.insert_list(CardList(name="Team", uid="l", key="lst-1", object_name=given)).object_name == stored
+
+
+def test_get_contacts_and_lists_of_object_names():
+    source = _build_source()
+    source._repo_contact.find_by_addressbook.return_value = []
+    source.get_contacts(object_names=["a.vcf"])
+    source.get_lists(object_names=["t.vcf"])
+    assert (
+        source._repo_contact.find_by_addressbook.call_args.kwargs["object_names"],
+        source._repo_list.find_by_addressbook.call_args.kwargs["object_names"],
+    ) == (["a.vcf"], ["t.vcf"])

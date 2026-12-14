@@ -372,7 +372,10 @@ Key queries:
 #   PostgreSQL, TEXT (FULLTEXT) on MariaDB
 # contact_data: full vCard fiche as JSON - everything not promoted to a relational column
 # created_at / updated_at: UTC timestamps
+# object_name: name of the contact in its address book, given by the client that created it, else its UID followed
+#   by ".vcf"
 COL_CT_KEY                = Column(name="key",            data_type="str",      is_unique=True,                    extra_args={"max_len": 64})
+COL_CT_OBJECT_NAME        = Column(name="object_name",    data_type="str",                                         extra_args={"max_len": 516})
 COL_CT_ADDRESSBOOK_KEY    = Column(name="addressbook_key", data_type="str",      is_nullable=True,                  extra_args={"max_len": 64})
 COL_CT_UID                = Column(name="uid",            data_type="str",                                         extra_args={"max_len": 512})
 COL_CT_KIND               = Column(name="kind",           data_type="str",                                         extra_args={"max_len": 12})
@@ -388,6 +391,7 @@ COL_CT_UPDATED_AT         = Column(name="updated_at",     data_type="datetime")
 
 ALL_CT_COL = [COL_ID,
               COL_CT_KEY,
+              COL_CT_OBJECT_NAME,
               COL_CT_ADDRESSBOOK_KEY,
               COL_CT_UID,
               COL_CT_KIND,
@@ -403,13 +407,14 @@ ALL_CT_COL = [COL_ID,
 
 IDX_CT_ADDRESSBOOK_KEY = Index(name="idx_ct_addressbook_key", columns=(COL_CT_ADDRESSBOOK_KEY.name,))
 IDX_CT_UID = Index(name="idx_ct_uid", columns=(COL_CT_UID.name,))
+IDX_CT_OBJECT_NAME = Index(name="idx_ct_object_name", columns=(COL_CT_ADDRESSBOOK_KEY.name, COL_CT_OBJECT_NAME.name))
 IDX_CT_SORT = Index(name="idx_ct_sort", columns=(COL_CT_ADDRESSBOOK_KEY.name, COL_CT_LAST_NAME.name, COL_CT_FIRST_NAME.name))
 # Dedicated full-text structure: GIN on the tsvector column (PostgreSQL) / FULLTEXT on the TEXT column (MariaDB).
 IDX_CT_SEARCH = Index(name="idx_ct_search_vector", columns=(COL_CT_SEARCH_VECTOR.name,), fulltext=True)
 
 TABLE_CONTACT = Table(name=process_config.SOGO_P_TABLE_CONTACTS, columns=ALL_CT_COL,
                       primary_keys=(COL_ID.name, COL_CT_KEY.name),
-                      indexes=[IDX_CT_ADDRESSBOOK_KEY, IDX_CT_UID, IDX_CT_SORT, IDX_CT_SEARCH])
+                      indexes=[IDX_CT_ADDRESSBOOK_KEY, IDX_CT_UID, IDX_CT_OBJECT_NAME, IDX_CT_SORT, IDX_CT_SEARCH])
 
 #############################
 # Table sogo6_contacts_lists #
@@ -430,7 +435,10 @@ Key queries:
 # description: optional free-text description, nullable
 # is_deleted: soft delete flag - never DELETE FROM (required for CardDAV sync reports)
 # created_at / updated_at: UTC timestamps
+# object_name: name of the list in its address book, given by the client that created it, else its UID followed by
+#   ".vcf"
 COL_LST_KEY               = Column(name="key",            data_type="str",      is_unique=True,                    extra_args={"max_len": 64})
+COL_LST_OBJECT_NAME       = Column(name="object_name",    data_type="str",                                         extra_args={"max_len": 516})
 COL_LST_ADDRESSBOOK_KEY   = Column(name="addressbook_key", data_type="str",      is_nullable=True,                  extra_args={"max_len": 64})
 COL_LST_UID               = Column(name="uid",            data_type="str",                                         extra_args={"max_len": 512})
 COL_LST_NAME              = Column(name="name",           data_type="str",                                         extra_args={"max_len": 255})
@@ -441,6 +449,7 @@ COL_LST_UPDATED_AT        = Column(name="updated_at",     data_type="datetime")
 
 ALL_LST_COL = [COL_ID,
                COL_LST_KEY,
+               COL_LST_OBJECT_NAME,
                COL_LST_ADDRESSBOOK_KEY,
                COL_LST_UID,
                COL_LST_NAME,
@@ -451,10 +460,11 @@ ALL_LST_COL = [COL_ID,
 
 IDX_LST_ADDRESSBOOK_KEY = Index(name="idx_lst_addressbook_key", columns=(COL_LST_ADDRESSBOOK_KEY.name,))
 IDX_LST_UID = Index(name="idx_lst_uid", columns=(COL_LST_UID.name,))
+IDX_LST_OBJECT_NAME = Index(name="idx_lst_object_name", columns=(COL_LST_ADDRESSBOOK_KEY.name, COL_LST_OBJECT_NAME.name))
 
 TABLE_CONTACT_LIST = Table(name=process_config.SOGO_P_TABLE_CONTACT_LISTS, columns=ALL_LST_COL,
                            primary_keys=(COL_ID.name, COL_LST_KEY.name),
-                           indexes=[IDX_LST_ADDRESSBOOK_KEY, IDX_LST_UID])
+                           indexes=[IDX_LST_ADDRESSBOOK_KEY, IDX_LST_UID, IDX_LST_OBJECT_NAME])
 
 ####################################
 # Table sogo6_contacts_list_members #

@@ -11,4 +11,6 @@ class CardPhoneDeserializerDict(Deserializer[dict[str, Any], CardPhone]):
 
     def deserialize(self, data: dict[str, Any]) -> CardPhone:
         """Convert a dict into a CardPhone."""
-        return CardPhone(number=data.get("number", ""), types=data.get("types", []), pref=data.get("pref"))
+        return CardPhone(
+            number=data.get("number", ""), types=data.get("types", []), pref=data.get("pref"), group=data.get("group")
+        )

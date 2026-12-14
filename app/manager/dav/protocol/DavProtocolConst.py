@@ -225,6 +225,54 @@ CALDAV_CALENDAR_MEDIA_TYPE: str = "text/calendar"
 ICAL_DEFAULT_CHARSET: str = "utf-8"
 ICAL_CHARSETS: frozenset[str] = frozenset({ICAL_DEFAULT_CHARSET, "us-ascii"})
 
+# Collection of the address objects of CardDAV, its description, the vCard it holds, as a media type and a version,
+# and the size of an object at most (RFC 6352 sections 5.2 and 6.2): the type of a vCard is named by an
+# address-data-type element, the conditions of a write of an object by the same names (section 6.3.2.1)
+CARDDAV_ADDRESSBOOK: DavName = DavName(namespace=NS_CARDDAV, name="addressbook")
+CARDDAV_ADDRESSBOOK_DESCRIPTION: DavName = DavName(namespace=NS_CARDDAV, name="addressbook-description")
+CARDDAV_SUPPORTED_ADDRESS_DATA: DavName = DavName(namespace=NS_CARDDAV, name="supported-address-data")
+CARDDAV_ADDRESS_DATA_TYPE: str = "{urn:ietf:params:xml:ns:carddav}address-data-type"
+CARDDAV_MAX_RESOURCE_SIZE: DavName = DavName(namespace=NS_CARDDAV, name="max-resource-size")
+CARDDAV_VALID_ADDRESS_DATA: DavName = DavName(namespace=NS_CARDDAV, name="valid-address-data")
+CARDDAV_NO_UID_CONFLICT: DavName = DavName(namespace=NS_CARDDAV, name="no-uid-conflict")
+# Condition of a report asking the address data in a type or a version the server does not write (RFC 6352 section
+# 8.7)
+CARDDAV_SUPPORTED_ADDRESS_DATA_CONVERSION: DavName = DavName(
+    namespace=NS_CARDDAV, name="supported-address-data-conversion"
+)
+CARDDAV_VCARD_MEDIA_TYPE: str = "text/vcard"
+CARDDAV_VCARD_VERSION_DEFAULT: str = "3.0"
+# Types of the content of an address object received, text/x-vcard of the older clients, and its charsets, UTF-8
+# when the client names none (RFC 6350 section 3.1)
+CARDDAV_VCARD_MEDIA_TYPES: frozenset[str] = frozenset({CARDDAV_VCARD_MEDIA_TYPE, "text/x-vcard"})
+VCARD_DEFAULT_CHARSET: str = "utf-8"
+VCARD_CHARSETS: frozenset[str] = frozenset({VCARD_DEFAULT_CHARSET, "us-ascii"})
+
+# Address books of the directories of the domain a principal names, which Contacts of iOS searches instead of listing
+# them (draft-daboo-carddav-directory-gateway, served by SOGo 5)
+CARDDAV_DIRECTORY_GATEWAY: DavName = DavName(namespace=NS_CARDDAV, name="directory-gateway")
+
+# Collations of the text matches of the reports of CardDAV (RFC 6352 section 8.3), named in a supported-collation
+# element, which also names the condition a report with another collation fails
+CARDDAV_SUPPORTED_COLLATION_SET: DavName = DavName(namespace=NS_CARDDAV, name="supported-collation-set")
+CARDDAV_SUPPORTED_COLLATION: DavName = DavName(namespace=NS_CARDDAV, name="supported-collation")
+
+# Reports of CardDAV and the vCard they answer for each object, written as a property without being one: never
+# answered by a PROPFIND (RFC 6352 sections 8.6, 8.7 and 10.4)
+CARDDAV_ADDRESSBOOK_MULTIGET: DavName = DavName(namespace=NS_CARDDAV, name="addressbook-multiget")
+CARDDAV_ADDRESSBOOK_QUERY: DavName = DavName(namespace=NS_CARDDAV, name="addressbook-query")
+CARDDAV_ADDRESS_DATA: DavName = DavName(namespace=NS_CARDDAV, name="address-data")
+
+# Filter of a report addressbook-query, on the properties of the address objects and their parameters, and the number
+# of objects asked at most (RFC 6352 sections 10.5 and 10.6)
+CARDDAV_FILTER: str = "{urn:ietf:params:xml:ns:carddav}filter"
+CARDDAV_PROP_FILTER: str = "{urn:ietf:params:xml:ns:carddav}prop-filter"
+CARDDAV_PARAM_FILTER: str = "{urn:ietf:params:xml:ns:carddav}param-filter"
+CARDDAV_IS_NOT_DEFINED: str = "{urn:ietf:params:xml:ns:carddav}is-not-defined"
+CARDDAV_TEXT_MATCH: str = "{urn:ietf:params:xml:ns:carddav}text-match"
+CARDDAV_LIMIT: str = "{urn:ietf:params:xml:ns:carddav}limit"
+CARDDAV_NRESULTS: str = "{urn:ietf:params:xml:ns:carddav}nresults"
+
 # Reports served on a resource (RFC 3253 section 3.1.5), each one named in a supported-report element.
 DAV_SUPPORTED_REPORT_SET: DavName = DavName(namespace=NS_DAV, name="supported-report-set")
 DAV_REPORT: str = "{DAV:}report"

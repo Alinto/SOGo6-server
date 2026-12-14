@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -12,6 +13,7 @@ from app.module.contact.format.vcard.FormatEngineVcard import FormatEngineVcard
 if TYPE_CHECKING:
     from app.module.contact.model.CardAddress import CardAddress
     from app.module.contact.model.CardContact import CardContact
+    from app.module.contact.model.CardImpp import CardImpp
 
 
 class CardContactSerializerVcard(CardContactSerializer[str], ABC):
@@ -85,15 +87,18 @@ class CardContactSerializerVcard(CardContactSerializer[str], ABC):
         if c.role:
             lines.append(self._text_line(vc.PROP_ROLE, c.role))
         for email in c.emails:
-            lines.append(self._typed_line(vc.PROP_EMAIL, email.value, email.types, email.pref))
+            lines.append(replace(
+                self._typed_line(vc.PROP_EMAIL, email.value, email.types, email.pref), group=email.group))
         for phone in c.phones:
-            lines.append(self._typed_line(vc.PROP_TEL, phone.number, phone.types, phone.pref))
+            lines.append(replace(
+                self._typed_line(vc.PROP_TEL, phone.number, phone.types, phone.pref), group=phone.group))
         for address in c.addresses:
-            lines.append(self._adr_line(address))
+            lines.append(replace(self._adr_line(address), group=address.group))
         for url in c.urls:
-            lines.append(self._typed_line(vc.PROP_URL, url.value, self._single_type(url.type), None))
+            lines.append(replace(
+                self._typed_line(vc.PROP_URL, url.value, self._single_type(url.type), None), group=url.group))
         for impp in c.impp:
-            lines.append(self._typed_line(vc.PROP_IMPP, impp.uri, self._single_type(impp.type), None))
+            lines.append(self._impp_line(impp))
         if c.categories:
             lines.append(ContentLine(
                 name=vc.PROP_CATEGORIES,
@@ -102,10 +107,10 @@ class CardContactSerializerVcard(CardContactSerializer[str], ABC):
             lines.append(self._text_line(vc.PROP_NOTE, c.note))
         birthday: str | None = c.birthday.isoformat() if c.birthday else c.birthday_yearless
         if birthday:
-            lines.append(ContentLine(name=vc.PROP_BDAY, value=self._format_date(birthday)))
+            lines.append(self._date_line(vc.PROP_BDAY, birthday))
         anniversary: str | None = c.anniversary.isoformat() if c.anniversary else c.anniversary_yearless
         if anniversary:
-            lines.append(ContentLine(name=self._anniversary_name(), value=self._format_date(anniversary)))
+            lines.append(self._date_line(self._anniversary_name(), anniversary))
         if c.geo:
             lines.append(ContentLine(name=vc.PROP_GEO, value=self._geo_value(c.geo)))
         if c.public_key:
@@ -120,8 +125,9 @@ class CardContactSerializerVcard(CardContactSerializer[str], ABC):
             lines.append(ContentLine(name=vc.PROP_UID, value=self._format_uid(c.uid)))
         if c.rev:
             lines.append(ContentLine(name=vc.PROP_REV, value=self._format_timestamp(c.rev)))
-        for name, value in c.extra_properties.items():
-            lines.append(self._text_line(name, value))
+        # A property kept with its group and its parameters (see CardContactDeserializerVcard)
+        for head, value in c.extra_properties.items():
+            lines.append(replace(FormatEngineVcard.parse_line(f"{head}:"), value=FormatEngineVcard.escape_text(value)))
         return lines
 
     #
@@ -141,6 +147,18 @@ class CardContactSerializerVcard(CardContactSerializer[str], ABC):
     def _typed_line(self, name: str, value: str, types: list[str], pref: int | None) -> ContentLine:
         """A URI/addr property carrying TYPE/PREF (EMAIL, TEL, URL, IMPP): value kept verbatim."""
         return ContentLine(name=name, value=value, params=self._type_params(types, pref))
+
+    def _impp_line(self, impp: CardImpp) -> ContentLine:
+        """An IMPP property with its TYPE, its preference and its group. The subclass of a vendor whose client reads
+        other parameters overrides this."""
+        return replace(
+            self._typed_line(vc.PROP_IMPP, impp.uri, self._single_type(impp.type), impp.pref), group=impp.group
+        )
+
+    def _date_line(self, name: str, value: str) -> ContentLine:
+        """A BDAY or an ANNIVERSARY from a canonical date ("YYYY-MM-DD" or "--MM-DD", see _format_date). The subclass
+        of a vendor whose client reads a date without year otherwise overrides this."""
+        return ContentLine(name=name, value=self._format_date(value))
 
     def _adr_line(self, address: CardAddress) -> ContentLine:
         """An ADR property: 7 structured components plus TYPE/PREF parameters."""

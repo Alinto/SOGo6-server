@@ -121,3 +121,10 @@ if __name__ == "__main__":
     # test_string_filter_to_conditions_incorrect()
     # test_complex_filter_correct()
     test_subgroup_filter_correct()
+
+
+def test_or_condition_any_of():
+    assert repr(dbc.OrCondition.any_of("p", ["v1"])) == "EqualCondition(p == 'v1')"
+    assert repr(dbc.OrCondition.any_of("p", ["v1", "v2", "v3"])) == (
+        "OrCondition(EqualCondition(p == 'v1') OR EqualCondition(p == 'v2') OR EqualCondition(p == 'v3'))"
+    )

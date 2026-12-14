@@ -27,7 +27,7 @@ def test_options_headers():
             DavRequest(method="OPTIONS", path="alice@example.org/"), context=None
         )
     assert response.status == HTTPStatus.OK
-    assert response.headers["DAV"] == "1, calendar-access"
+    assert response.headers["DAV"] == "1, calendar-access, addressbook"
     assert response.headers["Allow"] == "OPTIONS, PROPFIND"
     assert response.body == b""
     assert resolve.call_args.kwargs["path"] == "alice@example.org/"
@@ -43,7 +43,7 @@ def test_options_announce_the_scheduling_of_the_server():
         response = DavOptionsHandler(authenticator=None).process(
             DavRequest(method="OPTIONS", path="alice@example.org/Calendar/personal/"), context=None
         )
-    assert response.headers["DAV"] == "1, calendar-access, calendar-auto-schedule"
+    assert response.headers["DAV"] == "1, calendar-access, addressbook, calendar-auto-schedule"
 
 
 def test_options_announce_the_files_on_the_calendar_home():
@@ -58,7 +58,7 @@ def test_options_announce_the_files_on_the_calendar_home():
             DavRequest(method="OPTIONS", path="alice@example.org/Calendar/"), context=None
         )
     assert response.headers["DAV"] == (
-        "1, calendar-access, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
+        "1, calendar-access, addressbook, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
     )
 
 

@@ -5,11 +5,19 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR_MULTIGET,
     CALDAV_CALENDAR_QUERY,
     CALDAV_FREE_BUSY_QUERY,
+    CARDDAV_ADDRESSBOOK_MULTIGET,
+    CARDDAV_ADDRESSBOOK_QUERY,
     DAV_EXPAND_PROPERTY,
 )
 from app.manager.dav.protocol.DavXmlParser import DavXmlParser
 from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavReportRequest import DavReportRequest
+from app.manager.dav.protocol.serializer.AddressBookMultigetRequestDeserializerElement import (
+    AddressBookMultigetRequestDeserializerElement,
+)
+from app.manager.dav.protocol.serializer.AddressBookQueryRequestDeserializerElement import (
+    AddressBookQueryRequestDeserializerElement,
+)
 from app.manager.dav.protocol.serializer.CalendarMultigetRequestDeserializerElement import (
     CalendarMultigetRequestDeserializerElement,
 )
@@ -33,7 +41,8 @@ if TYPE_CHECKING:
 
 class DavReportRequestDeserializerXml(Deserializer[bytes, DavReportRequest]):
     """Read the body of a REPORT, calendar-multiget, calendar-query or free-busy-query (RFC 4791 sections 7.8 to
-    7.10), or expand-property (RFC 3253 section 3.8)."""
+    7.10), addressbook-multiget or addressbook-query (RFC 6352 sections 8.6 and 8.7), or expand-property (RFC 3253
+    section 3.8)."""
 
     def __init__(self) -> None:
         self._multiget_deserializer: CalendarMultigetRequestDeserializerElement = (
@@ -44,6 +53,12 @@ class DavReportRequestDeserializerXml(Deserializer[bytes, DavReportRequest]):
             FreeBusyQueryRequestDeserializerElement()
         )
         self._expand_deserializer: ExpandPropertyRequestDeserializerElement = ExpandPropertyRequestDeserializerElement()
+        self._addressbook_multiget_deserializer: AddressBookMultigetRequestDeserializerElement = (
+            AddressBookMultigetRequestDeserializerElement()
+        )
+        self._addressbook_query_deserializer: AddressBookQueryRequestDeserializerElement = (
+            AddressBookQueryRequestDeserializerElement()
+        )
         self._name_deserializer: DavNameDeserializerElement = DavNameDeserializerElement()
 
     def deserialize(self, data: bytes) -> DavReportRequest:
@@ -62,4 +77,8 @@ class DavReportRequestDeserializerXml(Deserializer[bytes, DavReportRequest]):
             return self._free_busy_deserializer.deserialize(root)
         if report == DAV_EXPAND_PROPERTY:
             return self._expand_deserializer.deserialize(root)
+        if report == CARDDAV_ADDRESSBOOK_MULTIGET:
+            return self._addressbook_multiget_deserializer.deserialize(root)
+        if report == CARDDAV_ADDRESSBOOK_QUERY:
+            return self._addressbook_query_deserializer.deserialize(root)
         raise RequestException(error=err.ERROR_DAV_REPORT_NOT_SUPPORTED)

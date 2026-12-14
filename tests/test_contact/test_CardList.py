@@ -1,5 +1,9 @@
 """Unit tests for the CardList model (mutable-field gating)."""
+import pytest
+
 from app.module.contact.model.CardList import CardList
+from app.utils import errors as err
+from app.utils.exceptions import RequestException
 
 
 def _list(**kwargs):
@@ -22,3 +26,10 @@ def test_apply_update_ignores_immutable_and_unknown_fields():
     assert lst.key == "l1"
     assert lst.addressbook_key == "ab-k"
     assert lst.uid == "u1"
+
+
+@pytest.mark.parametrize("card_list", [CardList(name="T", uid="u" * 513), CardList(name="n" * 256)])
+def test_validate_refuses_a_field_longer_than_its_column(card_list):
+    with pytest.raises(RequestException) as exc_info:
+        card_list.validate()
+    assert exc_info.value.error == err.ERROR_CONTACT_FIELD_TOO_LONG

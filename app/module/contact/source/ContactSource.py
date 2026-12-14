@@ -46,9 +46,10 @@ class ContactSource(ABC):
     @abstractmethod
     def get_contacts(
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, object_names: list[str] | None = None,
     ) -> list[CardContact]:
-        """Return the address book's contacts, paginated, sorted and optionally full-text filtered."""
+        """Return the address book's contacts, paginated, sorted and optionally full-text filtered; with object_names,
+        only the contacts of these names."""
 
     @abstractmethod
     def count_contacts(self, search: str | None = None) -> int:
@@ -77,9 +78,10 @@ class ContactSource(ABC):
     @abstractmethod
     def get_lists(
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, object_names: list[str] | None = None,
     ) -> list[CardList]:
-        """Return the book's distribution lists, paginated, sorted and optionally name-filtered (members populated)."""
+        """Return the book's distribution lists, paginated, sorted and optionally name-filtered (members populated);
+        with object_names, only the lists of these names."""
 
     @abstractmethod
     def count_lists(self, search: str | None = None) -> int:

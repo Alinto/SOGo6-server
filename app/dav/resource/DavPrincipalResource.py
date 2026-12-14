@@ -11,6 +11,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_SCHEDULE_INBOX_URL,
     CALDAV_SCHEDULE_OUTBOX_URL,
     CARDDAV_ADDRESSBOOK_HOME_SET,
+    CARDDAV_DIRECTORY_GATEWAY,
     DAV_COLLECTION,
     DAV_PRINCIPAL,
     DAV_PRINCIPAL_URL,
@@ -21,6 +22,7 @@ from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.interface.contact.InterfaceDavContact import InterfaceDavContact
     from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
@@ -29,12 +31,18 @@ class DavPrincipalResource(DavResource):
     """Principal of the account of the request (RFC 3744 section 2), locating its calendars and address books.
 
     It is also the collection holding the two homes. It keeps the calendar interface to build the home of the
-    calendars, which lists them.
+    calendars, which lists them, and the contact interface, when given, to name the directories of the domain.
     """
 
-    def __init__(self, account: DavAccount, calendar_interface: InterfaceDavCalendar) -> None:
+    def __init__(
+        self,
+        account: DavAccount,
+        calendar_interface: InterfaceDavCalendar,
+        contact_interface: InterfaceDavContact | None = None,
+    ) -> None:
         super().__init__(path=DavPath.principal(account), account=account)
         self._calendar_interface: InterfaceDavCalendar = calendar_interface
+        self._contact_interface: InterfaceDavContact | None = contact_interface
 
     def schedules(self) -> bool:
         """Return whether the server sends the iMIP messages of the writes of the user (see
@@ -49,9 +57,10 @@ class DavPrincipalResource(DavResource):
         ]
 
     def _own_properties(self) -> dict[DavName, DavPropValue]:
-        """Return the paths of the principal and of its homes, then the properties of the user. The paths are
-        the ones of the account, with the alias of its login and the root of the request: a client following them
-        stays on that account."""
+        """Return the paths of the principal and of its homes, the one of the address books when the domain serves
+        CardDAV, with the directory gateway when it has directories, then the properties of the user. The paths are the
+        ones of the account, with the alias of its login and the root of the request: a client following them stays on
+        that account."""
         calendar_home: str = DavPath.calendar_home(self._account)
         addressbook_home: str = DavPath.addressbook_home(self._account)
         properties: dict[DavName, DavPropValue] = {
@@ -68,6 +77,16 @@ class DavPrincipalResource(DavResource):
             )
             properties[CALDAV_SCHEDULE_INBOX_URL] = DavHrefs(
                 hrefs=(DavHref(path=DavPath.schedule_inbox(self._account)),)
+            )
+        if self._contact_interface is not None and not self._contact_interface.serves():
+            # A domain that does not serve CardDAV
+            del properties[CARDDAV_ADDRESSBOOK_HOME_SET]
+        elif self._contact_interface is not None and self._contact_interface.get_all_directories():
+            properties[CARDDAV_DIRECTORY_GATEWAY] = DavHrefs(
+                hrefs=tuple(
+                    DavHref(path=DavPath.addressbook(account=self._account, name=name))
+                    for name in self._contact_interface.get_all_directories()
+                )
             )
         properties.update(UserSerializerDavProps().serialize(self._account.user).values)
         return properties

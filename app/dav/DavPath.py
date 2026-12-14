@@ -4,6 +4,7 @@ from urllib.parse import quote, unquote
 
 from app.dav.DavConst import (
     DAV_ACCOUNT_ALIAS_SEPARATOR,
+    DAV_ADDRESS_OBJECT_EXTENSION,
     DAV_ADDRESSBOOK_HOME,
     DAV_CALENDAR_HOME,
     DAV_CALENDAR_OBJECT_EXTENSION,
@@ -13,6 +14,7 @@ from app.dav.DavConst import (
 )
 from app.manager.dav.protocol.DavProtocolConst import DAV_PATH_SAFE
 from app.module.calendar.CalendarConst import MAX_EVENT_OBJECT_NAME_LENGTH
+from app.module.contact.ContactConst import MAX_CONTACT_OBJECT_NAME_LENGTH
 from app.utils.strings import lower_login_domain
 
 if TYPE_CHECKING:
@@ -29,6 +31,8 @@ class DavPath:
     <root><account>/Calendar/<name>/<object>    object of a calendar
     <root><account>/Calendar/<name>/<object>/<key>   file of an object (RFC 8607 managed attachment)
     <root><account>/Contacts/                   home of the address books
+    <root><account>/Contacts/<name>/            address book
+    <root><account>/Contacts/<name>/<object>    address object of an address book, a contact or a list
     <root><address>/freebusy.ifb                busy time of an address, of any account (see DavFreeBusyResource)
 
     <root> is the DAV root the request went through: "/dav/", or "/SOGo/dav/" for the clients set up on SOGo 5.
@@ -38,7 +42,8 @@ class DavPath:
     InterfaceDavCalendar._calendar_name), as "bob_A_example_D_org_personal". <object> is the
     name of the object kept by the calendar module, the one the client that created it gave it or its UID followed by
     ".ics", with "%" and "/" written "%25" and "%2F": a path reaches the server percent-decoded, and a "/" of a name
-    would read as a new segment.
+    would read as a new segment. The address books are named as the calendars, the default one "personal", and their
+    objects as the objects of the calendars, with ".vcf" instead of ".ics".
     """
 
     @staticmethod
@@ -91,6 +96,30 @@ class DavPath:
         return f"{DavPath.principal(account)}{DAV_ADDRESSBOOK_HOME}/"
 
     @staticmethod
+    def addressbook(account: DavAccount, name: str) -> str:
+        """Return the path of an address book of an account, from its name in the path."""
+        return f"{DavPath.addressbook_home(account)}{name}/"
+
+    @staticmethod
+    def addressbook_object_name(account: DavAccount, addressbook_name: str, path: str) -> str | None:
+        """Return the name of the object of an address book a path names, the path being built as
+        addressbook_object builds it, or None for another path or a name longer than an object can hold."""
+        return DavPath._member_name(
+            collection=DavPath.addressbook(account=account, name=addressbook_name),
+            path=path,
+            extension=DAV_ADDRESS_OBJECT_EXTENSION,
+            max_length=MAX_CONTACT_OBJECT_NAME_LENGTH,
+        )
+
+    @staticmethod
+    def addressbook_object(account: DavAccount, addressbook_name: str, object_name: str) -> str:
+        """Return the path of an address object of an address book of an account, from the name of the address book
+        and the name of the object."""
+        return DavPath._member_path(
+            collection=DavPath.addressbook(account=account, name=addressbook_name), name=object_name
+        )
+
+    @staticmethod
     def calendar(account: DavAccount, name: str) -> str:
         """Return the path of a calendar of an account, from its name in the path."""
         return f"{DavPath.calendar_home(account)}{name}/"
@@ -99,21 +128,18 @@ class DavPath:
     def calendar_object_name(account: DavAccount, calendar_name: str, path: str) -> str | None:
         """Return the name of the object of a calendar a path names, the path being built as calendar_object builds
         it, or None for another path or a name longer than an object can hold."""
-        calendar: str = DavPath.calendar(account=account, name=calendar_name)
-        name: str = path.removeprefix(calendar)
-        if not path.startswith(calendar) or "/" in name or not name.endswith(DAV_CALENDAR_OBJECT_EXTENSION):
-            return None
-        object_name: str = unquote(name)
-        if object_name == DAV_CALENDAR_OBJECT_EXTENSION or len(object_name) > MAX_EVENT_OBJECT_NAME_LENGTH:
-            return None
-        return object_name
+        return DavPath._member_name(
+            collection=DavPath.calendar(account=account, name=calendar_name),
+            path=path,
+            extension=DAV_CALENDAR_OBJECT_EXTENSION,
+            max_length=MAX_EVENT_OBJECT_NAME_LENGTH,
+        )
 
     @staticmethod
     def calendar_object(account: DavAccount, calendar_name: str, object_name: str) -> str:
         """Return the path of an object of a calendar of an account, from the name of the calendar and the name of
         the object."""
-        name: str = object_name.replace("%", "%25").replace("/", "%2F")
-        return f"{DavPath.calendar(account=account, name=calendar_name)}{name}"
+        return DavPath._member_path(collection=DavPath.calendar(account=account, name=calendar_name), name=object_name)
 
     @staticmethod
     def freebusy(account: DavAccount, address: str) -> str:
@@ -127,6 +153,23 @@ class DavPath:
             account=account, calendar_name=calendar_name, object_name=object_name
         )
         return f"{calendar_object}/{file_key}"
+
+    @staticmethod
+    def _member_name(collection: str, path: str, extension: str, max_length: int) -> str | None:
+        """Return the name of the object of a collection a path names, built as _member_path builds it, or None for
+        another path, a name without the extension of the objects or longer than an object can hold."""
+        name: str = path.removeprefix(collection)
+        if not path.startswith(collection) or "/" in name or not name.endswith(extension):
+            return None
+        object_name: str = unquote(name)
+        if object_name == extension or len(object_name) > max_length:
+            return None
+        return object_name
+
+    @staticmethod
+    def _member_path(collection: str, name: str) -> str:
+        """Return the path of an object of a collection, its name with "%" and "/" written "%25" and "%2F"."""
+        return collection + name.replace("%", "%25").replace("/", "%2F")
 
     @staticmethod
     def url(account: DavAccount, path: str) -> str:

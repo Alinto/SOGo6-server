@@ -11,4 +11,7 @@ class CardEmailSerializerDict(Serializer[CardEmail, dict[str, Any]]):
 
     def serialize(self, data: CardEmail) -> dict[str, Any]:
         """Convert a CardEmail to its dict representation."""
-        return {"value": data.value, "types": data.types, "pref": data.pref}
+        email: dict[str, Any] = {"value": data.value, "types": data.types, "pref": data.pref}
+        if data.group is not None:
+            email["group"] = data.group
+        return email

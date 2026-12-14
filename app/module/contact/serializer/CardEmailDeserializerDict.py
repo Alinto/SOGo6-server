@@ -11,4 +11,6 @@ class CardEmailDeserializerDict(Deserializer[dict[str, Any], CardEmail]):
 
     def deserialize(self, data: dict[str, Any]) -> CardEmail:
         """Convert a dict into a CardEmail."""
-        return CardEmail(value=data.get("value", ""), types=data.get("types", []), pref=data.get("pref"))
+        return CardEmail(
+            value=data.get("value", ""), types=data.get("types", []), pref=data.get("pref"), group=data.get("group")
+        )

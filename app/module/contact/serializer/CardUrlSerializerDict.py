@@ -11,4 +11,7 @@ class CardUrlSerializerDict(Serializer[CardUrl, dict[str, Any]]):
 
     def serialize(self, data: CardUrl) -> dict[str, Any]:
         """Convert a CardUrl to its dict representation."""
-        return {"value": data.value, "type": data.type}
+        url: dict[str, Any] = {"value": data.value, "type": data.type}
+        if data.group is not None:
+            url["group"] = data.group
+        return url

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from http import HTTPStatus
 
+from app.manager.dav.protocol.model.DavAddressDataTypeSet import DavAddressDataTypeSet
+from app.manager.dav.protocol.model.DavCollationSet import DavCollationSet
 from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
 from app.manager.dav.protocol.model.DavHref import DavHref
@@ -26,6 +28,8 @@ DavPropValue = (
     | DavSupportedPrivilegeSet
     | DavReportSet
     | DavScheduleTransp
+    | DavAddressDataTypeSet
+    | DavCollationSet
 )
 
 

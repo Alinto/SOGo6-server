@@ -4,8 +4,10 @@ from datetime import date
 from app.module.contact.model.CardAddress import CardAddress
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardEmail import CardEmail
+from app.module.contact.model.CardImpp import CardImpp
 from app.module.contact.model.CardPhone import CardPhone
 from app.module.contact.model.enums.CardKind import CardKind
+from app.module.contact.serializer.CardContactDeserializerDict import CardContactDeserializerDict
 from app.module.contact.serializer.CardContactSerializerDict import CardContactSerializerDict
 
 _serializer = CardContactSerializerDict()
@@ -50,3 +52,24 @@ def test_serialize_none_dates():
     result = _serializer.serialize(CardContact(display_name="John"))
     assert result["birthday"] is None
     assert result["anniversary"] is None
+
+
+def test_group_of_an_email_stored_only_when_set():
+    from_dict = CardContactDeserializerDict()
+    to_dict = CardContactSerializerDict()
+    grouped = CardContact(display_name="A", emails=[CardEmail(value="a@b.c", group="item1"), CardEmail(value="d@e.f")])
+    emails = to_dict.serialize(grouped)["emails"]
+    assert ("group" in emails[0], "group" in emails[1]) == (True, False)
+    assert from_dict.deserialize(to_dict.serialize(grouped)).emails == grouped.emails
+
+
+def test_messaging_address_stored_with_its_parameters_only_when_set():
+    from_dict = CardContactDeserializerDict()
+    to_dict = CardContactSerializerDict()
+    contact = CardContact(
+        display_name="A",
+        impp=[CardImpp(uri="skype:a", type="home", pref=1, group="item1", service="Skype"), CardImpp(uri="xmpp:a@b.c")],
+    )
+    impp = to_dict.serialize(contact)["impp"]
+    assert impp[1] == {"uri": "xmpp:a@b.c", "type": None}
+    assert from_dict.deserialize(to_dict.serialize(contact)).impp == contact.impp

@@ -4,7 +4,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, TYPE_CHECKING
 
-from app.utils.exceptions import BugException
+from app.module.contact.ContactConst import MAX_CONTACT_NAME_LENGTH, MAX_CONTACT_UID_LENGTH
+from app.utils import errors as err
+from app.utils.exceptions import BugException, RequestException
 
 if TYPE_CHECKING:
     from app.module.contact.model.CardContact import CardContact
@@ -34,6 +36,9 @@ class CardList:  # pylint: disable=too-many-instance-attributes
     id: int | None = None
     # Internal - opaque token exposed in the API
     key: str | None = None
+    # Name of the list in its address book: given by the client that created it, else set when the list is stored
+    # (see ContactSourceDb.insert_list) - not written by the dict serializers
+    object_name: str | None = None
     # Key of the owning address book (sogo6_contacts_addressbooks.key)
     addressbook_key: str | None = None
     # vCard UID (RFC 6350 §6.7.6) - stable identity carried in the .vcf, dormant until the KIND:group serializer
@@ -61,6 +66,11 @@ class CardList:  # pylint: disable=too-many-instance-attributes
         """Return True if the field accepts partial updates."""
         return field_name in CardList._MUTABLE_FIELDS
 
+    def validate(self) -> None:
+        """Raise ERROR_CONTACT_FIELD_TOO_LONG for a UID or a name longer than their columns hold."""
+        if len(self.uid or "") > MAX_CONTACT_UID_LENGTH or len(self.name) > MAX_CONTACT_NAME_LENGTH:
+            raise RequestException(error=err.ERROR_CONTACT_FIELD_TOO_LONG)
+
     @property
     def require_id(self) -> int:
         """Internal PK, guaranteed once the list has been persisted/loaded."""
@@ -74,6 +84,13 @@ class CardList:  # pylint: disable=too-many-instance-attributes
         if self.key is None:
             raise BugException("CardList.key accessed before the list was persisted")
         return self.key
+
+    @property
+    def require_object_name(self) -> str:
+        """Name of the list in its address book, guaranteed once the list has been persisted/loaded."""
+        if self.object_name is None:
+            raise BugException("CardList.object_name accessed before the list was persisted")
+        return self.object_name
 
     @property
     def require_addressbook_key(self) -> str:

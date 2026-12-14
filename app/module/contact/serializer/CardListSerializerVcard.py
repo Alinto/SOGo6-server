@@ -27,7 +27,7 @@ class CardListSerializerVcard(CardListSerializer[str], ABC):
             ContentLine(name=vc.PROP_BEGIN, value=vc.VALUE_VCARD),
             ContentLine(name=vc.PROP_VERSION, value=self.version()),
             self._kind_line(),
-            ContentLine(name=vc.PROP_FN, value=FormatEngineVcard.escape_text(data.name)),
+            *self._name_lines(data.name),
         ]
         if data.uid:
             lines.append(ContentLine(name=vc.PROP_UID, value=data.uid))
@@ -38,6 +38,10 @@ class CardListSerializerVcard(CardListSerializer[str], ABC):
                 lines.append(self._member_line(member.uid))
         lines.append(ContentLine(name=vc.PROP_END, value=vc.VALUE_VCARD))
         return "\r\n".join(FormatEngineVcard.emit_line(line) for line in lines) + "\r\n"
+
+    def _name_lines(self, name: str) -> list[ContentLine]:
+        """Lines naming the group: its formatted name (FN), which a vCard 4.0 requires alone."""
+        return [ContentLine(name=vc.PROP_FN, value=FormatEngineVcard.escape_text(name))]
 
     @abstractmethod
     def version(self) -> str:

@@ -556,3 +556,72 @@ def test_enqueue_requires_an_agent():
         module.enqueue_import(_user(), ContactJobKind.ADDRESSBOOK, None, b"x", "json")
     with pytest.raises(RuntimeError):
         module.enqueue_export(_user(), ContactJobKind.ADDRESSBOOK, "k1", None, "VCARD3")
+
+
+# ========== object names and UID of a book ==========
+
+def test_get_contacts_of_object_names():
+    module = _build_module()
+    module._sources.get_by_key.return_value = _fake_source(_book(key="ab-k"))
+    module._sources.get_contacts.return_value = ([CardContact(display_name="A")], 42)
+    module.get_contacts(_user(), "ab-k", object_names=["a.vcf"])
+    assert module._sources.get_contacts.call_args.kwargs["object_names"] == ["a.vcf"]
+
+
+def test_get_all_lists_of_object_names():
+    module = _build_module()
+    source = _fake_source(_book(key="ab-k"))
+    source.get_lists.return_value = [CardList(name="Team")]
+    source.count_lists.return_value = 3
+    module._sources.get_by_key.return_value = source
+    lists, total = module.get_all_lists(_user(), "ab-k", object_names=["team.vcf"])
+    assert (source.get_lists.call_args.kwargs["object_names"], len(lists), total) == (["team.vcf"], 1, 1)
+
+
+@pytest.mark.parametrize("stored_contact, stored_list", [(CardContact(uid="u1"), None), (None, CardList(name="T"))])
+def test_create_contact_refuses_a_uid_of_the_book(stored_contact, stored_list):
+    """A UID names one contact or list of a book."""
+    module = _build_module()
+    source = _fake_source(_book(key="ab-k"))
+    source.get_contact_by_uid.return_value = stored_contact
+    source.get_list_by_uid.return_value = stored_list
+    module._sources.get_by_key.return_value = source
+    with pytest.raises(RequestException) as exc_info:
+        module.create_contact(_user(), "ab-k", CardContact(display_name="John", uid="u1"))
+    assert exc_info.value.error == err.ERROR_CONTACT_DUPLICATE
+    source.insert_contact.assert_not_called()
+
+
+def test_create_list_keeps_the_uid_given():
+    module = _build_module()
+    source = _fake_source(_book(key="ab-k"))
+    source.get_contact_by_uid.return_value = None
+    source.get_list_by_uid.return_value = None
+    source.insert_list.side_effect = lambda card_list: card_list
+    module._sources.get_by_key.return_value = source
+    assert module.create_list(_user(), "ab-k", CardList(name="Team", uid="given")).uid == "given"
+
+
+@pytest.mark.parametrize("stored_contact, stored_list", [(CardContact(uid="u1"), None), (None, CardList(name="T"))])
+def test_create_list_refuses_a_uid_of_the_book(stored_contact, stored_list):
+    module = _build_module()
+    source = _fake_source(_book(key="ab-k"))
+    source.get_contact_by_uid.return_value = stored_contact
+    source.get_list_by_uid.return_value = stored_list
+    module._sources.get_by_key.return_value = source
+    with pytest.raises(RequestException) as exc_info:
+        module.create_list(_user(), "ab-k", CardList(name="Team", uid="u1"))
+    assert exc_info.value.error == err.ERROR_CONTACT_LIST_DUPLICATE
+    source.insert_list.assert_not_called()
+
+
+def test_get_contacts_keeping_the_references_of_the_photos():
+    """The references a DAV listing reads change with the photos, which it does not load."""
+    module = _build_module()
+    module._sources.get_by_key.return_value = _fake_source(_book(key="ab-k"))
+    contact = CardContact(display_name="A")
+    contact.photos = ["sogo:file:abc", "https://example.com/p.png"]
+    module._sources.get_contacts.return_value = ([contact], 1)
+    module.get_contacts(_user(), "ab-k", resolve_images=False, keep_photo_references=True)
+    assert contact.photos == ["sogo:file:abc", "https://example.com/p.png"]
+    module._file.load_all.assert_not_called()

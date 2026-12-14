@@ -12,11 +12,17 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR_QUERY,
     CALDAV_COMPONENTS,
     CALDAV_FREE_BUSY_QUERY,
+    CARDDAV_ADDRESSBOOK_MULTIGET,
+    CARDDAV_ADDRESSBOOK_QUERY,
+    CARDDAV_VCARD_MEDIA_TYPE,
     DAV_EXPAND_PROPERTY,
     ICAL_DEFAULT_CHARSET,
 )
 from app.manager.dav.protocol.model.DavName import DavName
+from app.manager.dav.protocol.model.enums.DavCollation import DavCollation
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
+from app.module.contact.ContactConst import CONTACT_OBJECT_EXTENSION
+from app.module.contact.format.vcard.VcardConst import VCARD_VERSION_3, VCARD_VERSION_4
 
 # Mount point of every DAV resource. Clients reach it directly or through the well-known URIs below.
 DAV_ROOT_PATH: str = "/dav/"
@@ -54,6 +60,19 @@ DAV_CALENDAR_COMPONENTS: tuple[DavComponent, ...] = CALDAV_COMPONENTS
 DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
 DAV_CALENDAR_CONTENT_TYPE: str = f"{CALDAV_CALENDAR_MEDIA_TYPE}; charset={ICAL_DEFAULT_CHARSET}"
 
+# Extension of the name of an address object in the paths, and type of its content, in UTF-8 (RFC 6350 section 3.1).
+DAV_ADDRESS_OBJECT_EXTENSION: str = CONTACT_OBJECT_EXTENSION
+DAV_VCARD_CONTENT_TYPE: str = f"{CARDDAV_VCARD_MEDIA_TYPE}; charset=utf-8"
+# Versions of vCard an address book reads and answers (RFC 6352 section 6.2.2): 3.0 for a GET, which every client reads
+# (Contacts of macOS reads no other one), and for a report not naming one (section 10.4)
+DAV_VCARD_VERSIONS: tuple[str, ...] = (VCARD_VERSION_3, VCARD_VERSION_4)
+# Collations of the text matches of the reports of CardDAV (RFC 6352 section 8.3)
+DAV_COLLATIONS: tuple[DavCollation, ...] = (
+    DavCollation.ASCII_CASEMAP,
+    DavCollation.OCTET,
+    DavCollation.UNICODE_CASEMAP,
+)
+
 # Methods served by the DAV server, each one by its own handler.
 DAV_SERVED_METHODS: frozenset[str] = frozenset(
     {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
@@ -86,6 +105,8 @@ DAV_OUTBOX_METHODS: frozenset[str] = DAV_COLLECTION_METHODS | frozenset({"POST"}
 DAV_OBJECT_METHODS: frozenset[str] = frozenset(
     {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
 )
+# An address object receives no POST: it has no file of its own (its photos are in its vCard).
+DAV_ADDRESS_OBJECT_METHODS: frozenset[str] = DAV_OBJECT_METHODS - frozenset({"POST"})
 # A file of a calendar object is only read: its content changes by a POST on its object, never by a PUT or a DELETE
 # on its own URL (RFC 8607 sections 3.8 and 3.9).
 DAV_FILE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -105,6 +126,11 @@ DAV_FILE_HEADERS: dict[str, str] = {
 DAV_RESOURCE_REPORTS: tuple[DavName, ...] = (DAV_EXPAND_PROPERTY,)
 DAV_OBJECT_REPORTS: tuple[DavName, ...] = (CALDAV_CALENDAR_MULTIGET, CALDAV_CALENDAR_QUERY) + DAV_RESOURCE_REPORTS
 DAV_CALENDAR_REPORTS: tuple[DavName, ...] = (CALDAV_FREE_BUSY_QUERY,) + DAV_OBJECT_REPORTS
+# Reports served on an address book and on an address object, for itself (RFC 6352 section 8).
+DAV_ADDRESSBOOK_REPORTS: tuple[DavName, ...] = (
+    CARDDAV_ADDRESSBOOK_MULTIGET,
+    CARDDAV_ADDRESSBOOK_QUERY,
+) + DAV_RESOURCE_REPORTS
 
 # Content-Type of the XML bodies: multistatus and error responses.
 DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"
@@ -118,7 +144,16 @@ DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"
 # principal-collection-set) and their reports, the collations of text-match and limit-recurrence-set are not served
 # either. The If header of WebDAV (RFC 4918 section 10.4) is not evaluated: a write is conditioned by If-Match and
 # If-None-Match only.
-DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access")
+# "addressbook" (RFC 6352 section 6.1) promises the MUST of CardDAV, but the prop elements of address-data, which ask
+# some properties of an object: it is answered whole, and the Accept header of a GET (section 5.1.1): an address
+# object is read in vCard 3.0, the version of every client, the other one asked by address-data. A PUT keeps the
+# properties it writes (section 6.3.2.2), but a property the contacts module knows keeps its group, TYPE and PREF
+# only, and for the clients of Apple the year a date leaves out (X-APPLE-OMIT-YEAR) and the messaging service of an
+# IMPP (X-SERVICE-TYPE): its other parameters are lost, as the X- parameters of PHOTO. A property it does not know is
+# kept whole, once when written twice with the same group and parameters. A directory listed or searched is cut at
+# DIRECTORY_LISTING_LIMIT entries without the 507 of the request URI (section 8.6.2), which answers the limit a client
+# asks only.
+DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access", "addressbook")
 
 # Compliance class announced by the calendar resources when the server sends the iMIP messages of the writes of the
 # user (RFC 6638 section 2), unless the user lets its client send them: a client then leaves the scheduling to the

@@ -3,6 +3,9 @@ from datetime import date
 
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardEmail import CardEmail
+from app.module.contact.model.CardImpp import CardImpp
+from app.module.contact.model.CardPhone import CardPhone
+from app.module.contact.model.CardUrl import CardUrl
 from app.module.contact.model.enums.CardKind import CardKind
 from app.module.contact.serializer.CardContactDeserializerDict import CardContactDeserializerDict
 from app.module.contact.serializer.CardContactSerializerDict import CardContactSerializerDict
@@ -94,3 +97,35 @@ def test_blob_round_trip_preserves_content():
     assert restored.categories == original.categories
     assert restored.birthday == original.birthday
     assert restored.note == original.note
+
+
+def test_update_keeps_the_group_of_an_entry_sent_back_unchanged():
+    """The API never serves the group a DAV client gave an entry (item1.X-ABLabel of Apple): an entry sent back as read
+    keeps it, a new or changed one has none."""
+    origin = CardContact(
+        display_name="John",
+        emails=[CardEmail(value="a@b.c", group="item1"), CardEmail(value="x@y.z", group="item2")],
+        phones=[CardPhone(number="+331", group="item3")],
+        urls=[CardUrl(value="https://a.b", group="item4")],
+    )
+    merged = _deserializer.deserialize_with_update(origin, {
+        "emails": [{"value": "a@b.c", "types": [], "pref": None}, {"value": "new@n.n"}],
+        "phones": [{"number": "+332"}],
+        "urls": [{"value": "https://a.b", "type": None}],
+    })
+    assert (
+        [email.group for email in merged.emails],
+        [phone.group for phone in merged.phones],
+        [url.group for url in merged.urls],
+    ) == (["item1", None], [None], ["item4"])
+
+
+def test_update_keeps_the_parameters_of_a_messaging_address_sent_back_unchanged():
+    """The API serves a messaging address without the group, the preference and the service of Apple Contacts."""
+    origin = CardContact(
+        display_name="John", impp=[CardImpp(uri="skype:j", type="home", pref=1, group="item1", service="Skype")]
+    )
+    merged = _deserializer.deserialize_with_update(
+        origin, {"impp": [{"uri": "skype:j", "type": "home"}, {"uri": "xmpp:j@x.y", "type": None}]}
+    )
+    assert merged.impp == [origin.impp[0], CardImpp(uri="xmpp:j@x.y")]

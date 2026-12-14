@@ -72,3 +72,11 @@ def test_require_uid_raises_before_defaults():
 def test_require_key_raises_before_persist():
     with pytest.raises(BugException):
         _ = _contact(uid="u").require_key
+
+
+@pytest.mark.parametrize("fields", [{"uid": "u" * 513}, {"display_name": "n" * 256}, {"organization": "o" * 256}])
+def test_validate_refuses_a_field_longer_than_its_column(fields):
+    contact = CardContact(**{"display_name": "John", "uid": "u1", **fields})
+    with pytest.raises(RequestException) as exc_info:
+        contact.validate()
+    assert exc_info.value.error == err.ERROR_CONTACT_FIELD_TOO_LONG

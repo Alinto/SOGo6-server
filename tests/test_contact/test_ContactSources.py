@@ -11,7 +11,7 @@ from app.module.contact.model.enums.CardSourceType import CardSourceType
 from app.module.contact.source.ContactSourceDb import ContactSourceDb
 from app.module.contact.source.ContactSources import ContactSources
 from app.utils import errors as err
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import BugException, RequestException
 
 
 def _build():
@@ -159,3 +159,16 @@ def test_purge_orphans_reclaims_orphan_blobs():
     file_store.purge_orphans.return_value = 3          # three unreferenced blobs reclaimed
     assert sources.purge_orphans(file_store) == 3
     file_store.purge_orphans.assert_called_once()
+
+
+def test_get_contacts_of_object_names_counts_them():
+    sources = _build()
+    source = _source_with([CardContact(display_name="A")], 42)
+    sources.get_by_key = MagicMock(return_value=source)
+    page, total = sources.get_contacts("u", addressbook_key="ab-k", object_names=["a.vcf"])
+    assert (source.get_contacts.call_args.kwargs["object_names"], len(page), total) == (["a.vcf"], 1, 1)
+
+
+def test_get_contacts_of_object_names_needs_a_book():
+    with pytest.raises(BugException):
+        _build().get_contacts("u", object_names=["a.vcf"])

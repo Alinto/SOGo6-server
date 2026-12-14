@@ -10,6 +10,26 @@ DEFAULT_DISPLAY_NAME: str = "Unnamed Contact"
 # Name given to the personal address book provisioned for a user at first login.
 DEFAULT_ADDRESSBOOK_NAME: str = "Personal contacts"
 
+# Extension of the name of a contact or a list in its address book, after its UID when no client named it
+CONTACT_OBJECT_EXTENSION: str = ".vcf"
+# Entries of a directory read at most when it is listed whole, and the number of seconds the revision given to a
+# directory lasts: a directory keeps none, its entries are read again once this time is over
+DIRECTORY_LISTING_LIMIT: int = 1000
+DIRECTORY_REVISION_SECONDS: int = 3600
+# Size of the vCard of a contact or a list at most, its photos inlined: a photo of FILE_MAX_SIZE_KB in base64 and the
+# rest of the card
+MAX_CONTACT_VCARD_BYTES: int = 4 * 1024 * 1024
+# Lengths of the UID of a contact or a list and of its names (display name, first and last names, organization, name of
+# a list), as their columns hold them (see tables.py)
+MAX_CONTACT_UID_LENGTH: int = 512
+MAX_CONTACT_NAME_LENGTH: int = 255
+# Length of the name of a contact or a list, as its column holds it (see tables.py): a UID of 512 characters at most
+# followed by its extension
+MAX_CONTACT_OBJECT_NAME_LENGTH: int = 516
+# Names of contacts or lists read at most by one query (RepositoryContact, RepositoryContactList), more being read by
+# batches of this size
+VALUES_PER_READ: int = 200
+
 # Maximum number of contacts scanned for a recipient autocompletion query on the local books.
 AUTOCOMPLETE_DEFAULT_LIMIT: int = 25
 

@@ -7,7 +7,7 @@ class DavClient(Enum):
     """
     Vendor of the client of a DAV request, recognized by its User-Agent: the server meets the behavior of some with
     classes of their own, which override the generic ones (CalObjectDeserializerIcalApple,
-    CalObjectDeserializerIcalOutlook).
+    CalObjectDeserializerIcalOutlook, InterfaceDavContactApple).
     """
 
     GENERIC = "generic"
@@ -15,6 +15,8 @@ class DavClient(Enum):
     APPLE = "apple"
     # Outlook with CalDav Synchronizer
     OUTLOOK = "outlook"
+    # Contacts of macOS, which reads a single address book per account (see InterfaceDavContactMacos)
+    APPLE_CONTACTS = "apple-contacts"
 
     @staticmethod
     def from_user_agent(user_agent: str) -> DavClient:
@@ -24,4 +26,6 @@ class DavClient(Enum):
             return DavClient.OUTLOOK
         if "dataaccessd" in user_agent or "CalendarAgent" in user_agent:
             return DavClient.APPLE
+        if "AddressBook" in user_agent:
+            return DavClient.APPLE_CONTACTS
         return DavClient.GENERIC

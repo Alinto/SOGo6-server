@@ -6,6 +6,7 @@ from http import HTTPStatus
 from app.dav.DavConst import DAV_CALENDAR_CONTENT_TYPE, DAV_XML_CONTENT_TYPE
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavResourceResolver import DavResourceResolver
@@ -14,8 +15,13 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR_MULTIGET,
     CALDAV_CALENDAR_QUERY,
     CALDAV_FREE_BUSY_QUERY,
+    CARDDAV_ADDRESS_DATA,
+    CARDDAV_ADDRESSBOOK_MULTIGET,
+    CARDDAV_ADDRESSBOOK_QUERY,
     DAV_EXPAND_PROPERTY,
 )
+from app.manager.dav.protocol.model.AddressBookMultigetRequest import AddressBookMultigetRequest
+from app.manager.dav.protocol.model.AddressBookQueryRequest import AddressBookQueryRequest
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavExpandedHrefs import DavExpandedHrefs
@@ -45,20 +51,23 @@ if TYPE_CHECKING:
 
 
 class DavReportHandler(DavHandler):
-    """Answer the REPORT of a resource: a multistatus with the properties asked and the iCalendar (calendar-data) of
-    each object, the busy time of a calendar, or the properties of the resource and of the resources it names.
+    """Answer the REPORT of a resource: a multistatus with the properties asked and the iCalendar (calendar-data) or the
+    vCard (address-data) of each object, the busy time of a calendar, or the properties of the resource and of the
+    resources it names.
 
     The objects of a calendar-multiget are the ones named by its href (RFC 4791 section 7.9): they are the only ones
     read, at once, and an href naming no object of the resource, the calendar itself included, is answered 404. The
     ones of a calendar-query are selected by its filter (RFC 4791 section 7.8). free-busy-query answers the VFREEBUSY
     of a calendar (RFC 4791 section 7.10), and is refused on an object.
 
-    calendar-multiget ignores the Depth header. A calendar-query or a free-busy-query without it, or with Depth 0,
-    targets the resource alone: a calendar answers no object, and no busy time. expand-property answers the properties
-    asked of the resource, the hrefs of a property asked with properties replaced by the responses of the resources
-    they name (RFC 3253 section 3.8), with Depth 0 only. A report the resource does not serve is refused with 403 and
-    the condition DAV:supported-report (RFC 3253 section 3.6).
-    """
+    addressbook-multiget and addressbook-query are their counterparts on an address book (RFC 6352 sections 8.6 and
+    8.7), the vCard answered in the version its address-data asks.
+
+    calendar-multiget and addressbook-multiget ignore the Depth header. A calendar-query or a free-busy-query without
+    it, or with Depth 0, targets the resource alone: a calendar answers no object, and no busy time. expand-property
+    answers the properties asked of the resource, the hrefs of a property asked with properties replaced by the
+    responses of the resources they name (RFC 3253 section 3.8), with Depth 0 only. A report the resource does not serve
+    is refused with 403 and the condition DAV:supported-report (RFC 3253 section 3.6). """
 
     _DEPTHS: tuple[str, ...] = ("0", "1", "infinity")
     _REPORTS: dict[type, DavName] = {
@@ -66,6 +75,8 @@ class DavReportHandler(DavHandler):
         CalendarQueryRequest: CALDAV_CALENDAR_QUERY,
         FreeBusyQueryRequest: CALDAV_FREE_BUSY_QUERY,
         ExpandPropertyRequest: DAV_EXPAND_PROPERTY,
+        AddressBookMultigetRequest: CARDDAV_ADDRESSBOOK_MULTIGET,
+        AddressBookQueryRequest: CARDDAV_ADDRESSBOOK_QUERY,
     }
 
     def __init__(self, authenticator: DavAuthenticator) -> None:
@@ -112,19 +123,25 @@ class DavReportHandler(DavHandler):
                 )
             )
         members: list[tuple[DavHref, DavResource | None]]
-        if isinstance(report, CalendarQueryRequest):
+        if isinstance(report, (CalendarQueryRequest, AddressBookQueryRequest)):
             depth: str = self._depth(request)
             members = []
             if resource.has_content() or depth != "0":
                 members = [(DavHref(path=member.path), member) for member in resource.resources_matching(report)]
-        elif isinstance(report, CalendarMultigetRequest):
+        elif isinstance(report, (CalendarMultigetRequest, AddressBookMultigetRequest)):
             named: dict[str, DavResource] = resource.resources_named(report.hrefs)
             members = [(href, named.get(href.path)) for href in report.hrefs]
         else:
             raise BugException(f"Report {type(report).__name__} read but not served")
-        return self._multistatus(
-            tuple(self._object_response(href=href, member=member, report=report) for href, member in members)
+        # The objects past the limit an addressbook-query asks are left out, the request URI answered 507 (RFC 6352
+        # section 8.6.1)
+        limit: int | None = report.limit if isinstance(report, AddressBookQueryRequest) else None
+        responses: tuple[DavPropResponse, ...] = tuple(
+            self._object_response(href=href, member=member, report=report) for href, member in members[:limit]
         )
+        if limit is not None and len(members) > limit:
+            responses += (DavPropResponse(href=DavHref(path=resource.path), status=HTTPStatus.INSUFFICIENT_STORAGE),)
+        return self._multistatus(responses)
 
     def _multistatus(self, responses: tuple[DavPropResponse, ...]) -> DavResponse:
         """Return the 207 response of a report."""
@@ -208,14 +225,27 @@ class DavReportHandler(DavHandler):
         return DavResourceResolver.find(path=href.path.removeprefix(root), context=context)
 
     def _object_response(
-        self, href: DavHref, member: DavResource | None, report: CalendarMultigetRequest | CalendarQueryRequest
+        self,
+        href: DavHref,
+        member: DavResource | None,
+        report: CalendarMultigetRequest | CalendarQueryRequest | AddressBookMultigetRequest | AddressBookQueryRequest,
     ) -> DavPropResponse:
         """Return the response of an href: 404 when it names no object, the properties asked otherwise, with the
-        iCalendar of the object, or of its instances for an expand, when calendar-data is asked."""
+        iCalendar of the object, or of its instances for an expand, when calendar-data is asked, and its vCard when
+        address-data is asked."""
         if member is None:
             return DavPropResponse(href=href, status=HTTPStatus.NOT_FOUND)
         extra: dict[DavName, DavPropValue] = {}
-        if isinstance(member, DavCalendarObjectResource) and CALDAV_CALENDAR_DATA in report.propfind.props:
+        if isinstance(member, DavAddressObjectResource) and isinstance(
+            report, (AddressBookMultigetRequest, AddressBookQueryRequest)
+        ):
+            if CARDDAV_ADDRESS_DATA in report.propfind.props:
+                extra[CARDDAV_ADDRESS_DATA] = DavText(value=member.address_data(report.address_data))
+        elif (
+            isinstance(member, DavCalendarObjectResource)
+            and isinstance(report, (CalendarMultigetRequest, CalendarQueryRequest))
+            and CALDAV_CALENDAR_DATA in report.propfind.props
+        ):
             calendar_data: str | None = member.calendar_data(report.expand)
             if calendar_data is not None:
                 extra[CALDAV_CALENDAR_DATA] = DavText(value=calendar_data)

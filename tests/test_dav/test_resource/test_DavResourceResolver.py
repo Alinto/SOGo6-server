@@ -9,6 +9,8 @@ from app.auth.User import User
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
+from app.dav.resource.DavAddressBookResource import DavAddressBookResource
+from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource import DavResourceResolver as resolver_module
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
@@ -84,6 +86,42 @@ class FakeCalendarInterface:
 def calendar_interface(monkeypatch):
     monkeypatch.setattr(resolver_module, "InterfaceDavCalendar", FakeCalendarInterface)
     FakeCalendarInterface.instances = []
+
+
+# Address books and objects found by the contact interface, by name
+ADDRESSBOOKS = {
+    "personal": DavProps(values={DavName(namespace="DAV:", name="displayname"): "Personal contacts"}),
+}
+CONTACTS = {
+    ("personal", "u1.vcf"): DavProps(values={DavName(namespace="DAV:", name="getetag"): '"c1"'}),
+}
+
+
+class FakeContactInterface:
+    instances = []
+    serving = True
+
+    def __init__(self, **kwargs):
+        self.built_with = kwargs
+        FakeContactInterface.instances.append(self)
+
+    def serves(self):
+        return FakeContactInterface.serving
+
+    def get_addressbook(self, name):
+        if name not in ADDRESSBOOKS:
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+        return ADDRESSBOOKS[name]
+
+    def get_contact(self, addressbook_name, object_name):
+        return CONTACTS.get((addressbook_name, object_name))
+
+
+@pytest.fixture(autouse=True)
+def contact_interface(monkeypatch):
+    monkeypatch.setattr(resolver_module, "InterfaceDavContact", FakeContactInterface)
+    FakeContactInterface.instances = []
+    FakeContactInterface.serving = True
 
 
 def _context(alias=None, root="/dav/"):
@@ -334,3 +372,49 @@ def test_resolve_file_not_found(path):
     with pytest.raises(RequestException) as ex:
         DavResourceResolver.resolve(path=path, context=CONTEXT)
     assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+# ========== Tests for the address books ==========
+
+
+@pytest.mark.parametrize(
+    "path, resource_type",
+    [
+        ("alice@example.org/Contacts/personal", DavAddressBookResource),
+        ("alice@example.org/Contacts/personal/u1.vcf", DavAddressObjectResource),
+    ],
+)
+def test_resolve_addressbooks(path, resource_type):
+    assert isinstance(DavResourceResolver.resolve(path=path, context=CONTEXT), resource_type)
+    [interface] = FakeContactInterface.instances
+    assert (interface.built_with["default_addressbook_name"], interface.built_with["addressbook_alias"]) == (
+        "personal", None
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "alice@example.org/Contacts/unknown",
+        "alice@example.org/Contacts/personal/unknown.vcf",
+        "alice@example.org/Contacts/personal/u1.ics",
+        "alice@example.org/Contacts/personal/u1.vcf/x",
+    ],
+)
+def test_resolve_unknown_addressbook_paths(path):
+    with pytest.raises(RequestException) as exc_info:
+        DavResourceResolver.resolve(path=path, context=CONTEXT)
+    assert exc_info.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+def test_contact_interface_built_for_the_address_books_only():
+    DavResourceResolver.resolve(path="alice@example.org/Calendar/personal", context=CONTEXT)
+    assert FakeContactInterface.instances == []
+
+
+@pytest.mark.parametrize("path", ["alice@example.org/Contacts", "alice@example.org/Contacts/personal/u1.vcf"])
+def test_address_books_not_found_without_carddav(path):
+    FakeContactInterface.serving = False
+    with pytest.raises(RequestException) as exc_info:
+        DavResourceResolver.resolve(path=path, context=CONTEXT)
+    assert exc_info.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND

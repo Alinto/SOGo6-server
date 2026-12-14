@@ -11,4 +11,7 @@ class CardPhoneSerializerDict(Serializer[CardPhone, dict[str, Any]]):
 
     def serialize(self, data: CardPhone) -> dict[str, Any]:
         """Convert a CardPhone to its dict representation."""
-        return {"number": data.number, "types": data.types, "pref": data.pref}
+        phone: dict[str, Any] = {"number": data.number, "types": data.types, "pref": data.pref}
+        if data.group is not None:
+            phone["group"] = data.group
+        return phone

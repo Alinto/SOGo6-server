@@ -73,11 +73,17 @@ class FormatEngineVcard(FormatEngine):
     @classmethod
     def emit_line(cls, content_line: ContentLine) -> str:
         """Render a ContentLine to a folded vCard line. Parameter values are quoted when needed."""
+        return cls.fold(f"{cls.head(content_line)}:{content_line.value}")
+
+    @classmethod
+    def head(cls, content_line: ContentLine) -> str:
+        """Render what precedes the value of a content line: its group, its name and its parameters, quoted when
+        needed. parse_line reads it back followed by ":"."""
         head: str = content_line.name if content_line.group is None else f"{content_line.group}.{content_line.name}"
         for pname, values in content_line.params.items():
             rendered: str = ",".join(cls._quote_param(value) for value in values)
             head += f";{pname}={rendered}"
-        return cls.fold(f"{head}:{content_line.value}")
+        return head
 
     #
     # vCard-specific value handling (not part of the FormatEngine contract)

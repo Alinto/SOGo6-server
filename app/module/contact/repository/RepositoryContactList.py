@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from itertools import batched
 from typing import TYPE_CHECKING
 
 from app.config.db import tables as tbl
+from app.module.contact.ContactConst import VALUES_PER_READ
 from app.module.contact.model.CardList import CardList
 from app.utils import errors as err
 from app.utils.datetime.DateTimeUtils import to_utc
-from app.utils.db.Condition import AndCondition, Condition, EqualCondition, LikeCondition, Order, TrueCondition
+from app.utils.db.Condition import (
+    AndCondition, Condition, EqualCondition, LikeCondition, Order, OrCondition, TrueCondition
+)
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_contact
 from app.utils.maths.sogo_hash import generate_uuid
@@ -28,6 +32,9 @@ class RepositoryContactList:
     member management is exposed through the dedicated member methods. The module orchestrates both.
     """
 
+    # Names of lists read at most by one query (see find_by_addressbook)
+    _VALUES_PER_READ: int = VALUES_PER_READ
+
     def __init__(self, db: ClientSQL) -> None:
         """Bind the repository to a SQL client."""
         self._db = db
@@ -39,6 +46,7 @@ class RepositoryContactList:
         return CardList(
             id=d[tbl.COL_ID.name],
             key=d[tbl.COL_LST_KEY.name],
+            object_name=d[tbl.COL_LST_OBJECT_NAME.name],
             addressbook_key=d[tbl.COL_LST_ADDRESSBOOK_KEY.name],
             uid=d[tbl.COL_LST_UID.name],
             name=d[tbl.COL_LST_NAME.name],
@@ -56,6 +64,7 @@ class RepositoryContactList:
         card_list.updated_at = now
         values = [[
             card_list.key,
+            card_list.object_name,
             card_list.addressbook_key,
             card_list.uid,
             card_list.name,
@@ -158,17 +167,33 @@ class RepositoryContactList:
         limit: int = 0,
         sort_by: str = tbl.COL_LST_NAME.name,
         order: Order = Order.ASC,
+        object_names: list[str] | None = None,
     ) -> list[CardList]:
         """Return non-deleted lists of an address book, paginated and sorted.
 
         When search is provided, a case-insensitive name substring filter is applied (lists have no
         full-text vector; the set per book is small).
+        When object_names is provided, only the lists of these names are returned, none for an empty list. More than
+        _VALUES_PER_READ names are read by batches of names, each sorted on its own.
         """
+        if object_names == []:
+            return []
+        if object_names is not None and len(object_names) > RepositoryContactList._VALUES_PER_READ:
+            return [
+                card_list
+                for batch in batched(object_names, RepositoryContactList._VALUES_PER_READ)
+                for card_list in self.find_by_addressbook(
+                    addressbook_key, search, offset, limit, sort_by, order, object_names=list(batch)
+                )
+            ]
+        condition: Condition = self._book_filter(addressbook_key, search)
+        if object_names is not None:
+            condition = AndCondition(condition, OrCondition.any_of(tbl.COL_LST_OBJECT_NAME.name, object_names))
         # pylint: disable=duplicate-code
         rows = self._db.select_from_table(
             table=tbl.TABLE_CONTACT_LIST,
             columns=tbl.TABLE_CONTACT_LIST.columns,
-            condition=self._book_filter(addressbook_key, search),
+            condition=condition,
             offset=offset,
             limit=limit,
             sort_by=sort_by,

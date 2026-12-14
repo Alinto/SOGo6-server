@@ -135,3 +135,60 @@ def test_reader_accepts_foreign_type_pref_encoding():
     v3 = CardContactDeserializerVcard3().deserialize(
         "BEGIN:VCARD\r\nVERSION:3.0\r\nEMAIL;TYPE=work;PREF=1:a@x.com\r\nEND:VCARD")
     assert v3.emails[0].types == ["work"] and v3.emails[0].pref == 1
+
+
+# ========== groups and parameters kept (Apple) ==========
+
+_APPLE_CARD = (
+    "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Apple Inc.//macOS 15.0//EN\r\nN:Doe;John;;;\r\nFN:John Doe\r\n"
+    "item1.EMAIL;type=INTERNET;type=pref:john@acme.com\r\nitem1.X-ABLabel:_$!<Other>!$_\r\n"
+    "item2.TEL:+33123456789\r\nitem2.X-ABLabel:Office\r\n"
+    "item3.ADR;type=HOME:;;1 rue de Paris;Paris;;75001;France\r\nitem3.X-ABADR:fr\r\n"
+    "item4.URL:https://acme.com\r\nitem4.X-ABLabel:_$!<HomePage>!$_\r\n"
+    "X-SOCIALPROFILE;type=twitter;x-user=johndoe:https://twitter.com/johndoe\r\n"
+    "X-ABUID:5AD380FD-B2DE-4261-BA99-DE1D1DB52FBE:ABPerson\r\nUID:u-123\r\nEND:VCARD\r\n"
+)
+
+
+def _lines(text):
+    return {line for line in text.replace("\r\n ", "").split("\r\n") if line}
+
+
+def test_apple_card_round_trip_keeps_groups_and_parameters():
+    """The group links a label to its address, number or URL; an unread property keeps its parameters."""
+    contact = CardContactDeserializerVcard3().deserialize(_APPLE_CARD)
+    written = CardContactSerializerVcard3().serialize(contact)
+    assert {
+        "item1.X-ABLABEL:_$!<Other>!$_",
+        "item2.X-ABLABEL:Office",
+        "item3.X-ABADR:fr",
+        "item4.X-ABLABEL:_$!<HomePage>!$_",
+        "X-SOCIALPROFILE;TYPE=twitter;X-USER=johndoe:https://twitter.com/johndoe",
+        "X-ABUID:5AD380FD-B2DE-4261-BA99-DE1D1DB52FBE:ABPerson",
+    } <= _lines(written)
+    again = CardContactDeserializerVcard3().deserialize(written)
+    assert (
+        [email.group for email in again.emails],
+        [phone.group for phone in again.phones],
+        [address.group for address in again.addresses],
+        [url.group for url in again.urls],
+        again.extra_properties,
+    ) == (["item1"], ["item2"], ["item3"], ["item4"], contact.extra_properties)
+
+
+def test_group_kept_in_vcard4():
+    contact = CardContactDeserializerVcard4().deserialize(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:A\r\nwork.EMAIL:a@b.c\r\nwork.X-ABLabel:Work\r\nUID:u\r\nEND:VCARD\r\n"
+    )
+    assert contact.emails[0].group == "work"
+    assert {"work.EMAIL:a@b.c", "work.X-ABLABEL:Work"} <= _lines(CardContactSerializerVcard4().serialize(contact))
+
+
+def test_messaging_address_keeps_its_group_and_its_preference():
+    contact = CardContactDeserializerVcard3().deserialize(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:A\r\nitem1.IMPP;type=HOME;type=pref:xmpp:a@b.c\r\n"
+        "item1.X-ABLabel:Chat\r\nEND:VCARD\r\n"
+    )
+    assert contact.impp == [CardImpp(uri="xmpp:a@b.c", type="HOME", pref=1, group="item1")]
+    assert "item1.IMPP;TYPE=HOME,PREF:xmpp:a@b.c" in _lines(CardContactSerializerVcard3().serialize(contact))
+    assert "item1.IMPP;TYPE=HOME;PREF=1:xmpp:a@b.c" in _lines(CardContactSerializerVcard4().serialize(contact))

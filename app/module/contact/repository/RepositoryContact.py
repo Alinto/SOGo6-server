@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from itertools import batched
 from typing import TYPE_CHECKING
 
 from app.config.db import tables as tbl
+from app.module.contact.ContactConst import VALUES_PER_READ
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.enums.CardKind import CardKind
 from app.module.contact.serializer.CardContactDeserializerDict import CardContactDeserializerDict
@@ -30,6 +32,9 @@ _deserializer = CardContactDeserializerDict()
 
 class RepositoryContact:
     """Handles all DB reads and writes for sogo6_contacts_contacts."""
+
+    # Names of contacts read at most by one query (see find_by_addressbook)
+    _VALUES_PER_READ: int = VALUES_PER_READ
 
     def __init__(self, db: ClientSQL) -> None:
         """Bind the repository to a SQL client."""
@@ -62,6 +67,7 @@ class RepositoryContact:
 
         contact.db_id = d[tbl.COL_ID.name]
         contact.key = d[tbl.COL_CT_KEY.name]
+        contact.object_name = d[tbl.COL_CT_OBJECT_NAME.name]
         contact.addressbook_key = d[tbl.COL_CT_ADDRESSBOOK_KEY.name]
         contact.uid = d[tbl.COL_CT_UID.name]
         contact.kind = CardKind(d[tbl.COL_CT_KIND.name])
@@ -82,6 +88,7 @@ class RepositoryContact:
 
         values = [[
             contact.key,
+            contact.object_name,
             contact.addressbook_key,
             contact.uid,
             contact.kind.value,
@@ -205,17 +212,32 @@ class RepositoryContact:
         limit: int = 0,
         sort_by: str = tbl.COL_CT_DISPLAY_NAME.name,
         order: Order = Order.ASC,
+        object_names: list[str] | None = None,
     ) -> list[CardContact]:
         """Return non-deleted contacts of an address book, paginated and sorted.
 
         When search is provided, a full-text filter is applied against the search_vector column
         (token match via the database full-text index, not a substring match) and results are
         ordered by relevance first, then by sort_by as a tiebreaker.
+        When object_names is provided, only the contacts of these names are returned, none for an empty list. More
+        than _VALUES_PER_READ names are read by batches of names, each sorted on its own.
         """
+        if object_names == []:
+            return []
+        if object_names is not None and len(object_names) > RepositoryContact._VALUES_PER_READ:
+            return [
+                contact
+                for batch in batched(object_names, RepositoryContact._VALUES_PER_READ)
+                for contact in self.find_by_addressbook(
+                    addressbook_key, search, offset, limit, sort_by, order, object_names=list(batch)
+                )
+            ]
         condition = AndCondition(
             EqualCondition(tbl.COL_CT_ADDRESSBOOK_KEY.name, addressbook_key),
             EqualCondition(tbl.COL_CT_IS_DELETED.name, False),
         )
+        if object_names is not None:
+            condition = AndCondition(condition, OrCondition.any_of(tbl.COL_CT_OBJECT_NAME.name, object_names))
         search_condition = (
             FullTextCondition(tbl.COL_CT_SEARCH_VECTOR.name, strip_accents(search))
             if search else None

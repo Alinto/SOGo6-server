@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING
 from app.dav.DavConst import DAV_DEFAULT_COLLECTION, DAV_FILE_KEY, DAV_FREEBUSY_NAME
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
+from app.dav.resource.DavAddressBookResource import DavAddressBookResource
+from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource.DavCalendarFileResource import DavCalendarFileResource
 from app.dav.resource.DavCalendarHomeResource import DavCalendarHomeResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
@@ -16,9 +18,16 @@ from app.dav.resource.DavScheduleOutboxResource import DavScheduleOutboxResource
 from app.dav.serializer.CalCalendarDeserializerDavProps import CalCalendarDeserializerDavProps
 from app.dav.serializer.CalCalendarSerializerDavProps import CalCalendarSerializerDavProps
 from app.dav.serializer.CalEventsSerializerDavProps import CalEventsSerializerDavProps
+from app.dav.serializer.CardAddressBookDeserializerDavProps import CardAddressBookDeserializerDavProps
+from app.dav.serializer.CardAddressBookSerializerDavProps import CardAddressBookSerializerDavProps
+from app.dav.serializer.CardContactSerializerDavProps import CardContactSerializerDavProps
+from app.dav.serializer.CardListSerializerDavProps import CardListSerializerDavProps
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
 from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalendarOutlook
+from app.interface.contact.InterfaceDavContact import InterfaceDavContact
+from app.interface.contact.InterfaceDavContactApple import InterfaceDavContactApple
+from app.interface.contact.InterfaceDavContactMacos import InterfaceDavContactMacos
 from app.manager.dav.protocol.model.enums.DavClient import DavClient
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -34,16 +43,22 @@ if TYPE_CHECKING:
 class DavResourceResolver:
     """Find the resource a request path targets, in the DAV tree of the account of the request (see DavPath).
 
-    The calendar interface is built for every request from its context: the root and the principal need it to
-    build their members, down to the home of the calendars. It is given the choices of the DAV server: the
-    serializers of the properties of a calendar and of a calendar object, the deserializer of the properties of a
-    calendar, and the name of the default calendar in the paths. A client of a vendor that departs from the RFCs is
-    served by the subclass of its vendor, the others by InterfaceDavCalendar.
+    The calendar interface is built for every request from its context: the root and the principal need it to build
+    their members, down to the home of the calendars. The interfaces are given the choices of the DAV server: the
+    serializers of the properties of a calendar, a calendar object, an address book and its contacts and lists, the
+    deserializer of the properties of a calendar, and the name of the default calendar and address book in the paths.
+    A client of a vendor that departs from the RFCs is served by the subclass of its vendor, the others by
+    InterfaceDavCalendar and InterfaceDavContact. The contact interface is built for the principal and the paths of the
+    address books only.
     """
 
     _CALENDAR_INTERFACES: dict[DavClient, type[InterfaceDavCalendar]] = {
         DavClient.APPLE: InterfaceDavCalendarApple,
         DavClient.OUTLOOK: InterfaceDavCalendarOutlook,
+    }
+    _CONTACT_INTERFACES: dict[DavClient, type[InterfaceDavContact]] = {
+        DavClient.APPLE: InterfaceDavContactApple,
+        DavClient.APPLE_CONTACTS: InterfaceDavContactMacos,
     }
 
     @staticmethod
@@ -87,7 +102,11 @@ class DavResourceResolver:
         if normalized == account.root:
             return DavRootResource(account=account, calendar_interface=calendar_interface)
         if normalized == DavPath.principal(account):
-            return DavPrincipalResource(account=account, calendar_interface=calendar_interface)
+            return DavPrincipalResource(
+                account=account,
+                calendar_interface=calendar_interface,
+                contact_interface=DavResourceResolver._contact_interface(context),
+            )
         if normalized == calendar_home:
             return DavCalendarHomeResource(account=account, calendar_interface=calendar_interface)
         if normalized in (DavPath.schedule_outbox(account), DavPath.schedule_inbox(account)):
@@ -98,8 +117,16 @@ class DavResourceResolver:
             return DavResourceResolver._resolve_calendar(
                 path=normalized.removesuffix("/"), account=account, calendar_interface=calendar_interface
             )
-        if normalized == DavPath.addressbook_home(account):
-            return DavAddressBookHomeResource(account=account)
+        addressbook_home: str = DavPath.addressbook_home(account)
+        if normalized.startswith(addressbook_home):
+            contact_interface: InterfaceDavContact = DavResourceResolver._contact_interface(context)
+            if not contact_interface.serves():
+                raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+            if normalized == addressbook_home:
+                return DavAddressBookHomeResource(account=account, contact_interface=contact_interface)
+            return DavResourceResolver._resolve_addressbook(
+                path=normalized.removesuffix("/"), account=account, contact_interface=contact_interface
+            )
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
 
     @staticmethod
@@ -176,4 +203,60 @@ class DavResourceResolver:
                     file_key=segments[2],
                     calendar_interface=calendar_interface,
                 )
+        raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
+
+    @staticmethod
+    def _contact_interface(context: DavContext) -> InterfaceDavContact:
+        """Return the contact interface of a request, of the class of its client, built for the paths of the
+        principal, which names the directories, and of the address books only: the other ones do not read them."""
+        interface_class: type[InterfaceDavContact] = DavResourceResolver._CONTACT_INTERFACES.get(
+            context.client, InterfaceDavContact
+        )
+        return interface_class(
+            process_setting=context.process_settings,
+            user=context.account.user,
+            user_domain_settings=context.user_domain_settings,
+            cache=context.cache,
+            addressbook_serializer=CardAddressBookSerializerDavProps(),
+            addressbook_deserializer=CardAddressBookDeserializerDavProps(),
+            contact_serializer=CardContactSerializerDavProps(),
+            list_serializer=CardListSerializerDavProps(),
+            default_addressbook_name=DAV_DEFAULT_COLLECTION,
+            addressbook_alias=context.account.alias,
+        )
+
+    @staticmethod
+    def _resolve_addressbook(
+        path: str, account: DavAccount, contact_interface: InterfaceDavContact
+    ) -> DavAddressBookResource | DavAddressObjectResource:
+        """Return the address book or the object of an address book of a path below the home of the address books,
+        without its final "/": the home followed by "<address book>" or "<address book>/<object>".
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown address book or object, or a deeper
+            path
+        """
+        segments: list[str] = path.removeprefix(DavPath.addressbook_home(account)).split("/")
+        if len(segments) == 1:
+            return DavAddressBookResource(
+                account=account,
+                name=segments[0],
+                properties=contact_interface.get_addressbook(segments[0]),
+                contact_interface=contact_interface,
+            )
+        if len(segments) == 2:
+            object_name: str | None = DavPath.addressbook_object_name(
+                account=account, addressbook_name=segments[0], path=path
+            )
+            if object_name is not None:
+                object_properties: DavProps | None = contact_interface.get_contact(
+                    addressbook_name=segments[0], object_name=object_name
+                )
+                if object_properties is not None:
+                    return DavAddressObjectResource(
+                        account=account,
+                        addressbook_name=segments[0],
+                        object_name=object_name,
+                        properties=object_properties,
+                        contact_interface=contact_interface,
+                    )
         raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)

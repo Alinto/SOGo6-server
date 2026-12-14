@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
 from enum import IntEnum
+from typing import Any
 from app.utils.logger.logger import logger
 from app.utils.exceptions import BugException, AggravatedException
 from app.utils import errors as err
@@ -107,6 +108,14 @@ class OrCondition(LogicCondition):
     This condition apply the logical operator "OR" between two conditions
     """
     _op = "OR"
+
+    @staticmethod
+    def any_of(param_name: str, values: list[Any]) -> Condition:
+        """Return a condition matching a row whose column holds one of the values, as one flat OR: an equality for a
+        single value. The values must not be empty."""
+        if len(values) == 1:
+            return EqualCondition(param_name, values[0])
+        return OrCondition(*(EqualCondition(param_name, value) for value in values))
 
 class LessOrEqualCondition(CompareCondition):
     """Check if a named parameter is less than or equal to a value."""

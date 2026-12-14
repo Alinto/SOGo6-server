@@ -8,13 +8,18 @@ from unittest.mock import patch
 import pytest
 
 from app.auth.User import User
-from app.dav.DavConst import DAV_CALENDAR_REPORTS
+from app.dav.DavConst import DAV_ADDRESSBOOK_REPORTS, DAV_CALENDAR_REPORTS
 from app.dav.handler.DavReportHandler import DavReportHandler
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavRequest import DavRequest
+from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavResource import DavResource
+from app.manager.dav.protocol.model.AddressBookFilter import AddressBookFilter
+from app.manager.dav.protocol.model.AddressBookMultigetRequest import AddressBookMultigetRequest
+from app.manager.dav.protocol.model.AddressBookQueryRequest import AddressBookQueryRequest
+from app.manager.dav.protocol.model.AddressDataRequest import AddressDataRequest
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
@@ -389,3 +394,72 @@ def test_report_not_served_on_the_resource():
     with pytest.raises(RequestException) as ex:
         _expand(_multiget(f"{CALENDAR}k-1.ics"))
     assert ex.value.error is err.ERROR_DAV_REPORT_NOT_SUPPORTED
+
+
+# ========== Tests for addressbook-multiget ==========
+
+ADDRESSBOOK = "/dav/alice@example.org/Contacts/personal/"
+ADDRESS_DATA = DavName(namespace="urn:ietf:params:xml:ns:carddav", name="address-data")
+
+
+class FakeAddressObject(DavAddressObjectResource):
+    def __init__(self, key):  # pylint: disable=super-init-not-called
+        self.path = f"{ADDRESSBOOK}{key}.vcf"
+        self.asked = []
+
+    def address_data(self, address_data):
+        self.asked.append(address_data)
+        return f"BEGIN:VCARD\r\nVERSION:{address_data.version}\r\n"
+
+    def prop_response(self, propfind, extra=None):
+        return DavPropResponse(href=DavHref(path=self.path), found={GETETAG: DavText(value='"c1"'), **(extra or {})})
+
+
+class FakeAddressBook(FakeCalendar):
+    def __init__(self):
+        super().__init__()
+        self.path = ADDRESSBOOK
+        self.members = [FakeAddressObject("u1")]
+
+    def reports(self):
+        return DAV_ADDRESSBOOK_REPORTS
+
+
+def test_addressbook_multiget_answers_the_vcard_asked():
+    book = FakeAddressBook()
+    report = AddressBookMultigetRequest(
+        propfind=PropfindRequest(kind=PropfindKind.PROP, props=(GETETAG, ADDRESS_DATA)),
+        hrefs=(DavHref(path=f"{ADDRESSBOOK}u1.vcf"), DavHref(path=f"{ADDRESSBOOK}u2.vcf")),
+        address_data=AddressDataRequest(version="4.0"),
+    )
+    _, [multistatus] = _process(book, report)
+    assert multistatus.responses == (
+        DavPropResponse(
+            href=DavHref(path=f"{ADDRESSBOOK}u1.vcf"),
+            found={GETETAG: DavText(value='"c1"'), ADDRESS_DATA: DavText(value="BEGIN:VCARD\r\nVERSION:4.0\r\n")},
+        ),
+        DavPropResponse(href=DavHref(path=f"{ADDRESSBOOK}u2.vcf"), status=HTTPStatus.NOT_FOUND),
+    )
+
+
+def test_calendar_report_refused_on_an_address_book():
+    with pytest.raises(RequestException) as exc_info:
+        _process(FakeAddressBook(), _multiget(f"{ADDRESSBOOK}u1.vcf"))
+    assert exc_info.value.error == err.ERROR_DAV_REPORT_NOT_SUPPORTED
+
+
+def test_addressbook_query_over_its_limit():
+    """The objects past the limit are left out, the address book answered 507 (RFC 6352 section 8.6.1)."""
+    book = FakeAddressBook()
+    book.members = [FakeAddressObject("u1"), FakeAddressObject("u2")]
+    book.resources_matching = lambda query: list(book.members)
+    report = AddressBookQueryRequest(
+        propfind=PropfindRequest(kind=PropfindKind.PROP, props=(GETETAG,)),
+        addressbook_filter=AddressBookFilter(),
+        limit=1,
+    )
+    _, [multistatus] = _process(book, report, headers={"depth": "1"})
+    assert [(response.href.path, response.status) for response in multistatus.responses] == [
+        (f"{ADDRESSBOOK}u1.vcf", None),
+        (ADDRESSBOOK, HTTPStatus.INSUFFICIENT_STORAGE),
+    ]

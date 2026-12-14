@@ -2,6 +2,8 @@
 
 import pytest
 
+from app.manager.dav.protocol.model.AddressBookMultigetRequest import AddressBookMultigetRequest
+from app.manager.dav.protocol.model.AddressBookQueryRequest import AddressBookQueryRequest
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavHref import DavHref
@@ -63,3 +65,13 @@ def test_invalid_body(body):
     with pytest.raises(RequestException) as ex:
         _deserialize(body)
     assert ex.value.error is err.ERROR_DAV_XML_INVALID
+
+
+@pytest.mark.parametrize("body, report_type", [
+    (b'<C:addressbook-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:prop><D:getetag/></D:prop>'
+     b"<D:href>/a.vcf</D:href></C:addressbook-multiget>", AddressBookMultigetRequest),
+    (b'<C:addressbook-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:prop><D:getetag/></D:prop>'
+     b"<C:filter/></C:addressbook-query>", AddressBookQueryRequest),
+])
+def test_reports_of_carddav(body, report_type):
+    assert isinstance(DavReportRequestDeserializerXml().deserialize(body), report_type)

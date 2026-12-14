@@ -11,7 +11,7 @@ class CardAddressSerializerDict(Serializer[CardAddress, dict[str, Any]]):
 
     def serialize(self, data: CardAddress) -> dict[str, Any]:
         """Convert a CardAddress to its dict representation."""
-        return {
+        address: dict[str, Any] = {
             "po_box": data.po_box,
             "extended": data.extended,
             "street": data.street,
@@ -22,3 +22,6 @@ class CardAddressSerializerDict(Serializer[CardAddress, dict[str, Any]]):
             "types": data.types,
             "pref": data.pref,
         }
+        if data.group is not None:
+            address["group"] = data.group
+        return address

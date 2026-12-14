@@ -9,7 +9,12 @@ from app.module.contact.model.CardEmail import CardEmail
 from app.module.contact.model.CardImpp import CardImpp
 from app.module.contact.model.CardPhone import CardPhone
 from app.module.contact.model.CardUrl import CardUrl
-from app.module.contact.ContactConst import DEFAULT_DISPLAY_NAME, DEFAULT_VCARD_VERSION
+from app.module.contact.ContactConst import (
+    DEFAULT_DISPLAY_NAME,
+    DEFAULT_VCARD_VERSION,
+    MAX_CONTACT_NAME_LENGTH,
+    MAX_CONTACT_UID_LENGTH,
+)
 from app.module.contact.model.enums.CardKind import CardKind
 from app.module.contact.model.enums.ContactImportFormat import ContactImportFormat
 from app.utils import errors as err
@@ -34,6 +39,9 @@ class CardContact:  # pylint: disable=too-many-instance-attributes
     uid: str | None = None
     # Opaque public identifier exposed in the API
     key: str | None = None
+    # Name of the contact in its address book: given by the client that created it, else set when the contact is
+    # stored (see ContactSourceDb.insert_contact) - not written by the dict serializers
+    object_name: str | None = None
     db_id: int | None = None
     # UUID key of the parent address book - nullable: set by the source at persistence time
     addressbook_key: str | None = None
@@ -133,6 +141,13 @@ class CardContact:  # pylint: disable=too-many-instance-attributes
         return self.key
 
     @property
+    def require_object_name(self) -> str:
+        """Name of the contact in its address book, guaranteed once the contact has been persisted/loaded."""
+        if self.object_name is None:
+            raise BugException("CardContact.object_name accessed before the contact was persisted")
+        return self.object_name
+
+    @property
     def require_addressbook_key(self) -> str:
         """Parent address book key, guaranteed once the contact has been attached to a book."""
         if self.addressbook_key is None:
@@ -157,7 +172,13 @@ class CardContact:  # pylint: disable=too-many-instance-attributes
         """Run business validations. Raises RequestException on failure.
 
         vCard requires a non-empty FN; apply_defaults guarantees one, so an empty display_name
-        here means the caller bypassed it. (Inline files are validated by the file layer, not here.)
+        here means the caller bypassed it. The UID and the names must fit their columns (ERROR_CONTACT_FIELD_TOO_LONG).
+        (Inline files are validated by the file layer, not here.)
         """
         if not self.display_name:
             raise RequestException(error=err.ERROR_CONTACT_DISPLAY_NAME_REQUIRED)
+        names: tuple[str | None, ...] = (self.display_name, self.first_name, self.last_name, self.organization)
+        if len(self.uid or "") > MAX_CONTACT_UID_LENGTH or any(
+            len(name or "") > MAX_CONTACT_NAME_LENGTH for name in names
+        ):
+            raise RequestException(error=err.ERROR_CONTACT_FIELD_TOO_LONG)

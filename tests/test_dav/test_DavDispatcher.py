@@ -267,3 +267,9 @@ def test_account_named_public_prefix_not_public():
     handler, public = FakePropfindHandler(), FakePublicHandler()
     _dispatch(handler, DavRequest(method="PROPFIND", path="publicity@example.org/"), public_handler=public)
     assert handler.calls and not public.calls
+
+
+def test_collation_not_supported_named_in_body():
+    response = _dispatch(FakePropfindHandler(error=err.ERROR_DAV_COLLATION_NOT_SUPPORTED), DavRequest("PROPFIND", ""))
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert b"<CR:supported-collation />" in response.body
