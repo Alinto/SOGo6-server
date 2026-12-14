@@ -13,6 +13,11 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+import pysequoia
+
+from app.module.mail.crypto.MailCryptoProvider import KeyMaterial
+from app.module.mail.crypto.ProviderPgp import ProviderPgp
+
 NOW = datetime.now(timezone.utc)
 
 
@@ -80,3 +85,15 @@ class Ca:
 def get_test_ca() -> Ca:
     """One CA for the whole test session (RSA generation is slow)."""
     return Ca()
+
+
+def pgp_key(name: str, email_addr: str) -> KeyMaterial:
+    """A new OpenPGP key (Ed25519 + Cv25519) with its private part. SOGo does not generate keys: tests only."""
+    tsk = pysequoia.Tsk.generate(user_id=f"{name} <{email_addr}>", cipher_suite=pysequoia.CipherSuite.Cv25519)
+    return ProviderPgp().load_own_key(str(tsk).encode("utf-8"), "")
+
+
+def pgp_armored(name: str, email_addr: str) -> bytes:
+    """ASCII-armored secret key of a new OpenPGP key, as a user imports it."""
+    tsk = pysequoia.Tsk.generate(user_id=f"{name} <{email_addr}>", cipher_suite=pysequoia.CipherSuite.Cv25519)
+    return str(tsk).encode("utf-8")

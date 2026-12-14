@@ -18,7 +18,7 @@ from app.module.mail.crypto.MailCryptoProvider import (
 from app.module.mail.crypto.ProviderPgp import ProviderPgp
 from app.module.mail.crypto.ProviderSmime import ProviderSmime, MAX_PKCS12_ITERATIONS
 
-from tests.test_module.test_mail.crypto_fixtures import get_test_ca
+from tests.test_module.test_mail.crypto_fixtures import get_test_ca, pgp_key
 
 NOW = datetime.now(timezone.utc)
 SMIME = ProviderSmime()
@@ -228,14 +228,14 @@ def test_smime_decrypt_too_large(bob):
 
 @pytest.fixture(scope="module")
 def pgp_alice():
-    key = PGP.generate_key("Alice", "alice@example.org")
+    key = pgp_key("Alice", "alice@example.org")
     key.trusted = True
     return key
 
 
 @pytest.fixture(scope="module")
 def pgp_bob():
-    return PGP.generate_key("Bob", "bob@example.org")
+    return pgp_key("Bob", "bob@example.org")
 
 
 def _pgp_ctx(sender_keys, from_email="alice@example.org"):
@@ -249,7 +249,7 @@ def _public(key):
     return public
 
 
-def test_pgp_generate_key(pgp_alice):
+def test_pgp_own_key(pgp_alice):
     assert pgp_alice.protocol == "pgp"
     assert pgp_alice.emails == ["alice@example.org"]
     assert "BEGIN PGP PUBLIC KEY BLOCK" in pgp_alice.public_data

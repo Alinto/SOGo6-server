@@ -18,7 +18,7 @@ class InterfaceApiMailKeys:
     Interface for the S/MIME certificates and OpenPGP keys of a user: its own keys (per mail account)
     and the public keys of its correspondents.
 
-    Importing or generating keys and the recipient lookup need the protocol to be enabled for the
+    Importing keys and the recipient lookup need the protocol to be enabled for the
     domain (403 otherwise). Listing, downloading and deleting stay possible to clean up.
     """
 
@@ -52,15 +52,13 @@ class InterfaceApiMailKeys:
             return self.crypto.keys.import_own_key(account_id, PROTOCOL_SMIME, data, password)
         return self._call("import_smime_key", run)
 
-    def import_or_generate_pgp_key(self, account_id: str, key_data: dict) -> tuple[dict, int]:
-        """Import an armored OpenPGP secret key, or generate one, for a mail account."""
+    def import_pgp_key(self, account_id: str, key_data: dict) -> tuple[dict, int]:
+        """Import an armored OpenPGP secret key for a mail account. Keys are made outside SOGo."""
         def run() -> Any:
             self.crypto.check_enabled(PROTOCOL_PGP)
-            if key_data.get("generate"):
-                return self.crypto.keys.generate_pgp_key(account_id)
             return self.crypto.keys.import_own_key(account_id, PROTOCOL_PGP, key_data["armored"].encode("utf-8"),
                                                    key_data.get("passphrase") or "")
-        return self._call("import_or_generate_pgp_key", run)
+        return self._call("import_pgp_key", run)
 
     def download_own_public_key(self, account_id: str, key_hash: str) -> tuple[bytes, str, str] | tuple[dict, int]:
         """

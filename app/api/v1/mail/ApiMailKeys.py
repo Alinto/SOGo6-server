@@ -102,17 +102,14 @@ class ApiMailKeysSmime(MethodView):
 
 @blp.route("/pgp")
 class ApiMailKeysPgp(MethodView):
-    """Import or generate an OpenPGP key."""
+    """Import an OpenPGP key."""
 
     @blp.arguments(PgpKeySchema, example=PgpKeySchema.example(), error_status_code=400)
     @blp.response(200, KeyResponseSchema, example=KeyResponseSchema.example())
     def post(self, key_data: dict, account_id: str) -> ResponseReturnValue:
-        """Import an ASCII-armored secret key (``armored`` + ``passphrase``), or generate one (``generate: true``).
-
-        A generated key is Ed25519 (signature) + Cv25519 (encryption) with the account address as User ID.
-        """
+        """Import an ASCII-armored secret key (``armored`` + ``passphrase``). SOGo does not generate keys."""
         interface: InterfaceApiMailKeys = g.inter
-        return interface.import_or_generate_pgp_key(account_id, key_data)
+        return interface.import_pgp_key(account_id, key_data)
 
 
 @blp.route("/<string:key_hash>/public")

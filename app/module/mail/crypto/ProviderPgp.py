@@ -107,19 +107,6 @@ class ProviderPgp(MailCryptoProvider):
         private = json.dumps({"tsk": str(tsk), "passphrase": password or None}).encode("utf-8")
         return _key_material(tsk.extract_certificate(), private)
 
-    def generate_key(self, name: str, email_addr: str) -> KeyMaterial:
-        """
-        Generate a new key Ed25519 (signature) + Cv25519 (encryption). No RSA: too costly on a server.
-
-        :param name: display name of the user
-        :param email_addr: address of the account
-        :return: the new key, with its private part
-        """
-        user_id = f"{name} <{email_addr}>" if name else f"<{email_addr}>"
-        tsk = pysequoia.Tsk.generate(user_id=user_id, cipher_suite=pysequoia.CipherSuite.Cv25519)
-        private = json.dumps({"tsk": str(tsk), "passphrase": None}).encode("utf-8")
-        return _key_material(tsk.extract_certificate(), private)
-
     def load_public_key(self, data: bytes) -> KeyMaterial:
         if b"PRIVATE KEY BLOCK" in data:
             # Never keep a secret key sent as a contact key
