@@ -122,16 +122,6 @@ class ModuleMailKeys:
         emails += [identity.get("mail", "") for identity in identities if isinstance(identity, dict)]
         return list(dict.fromkeys(e for e in (normalize_email(x) for x in emails) if e))
 
-    def _account_name(self, account_id: str) -> str:
-        if account_id == cs.DEFAULT_IDENTITY_KEY_VALUE:
-            identities = self.user.profile.main_account.get("identities", []) or []
-        else:
-            identities = (self.user.profile.external_accounts or {}).get(account_id, {}).get("identities", []) or []
-        for identity in identities:
-            if isinstance(identity, dict) and identity.get("name"):
-                return str(identity["name"])
-        return getattr(self.user, "cn", "") or ""
-
     @staticmethod
     def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
         """Public view of a row (never the private part)."""
@@ -274,19 +264,6 @@ class ModuleMailKeys:
             raise crypto_error_to_request(e) from e
         email_addr = self._check_own_key(material, account_id)
         return self._insert(material, SCOPE_OWN, "import", account_id, email_addr)
-
-    def generate_pgp_key(self, account_id: str) -> dict[str, Any]:
-        """
-        Generate an OpenPGP key (Ed25519 + Cv25519) for the default address of an account.
-        """
-        account_emails = self.get_account_emails(account_id)
-        if not account_emails:
-            raise RequestException(err.ERROR_CRYPTO_KEY_EMAIL_MISMATCH.m, error=err.ERROR_CRYPTO_KEY_EMAIL_MISMATCH)
-        provider = PROVIDERS[PROTOCOL_PGP]
-        assert isinstance(provider, ProviderPgp)
-        material = provider.generate_key(self._account_name(account_id), account_emails[0])
-        self._check_own_key(material, account_id)
-        return self._insert(material, SCOPE_OWN, "generated", account_id, account_emails[0])
 
     def _get_own_row(self, account_id: str, key_hash: str) -> tuple[Any, ...]:
         rows = self._select(AndCondition(

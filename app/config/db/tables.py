@@ -605,7 +605,7 @@ Key queries:
 # owner: uid of the user owning this row (FK to sogo_user_profiles.uid)
 # domain: sogo domain of the owner, used to limit the lookup of other users' keys
 # scope: "own" (key of the user, with a private part) or "contact" (public key of a correspondent)
-# source: "import" / "generated" for own keys, "manual" / "collected" for contact keys
+# source: "import" for own keys, "manual" / "collected" for contact keys
 # protocol: "smime" or "pgp"
 # account_id: "0" (main account) or hash of the external account, null for contact keys
 # email: main address of the key, lowercase

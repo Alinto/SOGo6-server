@@ -7,12 +7,12 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 
 from app.config.db.tables import COL_MK_PRIVATE_DATA, TABLE_MAIL_KEYS
-from app.module.mail.crypto.ModuleMailKeys import ModuleMailKeys, PROTOCOL_PGP, PROTOCOL_SMIME, PROVIDERS
+from app.module.mail.crypto.ModuleMailKeys import ModuleMailKeys, PROTOCOL_PGP, PROTOCOL_SMIME
 from app.utils import errors as err
 from app.utils.db.Condition import AndCondition, EqualCondition, OrCondition
 from app.utils.exceptions import RequestException
 
-from tests.test_module.test_mail.crypto_fixtures import get_test_ca
+from tests.test_module.test_mail.crypto_fixtures import get_test_ca, pgp_armored
 
 
 AES_KEY = "a-test-master-key-long-enough-0123456789"
@@ -66,6 +66,11 @@ def make_user(uid="alice", mail="alice@example.org", domain="example.org"):
     return user
 
 
+def import_pgp(keys: ModuleMailKeys) -> dict:
+    """Import a new OpenPGP key for the main account of the user of `keys`."""
+    return keys.import_own_key("0", PROTOCOL_PGP, pgp_armored(keys.user.cn, keys.user.mail), "")
+
+
 @pytest.fixture
 def db():
     return FakeSQL()
@@ -111,9 +116,7 @@ def test_import_own_key_errors(db):
 
 def test_duplicate_key_refused(db):
     keys = ModuleMailKeys(db, make_user(), AES_KEY)
-    material = PROVIDERS[PROTOCOL_PGP].generate_key("Alice", "alice@example.org")
-    import json
-    armored = json.loads(material.private_data)["tsk"].encode()
+    armored = pgp_armored("Alice", "alice@example.org")
     keys.import_own_key("0", PROTOCOL_PGP, armored, "")
     with pytest.raises(RequestException) as exc:
         keys.import_own_key("0", PROTOCOL_PGP, armored, "")
@@ -125,20 +128,20 @@ def test_one_protocol_per_account(db):
     keys = ModuleMailKeys(db, make_user(), AES_KEY)
     smime = keys.import_own_key("0", PROTOCOL_SMIME, get_test_ca().p12("alice@example.org"), "secret")
     with pytest.raises(RequestException) as exc:
-        keys.generate_pgp_key("0")
+        import_pgp(keys)
     assert exc.value.error is err.ERROR_CRYPTO_PROTOCOL_CONFLICT
     # A second key of the same protocol is still allowed
     keys.import_own_key("0", PROTOCOL_SMIME, get_test_ca().p12("alice@example.org"), "secret")
     for key in keys.list_own_keys("0"):
         keys.delete_own_key("0", key["hash"], confirm=True)
-    assert keys.generate_pgp_key("0")["protocol"] == PROTOCOL_PGP
+    assert import_pgp(keys)["protocol"] == PROTOCOL_PGP
     assert smime["protocol"] == PROTOCOL_SMIME
 
 
-def test_generate_pgp_key_and_get_signing_key(db):
+def test_import_pgp_key_and_get_signing_key(db):
     keys = ModuleMailKeys(db, make_user(), AES_KEY)
-    created = keys.generate_pgp_key("0")
-    assert created["source"] == "generated"
+    created = import_pgp(keys)
+    assert created["source"] == "import"
     signing = keys.get_signing_key(PROTOCOL_PGP, "0", "alice@example.org")
     assert signing is not None and signing.private_data is not None
     assert keys.get_signing_key(PROTOCOL_PGP, "0", "other@example.org") is None
@@ -148,9 +151,9 @@ def test_generate_pgp_key_and_get_signing_key(db):
 def test_private_key_copied_to_another_row_can_not_be_decrypted(db):
     """AAD = owner + hash + protocol: a private key moved to another user's row is useless."""
     alice_keys = ModuleMailKeys(db, make_user(), AES_KEY)
-    alice_keys.generate_pgp_key("0")
+    import_pgp(alice_keys)
     mallory_keys = ModuleMailKeys(db, make_user(uid="mallory", mail="mallory@example.org"), AES_KEY)
-    mallory_keys.generate_pgp_key("0")
+    import_pgp(mallory_keys)
     alice_row = next(r for r in db.rows if r["owner"] == "alice")
     mallory_row = next(r for r in db.rows if r["owner"] == "mallory")
     mallory_row[COL_MK_PRIVATE_DATA.name] = alice_row[COL_MK_PRIVATE_DATA.name]
@@ -161,7 +164,7 @@ def test_private_key_copied_to_another_row_can_not_be_decrypted(db):
 
 def test_delete_own_key_needs_confirmation(db):
     keys = ModuleMailKeys(db, make_user(), AES_KEY)
-    created = keys.generate_pgp_key("0")
+    created = import_pgp(keys)
     with pytest.raises(RequestException) as exc:
         keys.delete_own_key("0", created["hash"], confirm=False)
     assert exc.value.error is err.ERROR_CRYPTO_CONFIRM_REQUIRED
@@ -171,7 +174,7 @@ def test_delete_own_key_needs_confirmation(db):
 
 
 def test_other_user_can_not_reach_a_key_by_hash(db):
-    created = ModuleMailKeys(db, make_user(), AES_KEY).generate_pgp_key("0")
+    created = import_pgp(ModuleMailKeys(db, make_user(), AES_KEY))
     other = ModuleMailKeys(db, make_user(uid="bob", mail="bob@example.org"), AES_KEY)
     with pytest.raises(RequestException) as exc:
         other.delete_own_key("0", created["hash"], confirm=True)

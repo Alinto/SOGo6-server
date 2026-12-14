@@ -17,11 +17,11 @@ from app.module.mail.ModuleMail import ModuleMail
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
 from app.module.mail.crypto.MailCryptoProvider import SIG_PARTIAL, SIG_VALID
 from app.module.mail.crypto.ModuleMailCrypto import MissingRecipientKeysException, ModuleMailCrypto
-from app.module.mail.crypto.ModuleMailKeys import PROVIDERS, ModuleMailKeys, PROTOCOL_PGP, PROTOCOL_SMIME
+from app.module.mail.crypto.ModuleMailKeys import ModuleMailKeys, PROTOCOL_PGP, PROTOCOL_SMIME
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
-from tests.test_module.test_mail.crypto_fixtures import get_test_ca
+from tests.test_module.test_mail.crypto_fixtures import get_test_ca, pgp_key
 from tests.test_module.test_mail.test_moduleMailKeys import AES_KEY, FakeSQL, make_user
 
 
@@ -76,8 +76,7 @@ def setup():
     for user in (alice, bob):
         keys = ModuleMailKeys(db, user, AES_KEY)
         keys.import_own_key("0", PROTOCOL_SMIME, get_test_ca().p12(user.mail), "secret")
-        pgp_key = PROVIDERS[PROTOCOL_PGP].generate_key(user.mail, user.mail)
-        keys._insert(pgp_key, "own", "generated", "0", user.mail)  # pylint: disable=protected-access
+        keys._insert(pgp_key(user.mail, user.mail), "own", "import", "0", user.mail)  # pylint: disable=protected-access
     return db, alice, bob
 
 

@@ -1,4 +1,4 @@
-from marshmallow import Schema, ValidationError, fields, validate, validates_schema
+from marshmallow import Schema, fields, validate
 from webargs.fields import DelimitedList
 
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
@@ -32,22 +32,15 @@ class ContactKeyImportSchema(Schema):
 
 
 class PgpKeySchema(Schema):
-    """Body of POST /mailboxes/<account_id>/keys/pgp: import an armored secret key, or generate a key."""
-    armored = fields.String(required=False, load_default=None, allow_none=True, validate=validate.Length(max=65536),
+    """Body of POST /mailboxes/<account_id>/keys/pgp: import an armored secret key."""
+    armored = fields.String(required=True, validate=validate.Length(min=1, max=65536),
                             metadata={"description": "ASCII-armored OpenPGP secret key"})
     passphrase = fields.String(required=False, load_default="", metadata={"description": "Passphrase of the secret key"})
-    generate = fields.Boolean(required=False, load_default=False, metadata={"description": "Generate an Ed25519/Cv25519 key for the account address"})
-
-    @validates_schema
-    def validate_one_of(self, data: dict, **_kwargs: dict) -> None:
-        """Either armored or generate."""
-        if bool(data.get("armored")) == bool(data.get("generate")):
-            raise ValidationError("Give either 'armored' or 'generate': true")
 
     @classmethod
     def example(cls) -> dict:
         """Example"""
-        return {"generate": True}
+        return {"armored": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n...", "passphrase": "secret"}
 
 
 class DeleteOwnKeyQuerySchema(Schema):
