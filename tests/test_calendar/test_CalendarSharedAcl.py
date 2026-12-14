@@ -3,6 +3,7 @@
 The calendar itself (update, delete, public link) is owner-only whatever the share grants; events and
 tasks are checked against the level granted on their own visibility class.
 """
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -55,10 +56,10 @@ def _event(visibility=EventVisibility.PUBLIC, component_type=ComponentType.EVENT
     )
 
 
-def _build_module(rights, event=None):
+def _build_module(rights, event=None, source_type=CalendarSourceType.LOCAL):
     """ModuleCalendar where Bob holds ``rights`` on Alice's calendar ``_KEY`` (holding ``event``)."""
     calendar = CalCalendar(key=_KEY, user_uid=_OWNER, name="Alice", color="#000000",
-                           source_type=CalendarSourceType.LOCAL)
+                           source_type=source_type, share_token="secret-token")
     source = MagicMock()
     source.calendar = calendar
     share = MagicMock()
@@ -179,3 +180,94 @@ def test_respond_refused_on_class_without_respond():
     rights = dict(_PUBLIC_ONLY, private="view-all")
     module, _ = _build_module(rights, _event(EventVisibility.PRIVATE))
     _assert_denied(lambda: module.set_attendance_status(_calendar_user(), "evt-key", AttendeeStatus.ACCEPTED, 0))
+
+
+# ========== the public link is the owner's only ==========
+
+def test_public_link_hidden_from_sharee():
+    module, source = _build_module(FULL_MODIFY_RIGHTS)
+    assert module.get_displayed_calendar(_user(_ME), _KEY).share_token is None
+    assert source.calendar.share_token == "secret-token"  # the stored calendar is untouched
+
+
+def test_public_link_kept_for_owner():
+    module, _ = _build_module(FULL_MODIFY_RIGHTS)
+    assert module.get_displayed_calendar(_user(_OWNER), _KEY).share_token == "secret-token"
+
+
+def test_shared_calendars_listing_hides_public_link():
+    module, source = _build_module(_READ_ONLY)
+    module._sources.get_shared_calendars.return_value = [source.calendar]
+    user = _user(_ME)
+    user.folders = {}
+    assert [cal.share_token for cal in module.get_shared_calendars(user)] == [None]
+
+
+# ========== a calendar granting no VIEW is not found ==========
+
+_CREATE_ONLY = {"public": "none", "confidential": "none", "private": "none",
+                "can_create_objects": True, "can_erase_objects": False}
+
+
+def _assert_calendar_not_found(call):
+    with pytest.raises(RequestException) as exc:
+        call()
+    assert exc.value.error == err.ERROR_CALENDAR_NOT_FOUND
+
+
+def test_get_calendar_without_view_is_not_found():
+    module, _ = _build_module(_CREATE_ONLY)
+    _assert_calendar_not_found(lambda: module.get_displayed_calendar(_user(_ME), _KEY))
+
+
+def test_sync_and_sync_status_without_view_are_not_found():
+    module, _ = _build_module(_CREATE_ONLY, source_type=CalendarSourceType.ICS)
+    module._agent = MagicMock()
+    _assert_calendar_not_found(lambda: module.get_sync_status(_user(_ME), _KEY))
+    _assert_calendar_not_found(lambda: module.enqueue_sync(_user(_ME), _KEY))
+    module._agent.enqueue.assert_not_called()
+
+
+def test_sync_status_with_view_is_returned():
+    module, _ = _build_module(_READ_ONLY, source_type=CalendarSourceType.ICS)
+    assert module.get_sync_status(_user(_ME), _KEY) is not None
+
+
+# ========== export follows the level of each event's class ==========
+
+def test_export_filters_and_masks_per_class():
+    module, source = _build_module(_PUBLIC_ONLY)
+    public = replace(_event(EventVisibility.PUBLIC), uid="pub@example.com", key="pub", title="Public talk")
+    confidential = replace(_event(EventVisibility.CONFIDENTIAL), uid="conf@example.com", key="conf",
+                           title="Confidential deal")
+    private = replace(_event(EventVisibility.PRIVATE), uid="priv@example.com", key="priv", title="Private visit")
+    source.get_all_events.return_value = [public, confidential, private]
+    source.get_all_tasks.return_value = []
+    ics = module.serialize_to_ics(_user(_ME), _KEY)
+    assert "Public talk" in ics
+    assert "Confidential deal" not in ics and "SUMMARY:Busy" in ics
+    assert "Private visit" not in ics and "priv@example.com" not in ics
+
+
+# ========== a user cannot delete what they cannot see ==========
+
+def test_delete_event_on_hidden_class_is_not_found():
+    module, source = _build_module(_PUBLIC_ONLY, _event(EventVisibility.PRIVATE))
+    with pytest.raises(RequestException) as exc:
+        module.delete_event(_calendar_user(), "evt-key")
+    assert exc.value.error == err.ERROR_CALENDAR_EVENT_NOT_FOUND
+    source.delete_event.assert_not_called()
+
+
+def test_delete_task_on_hidden_class_is_not_found():
+    module, source = _build_module(_PUBLIC_ONLY, _event(EventVisibility.PRIVATE, ComponentType.TASK))
+    with pytest.raises(RequestException) as exc:
+        module.delete_task(_calendar_user(), "evt-key")
+    assert exc.value.error == err.ERROR_CALENDAR_TASK_NOT_FOUND
+    source.delete_event.assert_not_called()
+
+
+def test_delete_task_on_visible_class_with_erase_right():
+    module, source = _build_module(_PUBLIC_ONLY, _event(EventVisibility.PUBLIC, ComponentType.TASK))
+    module.delete_task(_calendar_user(), "evt-key")
+    source.delete_event.assert_called_once_with("evt@example.com")
