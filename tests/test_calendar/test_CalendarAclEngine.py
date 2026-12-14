@@ -429,3 +429,21 @@ def test_level_for_visibility_private():
 def test_level_for_visibility_undefined_defaults_to_public():
     perms = _perms(public=CalendarShareLevel.VIEW_DATETIME)
     assert perms.level_for_visibility(EventVisibility.UNDEFINED) == CalendarShareLevel.VIEW_DATETIME
+
+
+# ========== event-level checks use the event's visibility class ==========
+
+def test_check_permission_with_event_uses_event_class_not_best_class():
+    engine = CalendarAclEngine()
+    perms = _perms(public=CalendarShareLevel.MODIFY, private=CalendarShareLevel.VIEW_ALL)
+    engine.check_permission(perms, CalendarPermissionAction.MODIFY, event=_make_event(EventVisibility.PUBLIC))
+    with pytest.raises(RequestException):
+        engine.check_permission(perms, CalendarPermissionAction.MODIFY, event=_make_event(EventVisibility.PRIVATE))
+    with pytest.raises(RequestException):
+        engine.check_permission(perms, CalendarPermissionAction.RESPOND, event=_make_event(EventVisibility.PRIVATE))
+
+
+def test_check_permission_without_event_keeps_best_class():
+    engine = CalendarAclEngine()
+    perms = _perms(public=CalendarShareLevel.NONE, private=CalendarShareLevel.MODIFY)
+    engine.check_permission(perms, CalendarPermissionAction.MODIFY)

@@ -29,7 +29,7 @@ def _build_interface(subs=None):
     inter.module.get_all_calendars.return_value = []
     inter.module.get_calendar_share.return_value = []
     inter.module.get_calendar.return_value.calendar = _cal("k")
-    inter.module.with_personal_name.side_effect = ModuleCalendar.with_personal_name
+    inter.module.with_personal_settings.side_effect = ModuleCalendar.with_personal_settings
     inter._calendar_serializer = CalCalendarSerializerDict()
     inter._calendars_serializer = CalCalendarsSerializerList()
     inter._events_serializer = MagicMock(serialize=MagicMock(return_value=[]))

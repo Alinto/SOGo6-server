@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from app.auth.User import User
     from app.utils.db.Table import Column
 
+# Personal settings a user may set on a subscribed shared resource (folders.<RESOURCE>.SUBS.{key}).
+_FOLDER_PERSONAL_SETTINGS: frozenset[str] = frozenset({"name", "color"})
+
 
 class ModuleUserProfile:
     """
@@ -343,22 +346,24 @@ class ModuleUserProfile:
         self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, current_folders)
         return current_folders
 
-    def update_folder_name(self, uid: str, resource: str, folder_id: str, name: str, owner_key: str = "SUBS") -> dict:
+    def update_folder_personal_settings(self, uid: str, resource: str, folder_id: str, settings: dict,
+                                        owner_key: str = "SUBS") -> dict:
         """
-        Set the user's own name for a folder key of the given owner section (a subscribed shared resource).
+        Set the user's own settings (e.g. name, color) for a folder key of the given owner section
+        (a subscribed shared resource).
 
-        The name lives only in this user's folders column: the shared resource itself, its owner and its
-        other subscribers are left untouched. A bare boolean entry (legacy format) is turned into
-        ``{"display": <that boolean>, "name": name}``.
+        The settings live only in this user's folders column: the shared resource itself, its owner and
+        its other subscribers are left untouched. Each given setting is merged into the entry; a bare
+        boolean entry (legacy format) is first turned into ``{"display": <that boolean>}``.
 
         :param uid: User unique identifier
         :type uid: str
         :param resource: Resource type - "CALENDAR" or "ADDRESSBOOKS"
         :type resource: str
-        :param folder_id: Unique id of the folder to rename
+        :param folder_id: Unique id of the folder to personalize
         :type folder_id: str
-        :param name: New name for the folder, for this user only
-        :type name: str
+        :param settings: Personal settings to store for this user only, e.g. ``{"name": ..., "color": ...}``
+        :type settings: dict
         :param owner_key: Owner section key holding folder_id, "SUBS" by default
         :type owner_key: str
         :return: The updated folders dictionary
@@ -366,8 +371,8 @@ class ModuleUserProfile:
         :raises RequestException: If user profile not found or folder_id not found in that section
         :raises AggravatedException: If multiple user profiles found
         """
-        logger_user_profile.debug("Updating folder name for uid: %s, resource: %s, owner_key: %s, id: %s",
-                                  uid, resource, owner_key, folder_id)
+        logger_user_profile.debug("Updating folder settings %s for uid: %s, resource: %s, owner_key: %s, id: %s",
+                                  list(settings), uid, resource, owner_key, folder_id)
 
         current_folders = self._get_user_column(uid, tbl.COL_USER_FOLDERS)
         section: dict = current_folders.get(resource, {}).get(owner_key, {})
@@ -377,10 +382,9 @@ class ModuleUserProfile:
                                       uid, resource, owner_key, folder_id)
             raise RequestException(err.ERROR_FOLDER_KEY_NOT_FOUND.m, err.ERROR_FOLDER_KEY_NOT_FOUND)
 
-        if isinstance(section[folder_id], dict):
-            section[folder_id]["name"] = name
-        else:
-            section[folder_id] = {"display": bool(section[folder_id]), "name": name}
+        if not isinstance(section[folder_id], dict):
+            section[folder_id] = {"display": bool(section[folder_id])}
+        section[folder_id].update(settings)
 
         self._update_user_column(uid, tbl.COL_USER_FOLDERS.name, current_folders)
         return current_folders
@@ -852,19 +856,23 @@ class ModuleUserProfile:
         return self._get_user_column(uid, tbl.COL_USER_FOLDERS)
 
     @staticmethod
-    def strip_folders_names(folders: dict) -> dict:
+    def strip_folders_personal_settings(folders: dict) -> dict:
         """
-        Return a copy of the folders structure without the personal ``name`` of its entries
+        Return a copy of the folders structure without the personal settings (``name``, ``color``) of its entries
+
+        Those settings are served on the shared resource itself (calendar / address book endpoints),
+        not through the folders preferences.
 
         :param folders: Folders dictionary containing CALENDAR and ADDRESSBOOKS structure
         :type folders: dict
-        :return: Same structure where each entry only keeps its display toggle (and any other field but ``name``)
+        :return: Same structure where each entry only keeps its display toggle (and any other non personal field)
         :rtype: dict
         """
         return {
             resource: {
                 owner_key: {
-                    folder_id: {k: v for k, v in entry.items() if k != "name"} if isinstance(entry, dict) else entry
+                    folder_id: {k: v for k, v in entry.items() if k not in _FOLDER_PERSONAL_SETTINGS}
+                    if isinstance(entry, dict) else entry
                     for folder_id, entry in entries.items()
                 }
                 for owner_key, entries in sections.items()

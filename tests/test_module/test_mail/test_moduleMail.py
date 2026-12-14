@@ -42,6 +42,7 @@ class FakeClientMailServer:
         self.fetch_mail_raw_result = 'Subject: Test\r\n\r\nBody'
         self.get_acl_result = [('user1@example.com', {'userCanViewFolder': 1})]
         self.get_acl_raw_result = [('user1@example.com', 'lr')]
+        self.folder_owned = True   # False = the folder was shared with the user (other users namespace)
 
         # Call tracking
         self.create_folder_calls = []
@@ -65,6 +66,9 @@ class FakeClientMailServer:
 
     def get_one_folder(self, folder_path):
         return self.get_one_folder_result
+
+    def is_folder_owned(self, folder_path):
+        return self.folder_owned
 
     def get_folder_with_subfolders(self, folder_path, include_subfolders=True):
         """Return the given folder path, optionally followed by the paths of all its subfolders.
@@ -465,6 +469,18 @@ def test_delete_folder_with_client_error(monkeypatch):
 
     with pytest.raises(RequestException, match="Folder not found"):
         module.delete_folder(ACCOUNT_ID, "NonExistent")
+
+
+def test_delete_folder_shared_with_user_is_refused(monkeypatch):
+    """A folder shared with the user is never deleted, whatever its IMAP ACL grants."""
+    module, fake_client = _make_module(monkeypatch)
+    fake_client.folder_owned = False
+
+    with pytest.raises(RequestException) as exc:
+        module.delete_folder(ACCOUNT_ID, "Other Users/bob/Projects")
+
+    assert exc.value.error == err.ERROR_FOLDER_NOT_OWNER
+    assert not fake_client.delete_folder_calls
 
 
 # ========== Tests for get_folder_mails ==========

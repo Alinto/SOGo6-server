@@ -203,22 +203,23 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
     def update_calendar(self, key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """Update an existing calendar.
 
-        On a calendar shared with the user, ``name`` is the user's own name for it: ModuleUserProfile
-        stores it in folders.CALENDAR.SUBS, the calendar row (seen by its owner and the other
-        subscribers) is not renamed. The other fields still go to the calendar row through ModuleCalendar.
+        Only the owner changes the calendar row. On a calendar shared with the user, ``name`` and
+        ``color`` are the user's own settings for it: ModuleUserProfile stores them in
+        folders.CALENDAR.SUBS, the calendar row (seen by its owner and the other subscribers) is left
+        untouched, and the other fields are ignored (see ModuleCalendar.split_personal_update).
         """
         try:
             source: CalendarSource = self.module.get_calendar(self.user, key)
-            shared_update, personal_name = self.module.split_personal_update(self.user, source.calendar, body)
-            if personal_name is not None:
-                self.user.profile.folders = self._user_module.update_folder_name(
-                    self.user.uid, "CALENDAR", key, personal_name, owner_key="SUBS",
-                )
+            owner_update, personal = self.module.split_personal_update(self.user, source.calendar, body)
             updated: CalCalendar = source.calendar
-            if shared_update:
-                merged: CalCalendar = self._calendar_deserializer.deserialize_with_update(source.calendar, shared_update)
+            if owner_update:
+                merged: CalCalendar = self._calendar_deserializer.deserialize_with_update(source.calendar, owner_update)
                 updated = self.module.update_calendar(self.user, key, merged)
-            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_name(self.user, updated)))
+            if personal:
+                self.user.profile.folders = self._user_module.update_folder_personal_settings(
+                    self.user.uid, "CALENDAR", key, personal, owner_key="SUBS",
+                )
+            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_settings(self.user, updated)))
         except RequestException as ex:
             logger_api.error("update_calendar failed for user %s key %s: %s", self.user.uid, key, ex)
             return create_api_base_response(None, ex.error)
@@ -458,7 +459,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
 
         ModuleCalendar checks the right, ModuleUserProfile owns folders.CALENDAR.SUBS.
         Subscribing requires VIEW and stores ``{"display": true, "name": <calendar name>}``; an existing
-        subscription keeps its display toggle and the user's own name.
+        subscription keeps its display toggle and the user's own name and color.
         Unsubscribing has no access check, so a subscription whose share was revoked can still
         be cleaned up. Neither touches the ACL: a subscription grants nothing.
 
@@ -472,7 +473,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             calendar: CalCalendar = self.module.require_subscribable(self.user, key)
             self._user_module.add_folder_key(self.user.uid, "CALENDAR", key, owner_key="SUBS", keep_existing=True,
                                              value={"display": True, "name": calendar.name})
-            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_name(self.user, calendar)))
+            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_settings(self.user, calendar)))
         except RequestException as ex:
             logger_api.error("set_calendar_subscription failed for user %s key %s: %s", self.user.uid, key, ex)
             return create_api_base_response(None, ex.error)

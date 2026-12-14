@@ -254,14 +254,18 @@ class ModuleMail:
 
         If the folder is NOT within Trash, it will be moved to Trash (along with subfolders).
         If the folder IS within Trash, it will be permanently deleted (along with subfolders).
+        Owner-only, like renaming: a folder shared with the user is never deleted through SOGo, even
+        when its IMAP ACL grants the "x" right.
 
         :param folder_path: The name of the folder to delete.
         :type folder_path: str
         :return: A dict with deletion status
         :rtype: dict[str, Any]
-        :raises RequestException: If validation or manager operations fail
+        :raises RequestException: ERROR_FOLDER_NOT_OWNER if the folder was shared with the user,
+            or if validation or manager operations fail
         """
         client = self._open_client_for(account_id)
+        self._get_owned_folder(client, folder_path)
         client.delete_folder(folder_path, do_children)
 
     def expunge_folder(self, account_id:str, folder_path: str, do_subfolders: bool = True) -> dict[str, int]:

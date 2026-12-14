@@ -82,8 +82,9 @@ class CalendarAclEngine:
                          event: CalEvent | None = None, calendar_user: CalendarUser | None = None) -> None:
         """Raise ERROR_CALENDAR_ACCESS_DENIED if the action is not allowed.
 
-        For VIEW/RESPOND/MODIFY, the action is allowed if ANY visibility class has a sufficient level.
-        For CREATE/DELETE, the dedicated flags are checked.
+        For VIEW/RESPOND/MODIFY, the level checked is the one of the event's visibility class when
+        ``event`` is given (an event-level action), or the best level of ANY class otherwise (a
+        calendar-level action). For CREATE/DELETE, the dedicated flags are checked.
 
         MODIFY_IF_ORG is conditional: it satisfies a MODIFY check only when ``event`` and
         ``calendar_user`` are provided and the acting user is the event's ORGANIZER. Event-level
@@ -96,18 +97,18 @@ class CalendarAclEngine:
         if permissions is None:
             raise BugException("check_permission called before permissions were resolved")
         if action == CalendarPermissionAction.VIEW:
-            if not self._any_level_at_least(permissions, CalendarShareLevel.VIEW_DATETIME):
+            if not self._level_at_least(permissions, CalendarShareLevel.VIEW_DATETIME, event):
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
         elif action == CalendarPermissionAction.RESPOND:
-            if not self._any_level_at_least(permissions, CalendarShareLevel.RESPOND):
+            if not self._level_at_least(permissions, CalendarShareLevel.RESPOND, event):
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
         elif action == CalendarPermissionAction.MODIFY:
-            has_full_modify: bool = self._any_level_at_least(permissions, CalendarShareLevel.MODIFY)
+            has_full_modify: bool = self._level_at_least(permissions, CalendarShareLevel.MODIFY, event)
             # MODIFY_IF_ORG only grants MODIFY with an event context where the acting user is the
             # organizer; without that context (calendar-level checks) it is never enough.
             has_conditional_modify: bool = (
                 event is not None and calendar_user is not None
-                and self._any_level_at_least(permissions, CalendarShareLevel.MODIFY_IF_ORG)
+                and self._level_at_least(permissions, CalendarShareLevel.MODIFY_IF_ORG, event)
                 and event.is_organized_by(calendar_user.user.mail)
             )
             if not has_full_modify and not has_conditional_modify:
@@ -193,6 +194,16 @@ class CalendarAclEngine:
             can_create=False,
             can_delete=permissions.can_delete,
         )
+
+    @staticmethod
+    def _level_at_least(permissions: CalendarPermissions, minimum: CalendarShareLevel, event: CalEvent | None) -> bool:
+        """Return True if the level of the event's visibility class is >= minimum.
+
+        Without an event (a calendar-level check), the best level of any class counts instead.
+        """
+        if event is not None:
+            return permissions.level_for_visibility(event.visibility) >= minimum
+        return CalendarAclEngine._any_level_at_least(permissions, minimum)
 
     @staticmethod
     def _any_level_at_least(permissions: CalendarPermissions, minimum: CalendarShareLevel) -> bool:

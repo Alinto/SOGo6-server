@@ -141,18 +141,19 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
     def update_addressbook(self, key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """Apply partial updates to an address book (mutable fields only).
 
-        On a book shared with the user, ``name`` is the user's own name for it: ModuleUserProfile
-        stores it in folders.ADDRESSBOOKS.SUBS, the book row (seen by its owner and the other
-        subscribers) is not renamed. Any other field stays owner-only (ModuleContact refuses it).
+        Only the owner changes the book row. On a book shared with the user, ``name`` is the user's
+        own name for it: ModuleUserProfile stores it in folders.ADDRESSBOOKS.SUBS, the book row (seen
+        by its owner and the other subscribers) is not renamed, and the other fields are ignored
+        (see ModuleContact.split_personal_update).
         """
         try:
             book: CardAddressBook = self.module.get_addressbook(self.user, key).addressbook
-            shared_update, personal_name = self.module.split_personal_update(self.user, book, body)
-            if shared_update:
-                book = self.module.update_addressbook(self.user, key, shared_update)
-            if personal_name is not None:
-                self.user.profile.folders = self._user_module.update_folder_name(
-                    self.user.uid, "ADDRESSBOOKS", key, personal_name, owner_key="SUBS",
+            owner_update, personal = self.module.split_personal_update(self.user, book, body)
+            if owner_update:
+                book = self.module.update_addressbook(self.user, key, owner_update)
+            if personal:
+                self.user.profile.folders = self._user_module.update_folder_personal_settings(
+                    self.user.uid, "ADDRESSBOOKS", key, personal, owner_key="SUBS",
                 )
             return create_api_base_response(self._addressbook_serializer.serialize(self.module.with_personal_name(self.user, book)))
         except RequestException as ex:
