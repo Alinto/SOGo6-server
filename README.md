@@ -33,7 +33,7 @@ You can find our documentation online [here](https://www.sogo.nu/files/docs/v6)
 
 ## Prerequisites
 
-- **Python** ≥ 3.10 (Also we're only developing on Python 3.15, this requirement only comes from our external modules' own requirements)
+- **Python** ≥ 3.13 (we develop on Python 3.15; CI tests 3.13 and 3.15)
 - [**Poetry**](https://python-poetry.org/): ≥ 2.0 (was tested with 2.4) : Python packaging and dependency management
 
 Some of our Python modules also need C Libraries to be installed before them:
