@@ -4,6 +4,7 @@ End-to-end runs of the SOGo 5 configuration migration: scopes, domains, defaults
 
 import copy
 import json
+import plistlib
 import stat
 
 import pytest
@@ -15,7 +16,7 @@ from app.config.settings.DomainSettings import get_all_domain_schemas
 from app.config.settings.UserSettings import get_all_user_settings_schema
 from app.config.settings.ProcessSetting import ProcessSetting
 from app.utils.dict import merge_patch
-from tests.test_scripts.helpers import FIXTURES, migrate
+from tests.test_scripts.helpers import FIXTURES, Result, migrate
 
 
 @pytest.fixture(name="multi")
@@ -294,3 +295,75 @@ def test_redis_question_has_no_hint(tmp_path):
     )
     (redis,) = [q for q in migration.process_questions() if q.target == "SOGO_P_REDIS_URL"]
     assert redis.hint == ""
+
+
+def to_xml_plist(value) -> bytes:
+    """The parsed OpenStep fixture written back as an Apple XML plist."""
+    return plistlib.dumps(value, fmt=plistlib.FMT_XML, sort_keys=False)
+
+
+def test_xml_config_gives_the_same_result(tmp_path, multi):
+    """The multi-domain fixture written as XML: same settings files, same report except the line numbers."""
+    root, _, _ = mig.parse_plist_file(FIXTURES / "multi_domain.conf")
+    xml_dir = tmp_path / "xml"
+    xml_dir.mkdir()
+    (xml_dir / "sogo.conf").write_bytes(to_xml_plist(root))
+    args = [
+        "--config",
+        str(xml_dir / "sogo.conf"),
+        "--out",
+        str(xml_dir / "out"),
+        "--non-interactive",
+        "--files-root",
+        str(FIXTURES / "files"),
+        "--answers",
+        str(tmp_path / "answers.json"),
+        "--openid-redirect",
+        "https://mail.acme.com/",
+    ]
+    assert mig.main(args) == 0
+    xml = Result(0, xml_dir / "out")
+    assert xml.domain == multi.domain
+    assert xml.users == multi.users
+    for name in ("acme.com", "others.org"):
+        assert xml.domain_file(name) == multi.domain_file(name)
+
+    def summary(result):
+        return sorted((e["key"], e["scope"], e["category"], e["note"]) for e in result.report["entries"])
+
+    assert summary(xml) == summary(multi)
+    lines = [e["line"] for e in xml.report["entries"] if e["key"] == "SOGoLanguage" and e["line"]]
+    assert lines and all(line.startswith(f"{xml_dir}/sogo.conf:") for line in lines)
+
+
+def test_xml_typed_values(tmp_path):
+    conf = tmp_path / "sogo.conf"
+    conf.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>SOGoMaximumFailedLoginCount</key><integer>5</integer>
+  <key>SOGoVacationEnabled</key><true/>
+  <key>SOGoMailAuxiliaryUserAccountsEnabled</key><true/>
+  <key>SOGoMailCustomFromEnabled</key><false/>
+  <key>SOGoSoftQuotaRatio</key><real>0.9</real>
+  <key>SOGoDayStartTime</key><integer>8</integer>
+  <key>NGImap4ConnectionTimeout</key><integer>45</integer>
+  <key>SOGoGlobalAddressBookFirstEntries</key>
+  <key>SOGoDisableSharing</key><array><string>Mail</string></array>
+</dict></plist>""",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    assert mig.main(["--config", str(conf), "--out", str(out), "--non-interactive"]) == 0
+    result = Result(0, out)
+    assert result.setting("SOGO_D_LOGIN_CHECK_MAX_ATTEMPT") == 5
+    assert result.setting("SOGO_D_VACATION_ENABLED") is True
+    assert result.setting("SOGO_D_ALLOW_EXT_MAIL_ACCOUNT") is True
+    assert result.setting("SOGO_D_IDENTITIES_CUSTOM_FROM_ENABLED") is False
+    assert result.setting("SOGO_D_SOFT_EMAIL_QUOTA") == 9000
+    assert result.setting("SOGO_U_WORKDAY_START_TIME") == "08:00"
+    assert result.setting("SOGO_D_IMAP_TIMEOUT") == 45
+    assert result.setting("SOGO_D_FOLDER_DISABLE_SHARING") == ["mail"]
+    (entry,) = result.entries("SOGoGlobalAddressBookFirstEntries")
+    assert (entry["category"], entry["line"]) == ("DROPPED", f"{conf}:10")
+    assert result.entries("SOGoMaximumFailedLoginCount")[0]["line"] == f"{conf}:3"

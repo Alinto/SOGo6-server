@@ -9,9 +9,10 @@ Python standard library only (Python >= 3.9), so it can run on the SOGo 5 host. 
 sogo5_config_migrate.py, paramsEquivalence.py (the rule table), sogo6_schema.json (SOGo 6 schemas snapshot) and
 sogo5_known_keys.txt (optional).
 
-Stages: parse the plist -> rename legacy keys -> resolve the SOGo 5 scopes (top level, domains,
-SOGoLoginTypeByDomain) -> transform with the rule table -> questions to the admin -> SOGo 5 defaults policy ->
-diff each domain against the default domain -> validate against the SOGo 6 schemas -> write files and report.
+Stages: parse the plist (OpenStep text or Apple XML) -> rename legacy keys -> resolve the SOGo 5 scopes
+(top level, domains, SOGoLoginTypeByDomain) -> transform with the rule table -> questions to the admin ->
+SOGo 5 defaults policy -> diff each domain against the default domain -> validate against the SOGo 6 schemas ->
+write files and report.
 
 It only reads its inputs and writes files: it never connects to LDAP, SQL, IMAP or a running SOGo 6.
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import copy
 import difflib
 import getpass
@@ -29,6 +31,7 @@ import os
 import re
 import secrets
 import sys
+import xml.parsers.expat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -48,7 +51,7 @@ class InputError(Exception):
 
 
 ###########################################################################################################
-# Stage 1: OpenStep / GNUstep plist parser
+# Stage 1: plist parsers (OpenStep / GNUstep text, Apple XML)
 ###########################################################################################################
 
 
@@ -246,14 +249,153 @@ class PlistParser:
         return PlistData(bytes.fromhex(hex_text))
 
 
+class XmlPlistParser:
+    """
+    Parser for the Apple XML plist format, also accepted by GNUstep dictionaryWithContentsOfFile:.
+    Built on expat (not plistlib) to keep the source line of each key. Same output as PlistParser.
+    """
+
+    LEAVES = ("key", "string", "integer", "real", "date", "data")
+
+    def __init__(self, data: bytes, filename: str) -> None:
+        self.data = data
+        self.filename = filename
+        self.warnings: List[str] = []
+        self.empty: List[Tuple[str, str]] = []
+        # frames: [container, pending key, line of the pending key]
+        self.stack: List[List[Any]] = []
+        self.root: Optional[PDict] = None
+        self.text: List[str] = []
+        self.leaf_line = ""
+        self.expat = xml.parsers.expat.ParserCreate()
+
+    def where(self) -> str:
+        return f"{self.filename}:{self.expat.CurrentLineNumber}"
+
+    def error(self, text: str) -> InputError:
+        return InputError(
+            f"{self.filename}:{self.expat.CurrentLineNumber}:{self.expat.CurrentColumnNumber + 1}: {text}"
+        )
+
+    def parse(self) -> PDict:
+        self.expat.StartElementHandler = self.start
+        self.expat.EndElementHandler = self.end
+        self.expat.CharacterDataHandler = self.characters
+        try:
+            self.expat.Parse(self.data, True)
+        except xml.parsers.expat.ExpatError as exc:
+            raise InputError(f"{self.filename}:{exc.lineno}:{exc.offset + 1}: XML error: {exc}") from exc
+        if self.root is None:
+            raise InputError(f"{self.filename}: no <dict> in the XML plist")
+        return self.root
+
+    def start(self, name: str, _attrs: Dict[str, str]) -> None:
+        if name == "plist":
+            return
+        if name == "dict":
+            self.stack.append([PDict(), None, ""])
+        elif name == "array":
+            self.stack.append([[], None, ""])
+        elif name in self.LEAVES:
+            self.text = []
+            self.leaf_line = self.where()
+        elif name not in ("true", "false"):
+            raise self.error(f"unknown element <{name}>")
+
+    def characters(self, text: str) -> None:
+        self.text.append(text)
+
+    def end(self, name: str) -> None:
+        if name == "plist":
+            return
+        if name in ("dict", "array"):
+            container, pending, pending_line = self.stack.pop()
+            if pending is not None:
+                # <key> without value: dropped, as "key = ;" in the OpenStep format
+                self.empty.append((pending, pending_line))
+            self.add(container)
+            return
+        text = "".join(self.text)
+        self.text = []
+        if name == "key":
+            if not self.stack or not isinstance(self.stack[-1][0], dict):
+                raise self.error("<key> outside a <dict>")
+            frame = self.stack[-1]
+            if frame[1] is not None:
+                self.empty.append((frame[1], frame[2]))
+            frame[1], frame[2] = text, self.leaf_line
+            return
+        self.add(self.leaf(name, text))
+
+    def leaf(self, name: str, text: str) -> Any:
+        try:
+            if name == "true":
+                return True
+            if name == "false":
+                return False
+            if name == "integer":
+                return int(text.strip())
+            if name == "real":
+                return float(text.strip())
+            if name == "date":
+                return PlistDate(text.strip())
+            if name == "data":
+                return PlistData(base64.b64decode("".join(text.split()), validate=True))
+        except (ValueError, binascii.Error) as exc:
+            raise self.error(f"bad <{name}> value {text.strip()!r}") from exc
+        return text
+
+    def add(self, value: Any) -> None:
+        if not self.stack:
+            if not isinstance(value, PDict):
+                raise self.error("the root must be a <dict>")
+            self.root = value
+            return
+        frame = self.stack[-1]
+        container = frame[0]
+        if isinstance(container, list):
+            container.append(value)
+            return
+        key, line = frame[1], frame[2]
+        if key is None:
+            raise self.error("value without <key> in a <dict>")
+        if key in container:
+            self.warnings.append(f"duplicate key {key!r} at {container.lines[key]} and {line}: the last one wins")
+        container[key] = value
+        container.lines[key] = line
+        frame[1], frame[2] = None, ""
+
+
+def plist_format(data: bytes) -> str:
+    """openstep, xml or binary, detected from the content as GNUstep does."""
+    if data.startswith(b"bplist"):
+        return "binary"
+    head = data.lstrip(b"\xef\xbb\xbf \t\r\n")
+    return "xml" if head.startswith((b"<?xml", b"<!DOCTYPE", b"<plist")) else "openstep"
+
+
 def parse_plist_file(path: Path) -> Tuple[PDict, List[str], List[Tuple[str, str]]]:
-    """Parse one plist file. Returns the root dictionary, the parser warnings and the keys without value."""
+    """
+    Parse one plist file (OpenStep text or Apple XML). Returns the root dictionary, the parser warnings
+    and the keys without value. An empty file is skipped with a warning, as SOGo 5 does.
+    """
     try:
-        text = path.read_text(encoding="utf-8")
+        data = path.read_bytes()
     except OSError as exc:
         raise InputError(f"cannot read {path}: {exc}") from exc
+    if not data:
+        # SOGoSystemDefaults.m: "Empty file: ... Skipping"
+        return PDict(), [f"{path}: empty file, skipped (as SOGo 5 does)"], []
+    fmt = plist_format(data)
+    if fmt == "binary":
+        raise InputError(f"{path}: binary plist not supported, convert it to XML first (plistutil -f xml)")
+    if fmt == "xml":
+        xml_parser = XmlPlistParser(data, str(path))
+        return xml_parser.parse(), xml_parser.warnings, xml_parser.empty
+    try:
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
-        text = path.read_text(encoding="latin-1")
+        text = data.decode("latin-1")
     parser = PlistParser(text, str(path))
     return parser.parse(), parser.warnings, parser.empty
 

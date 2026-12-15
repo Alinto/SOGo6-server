@@ -224,3 +224,124 @@ def test_key_without_value_is_dropped():
         ("C", "test.conf:4"),
         ("D", "test.conf:5"),
     ]
+
+
+# ---------------------------------------------------------------------------------------------- Apple XML plist
+
+XML_HEAD = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+)
+
+
+def parse_xml(body: str):
+    parser = mig.XmlPlistParser((XML_HEAD + body).encode("utf-8"), "test.conf")
+    return parser, parser.parse()
+
+
+def test_xml_all_elements_and_lines():
+    _, root = parse_xml("""<plist version="1.0">
+<dict>
+  <!-- comment -->
+  <key>Str</key><string>a &amp; b é</string>
+  <key>Int</key>
+  <integer> 12 </integer>
+  <key>Real</key><real>1.5</real>
+  <key>Yes</key><true/>
+  <key>No</key><false/>
+  <key>Date</key><date>2024-01-01T10:00:00Z</date>
+  <key>Data</key><data>D71+</data>
+  <key>Empty</key><string></string>
+  <key>Array</key>
+  <array><string>one</string><array><integer>2</integer></array><dict/></array>
+  <key>Dict</key>
+  <dict>
+    <key>a</key><string>1</string>
+  </dict>
+</dict>
+</plist>""")
+    assert root == {
+        "Str": "a & b é",
+        "Int": 12,
+        "Real": 1.5,
+        "Yes": True,
+        "No": False,
+        "Date": mig.PlistDate("2024-01-01T10:00:00Z"),
+        "Data": mig.PlistData(bytes.fromhex("0fbd7e")),
+        "Empty": "",
+        "Array": ["one", [2], {}],
+        "Dict": {"a": "1"},
+    }
+    assert isinstance(root, mig.PDict) and isinstance(root["Dict"], mig.PDict)
+    assert root.lines["Str"] == "test.conf:6"
+    assert root.lines["Int"] == "test.conf:7"
+    assert root.lines["Dict"] == "test.conf:17"
+    assert root["Dict"].lines["a"] == "test.conf:19"
+
+
+def test_xml_without_plist_wrapper_and_duplicates():
+    parser, root = parse_xml("<dict>\n<key>A</key><string>1</string>\n<key>A</key><string>2</string>\n</dict>")
+    assert root == {"A": "2"}
+    assert parser.warnings == ["duplicate key 'A' at test.conf:4 and test.conf:5: the last one wins"]
+
+
+def test_xml_key_without_value_is_dropped():
+    parser, root = parse_xml("<dict>\n<key>A</key>\n<key>B</key><string>1</string>\n<key>C</key>\n</dict>")
+    assert root == {"B": "1"}
+    assert parser.empty == [("A", "test.conf:4"), ("C", "test.conf:6")]
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("<dict><key>A</key><string>1</string>", "XML error"),
+        ("<array><string>1</string></array>", "the root must be a <dict>"),
+        ("<dict><key>A</key><integer>ten</integer></dict>", "bad <integer> value 'ten'"),
+        ("<dict><key>A</key><data>!!</data></dict>", "bad <data> value"),
+        ("<dict><string>1</string></dict>", "value without <key> in a <dict>"),
+        ("<dict><key>A</key><blob/></dict>", "unknown element <blob>"),
+        ("<array><key>A</key></array>", "<key> outside a <dict>"),
+        ("<plist></plist>", "no <dict> in the XML plist"),
+    ],
+)
+def test_xml_errors(body, expected):
+    with pytest.raises(mig.InputError) as exc:
+        parse_xml(body)
+    assert expected in str(exc.value)
+    assert str(exc.value).startswith("test.conf:")
+
+
+def test_xml_error_position():
+    with pytest.raises(mig.InputError) as exc:
+        parse_xml("<dict>\n  <key>A</key><integer>x</integer>\n</dict>")
+    assert str(exc.value).startswith("test.conf:4:")
+
+
+@pytest.mark.parametrize(
+    "data, fmt",
+    [
+        (b"{ A = 1; }", "openstep"),
+        (b"// comment\n{ A = <*I1>; }", "openstep"),
+        (b'<?xml version="1.0"?><plist/>', "xml"),
+        (b"\xef\xbb\xbf\n  <!DOCTYPE plist><plist/>", "xml"),
+        (b"<plist><dict/></plist>", "xml"),
+        (b"bplist00\x00", "binary"),
+    ],
+)
+def test_plist_format(data, fmt):
+    assert mig.plist_format(data) == fmt
+
+
+def test_binary_plist_is_refused(tmp_path, capsys):
+    conf = tmp_path / "sogo.conf"
+    conf.write_bytes(b"bplist00\xd1\x01\x02")
+    assert mig.main(["--config", str(conf), "--dry-run"]) == mig.EXIT_INPUT
+    assert "binary plist not supported" in capsys.readouterr().err
+
+
+def test_empty_file_is_skipped_like_sogo5(tmp_path):
+    conf = tmp_path / "debconf.conf"
+    conf.write_bytes(b"")
+    root, warnings, empty = mig.parse_plist_file(conf)
+    assert (root, empty) == ({}, [])
+    assert warnings == [f"{conf}: empty file, skipped (as SOGo 5 does)"]
