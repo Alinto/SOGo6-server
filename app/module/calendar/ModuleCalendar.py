@@ -1,6 +1,6 @@
 from __future__ import annotations  # pylint: disable=too-many-lines
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -60,6 +60,19 @@ if TYPE_CHECKING:
 
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
     from app.module.calendar.source.CalendarSource import CalendarSource
+
+
+@dataclass
+class MovePlan:
+    """What moving an event to another calendar does, checked before anything is written.
+
+    organizer is set when the event changes owner: the target calendar's owner becomes its
+    organizer. replaced lists that owner's calendars holding their attendee copy of the event,
+    which the moved event replaces.
+    """
+    target: CalendarSource
+    organizer: CalOrganizer | None = None
+    replaced: list[CalendarSource] = field(default_factory=list)
 
 
 #: Calendar fields a sharee sets for themself only (folders.CALENDAR.SUBS.{key}), never on the calendar row.
@@ -449,8 +462,18 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         source, _ = self._sources.require_event(calendar_user.owner.uid, event_key)
         return self._acl.get_permissions(source.calendar, calendar_user)
 
-    def update_event(self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer) -> CalEvent:
-        """Update an event, handling recurrence scope and attendee propagation."""
+    def update_event(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer,
+        target_calendar_key: str | None = None, target_organizer: CalOrganizer | None = None,
+    ) -> CalEvent:
+        """Update an event, handling recurrence scope and attendee propagation.
+
+        When target_calendar_key names another calendar, the whole event (every row sharing its UID,
+        whatever the recurrence scope of the update) is then moved there, see _move_series. The move
+        is checked before anything is written, so a refused move leaves the event untouched.
+        target_organizer is the target calendar's owner, who becomes the organizer if the event
+        changes owner (see _plan_move).
+        """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._check_modify(perms, event, event_update, calendar_user)
@@ -461,14 +484,16 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         # calendar). An attendee on a received invitation cannot touch those (RFC 6638 §3.2.2.1; iTIP
         # RFC 5546) but still owns their personal fields (their VALARM/reminders, conference data) on
         # their own copy, applied here without any propagation.
-        is_organizer: bool = (not event.organizer
-                              or event.is_organized_by(calendar_user.owner.mail)
-                              or event.is_organized_by(calendar_user.user.mail))
+        is_organizer: bool = self._is_event_organizer(calendar_user, event)
+        plan: MovePlan | None = self._plan_move(
+            calendar_user, source, event, is_organizer, target_calendar_key, target_organizer, event_update,
+        )
         if not is_organizer:
             # An attendee edits only their personal fields, on the row they target (master or an
             # existing detached occurrence). Organizer-content changes are rejected; scope handling
             # lives in the processor, not here.
-            return RecurrenceScopeProcessor.process_attendee_edit(source=source, original=event, event_update=event_update)
+            edited: CalEvent = RecurrenceScopeProcessor.process_attendee_edit(source=source, original=event, event_update=event_update)
+            return self._move_series(source, plan, [event.require_uid], edited)
 
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process(source=source, original=event, event_update=event_update)
@@ -478,13 +503,144 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
 
             # Propagate changes to attendeees
             self._sources.propagate(scope_result=scope_result, original=event)
-
-            return scope_result.result
         except RequestException:
             raise
         except Exception as exc:
             logger_calendar.exception("Unexpected error updating event %s", event_key)
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_UPDATE_FAILED) from exc
+        # A "this and following" update splits the series under a new UID: both parts move.
+        return self._move_series(source, plan, [event.require_uid, scope_result.result.require_uid], scope_result.result)
+
+    def move_event(
+        self, calendar_user: CalendarUser, event_key: str, target_calendar_key: str,
+        target_organizer: CalOrganizer | None = None,
+    ) -> CalEvent:
+        """Move an event (every row sharing its UID) to another calendar without changing its content.
+
+        Needs DELETE on the current calendar and CREATE on the target one (see _plan_move). Between
+        calendars of the same owner nothing else changes. When the owner changes, target_organizer
+        (the target calendar's owner) becomes the event's organizer.
+        """
+        source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
+        is_organizer: bool = self._is_event_organizer(calendar_user, event)
+        plan: MovePlan | None = self._plan_move(calendar_user, source, event, is_organizer, target_calendar_key, target_organizer)
+        return self._move_series(source, plan, [event.require_uid], event)
+
+    @staticmethod
+    def _is_event_organizer(calendar_user: CalendarUser, event: CalEvent) -> bool:
+        """Return True when the calendar owner or the acting user organizes the event (or it has no organizer)."""
+        return (not event.organizer
+                or event.is_organized_by(calendar_user.owner.mail)
+                or event.is_organized_by(calendar_user.user.mail))
+
+    def _plan_move(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self, calendar_user: CalendarUser, source: CalendarSource, event: CalEvent, is_organizer: bool,
+        target_calendar_key: str | None, target_organizer: CalOrganizer | None, event_update: CalEvent | None = None,
+    ) -> MovePlan | None:
+        """Check that the event may move to target_calendar_key and return what the move does.
+
+        Returns None when there is nothing to move (no target, or the event's current calendar).
+        The calendars' usual ACL apply: the acting user needs DELETE on the source and CREATE on a
+        writable target, and must see the whole event (a user who sees only its date and time must
+        not copy its hidden details into a calendar where they can read them).
+        When the owner changes, the event must be organized by the user or the source owner (a
+        received invitation stays with its owner) and the target owner becomes its organizer; if they
+        are invited, their attendee copy is replaced. Any other row with the same UID owned by the
+        target owner is a duplicate. event_update is the update applied before the move.
+        """
+        if target_calendar_key is None or target_calendar_key == source.calendar.key:
+            return None
+        perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
+        self._acl.check_permission(perms, CalendarPermissionAction.DELETE)
+        uid: str = event.require_uid
+        series: list[CalEvent] = source.get_series(uid) or [event]
+        if not all(self._acl.can_see_details(perms, row) for row in series):
+            raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+        target: CalendarSource = self.get_calendar(calendar_user.user, target_calendar_key)
+        self._acl.check_permission(target.calendar.permissions, CalendarPermissionAction.CREATE)
+        if not target.is_writable():
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
+        if target.calendar.user_uid == source.calendar.user_uid:
+            if target.get_series(uid):
+                raise RequestException(error=err.ERROR_CALENDAR_EVENT_MOVE_DUPLICATE)
+            return MovePlan(target=target)
+        if not is_organizer:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_MOVE_INVITATION_OWNER)
+        if target_organizer is None:
+            raise BugException("Moving an event to another owner needs the target owner as organizer")
+        rows: list[CalEvent] = series + ([event_update] if event_update else [])
+        target_owner_invited: bool = any(row.attendee_for(target_organizer.email) is not None for row in rows)
+        replaced: list[CalendarSource] = []
+        for owned in self._sources.get_owned(target.calendar.user_uid):
+            if owned.get_series(uid):
+                if not target_owner_invited:
+                    raise RequestException(error=err.ERROR_CALENDAR_EVENT_MOVE_DUPLICATE)
+                replaced.append(owned)
+        return MovePlan(target=target, organizer=target_organizer, replaced=replaced)
+
+    def _move_series(self, source: CalendarSource, plan: MovePlan | None, uids: list[str], result: CalEvent) -> CalEvent:
+        """Move every row of the given UIDs from source to plan.target and return the moved version of result.
+
+        Rows are copied into the target (same UID, new keys, master before its detached occurrences)
+        then soft-deleted from the source, so CalDAV sync reports the removal there. If a copy fails,
+        the rows already copied are removed again and the source is left untouched.
+        When the event changes owner, its new owner becomes the organizer (and leaves the attendees),
+        their own attendee copy is replaced, the sequence is bumped when there are attendees, and the
+        attendees' copies get the new organizer.
+        When plan is None, nothing moves and result is returned as is.
+        """
+        if plan is None:
+            return result
+        unique_uids: list[str] = list(dict.fromkeys(uids))
+        series: list[CalEvent] = [row for uid in unique_uids for row in source.get_series(uid)]
+        copies: list[CalEvent] = [self._for_target(row, plan) for row in series]
+        replaced_rows: list[tuple[CalendarSource, CalEvent]] = [
+            (owned, row) for owned in plan.replaced for uid in unique_uids for row in owned.get_series(uid)
+        ]
+        for owned, row in replaced_rows:
+            owned.delete_by_key(row.require_key)
+        moved: list[CalEvent] = []
+        try:
+            for copy in copies:
+                moved.append(plan.target.insert_event(copy))
+        except Exception as exc:
+            logger_calendar.exception("Could not move event uid=%s to calendar %s", result.uid, plan.target.calendar.key)
+            for inserted in moved:
+                plan.target.delete_by_key(inserted.require_key)
+            for owned, row in replaced_rows:
+                owned.insert_event(replace(row, key=None, db_id=None))
+            if isinstance(exc, RequestException):
+                raise
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_UPDATE_FAILED) from exc
+        for row in series:
+            source.delete_by_key(row.require_key)
+        if plan.organizer is not None:
+            self._propagate_new_organizer(moved)
+        by_old_key: dict[str | None, CalEvent] = {old.key: new for old, new in zip(series, moved)}
+        return by_old_key.get(result.key, moved[0] if moved else result)
+
+    @staticmethod
+    def _for_target(row: CalEvent, plan: MovePlan) -> CalEvent:
+        """Return the copy of row to insert in plan.target (new owner as organizer when the owner changes)."""
+        copy: CalEvent = replace(row, key=None, db_id=None, calendar_key=plan.target.calendar.key)
+        new_organizer: CalOrganizer | None = plan.organizer
+        if new_organizer is None or row.organizer is None:
+            return copy
+        copy.organizer = new_organizer
+        copy.attendees = [att for att in row.attendees if att.email != new_organizer.email]
+        if copy.attendees:
+            copy.sequence = row.sequence + 1
+        return copy
+
+    def _propagate_new_organizer(self, moved: list[CalEvent]) -> None:
+        """Give the attendees' copies the moved rows' new organizer, best-effort (the move is done)."""
+        for uid in dict.fromkeys(row.require_uid for row in moved):
+            rows: list[CalEvent] = [row for row in moved if row.uid == uid]
+            master: CalEvent = next((row for row in rows if row.recurrence_id is None), rows[0])
+            try:
+                self._sources.propagate(ScopeResult(result=master, touched=[(row, EventAction.UPDATE) for row in rows]))
+            except Exception:  # pylint: disable=broad-exception-caught
+                logger_calendar.exception("Could not give the new organizer of uid=%s to its attendees", uid)
 
     def delete_event(self, calendar_user: CalendarUser, event_key: str) -> CalEvent | None:
         """Soft-delete an event by key and propagate the deletion to attendees.

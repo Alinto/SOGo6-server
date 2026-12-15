@@ -276,6 +276,8 @@ ERROR_CALENDAR_EVENT_REVISION_OBSOLETE       = E("S000629", "Event Has Been Revi
 ERROR_CALENDAR_NOT_ATTENDEE                  = E("S000630", "Not An Attendee Of This Event", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_CANNOT_SUBSCRIBE_OWN          = E("S000631", "Cannot Subscribe To Your Own Calendar", HTTPStatus.BAD_REQUEST)
 ERROR_CALENDAR_EXPORT_DISABLED               = E("S000632", "Calendar Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_EVENT_MOVE_DUPLICATE          = E("S000633", "Target Calendar Already Holds This Event", HTTPStatus.CONFLICT)
+ERROR_CALENDAR_EVENT_MOVE_INVITATION_OWNER   = E("S000634", "An Invitation Can Only Move To A Calendar Of The Same Owner", HTTPStatus.FORBIDDEN)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)

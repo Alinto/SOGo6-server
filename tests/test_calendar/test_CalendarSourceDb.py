@@ -152,3 +152,31 @@ def test_upsert_skipped_when_date_start_missing():
     source._upsert_reminder_if_relevant(evt)
     source._repo_reminder.upsert.assert_not_called()
     source._repo_reminder.delete.assert_called_once_with("e-k")
+
+
+# ========== get_series ==========
+
+def test_get_series_returns_master_then_detached_occurrences():
+    source = _build_source()
+    source._calendar.timezone = "Europe/Paris"
+    source._repo_event = MagicMock()
+    master = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9))
+    occ = _event(_dt(2026, 6, 26, 10), _dt(2026, 6, 26, 11), recurrence_id=_dt(2026, 6, 26, 8))
+    source._repo_event.find_master_by_uid.return_value = master
+    source._repo_event.find_detached_occurrences.return_value = [occ]
+
+    series = source.get_series("e@x")
+
+    assert series == [master, occ]
+    assert all(e.calendar_timezone == "Europe/Paris" for e in series)
+    source._repo_event.find_master_by_uid.assert_called_once_with("cal-k", "e@x")
+
+
+def test_get_series_without_master_returns_orphan_occurrences():
+    source = _build_source()
+    source._repo_event = MagicMock()
+    occ = _event(_dt(2026, 6, 26, 10), _dt(2026, 6, 26, 11), recurrence_id=_dt(2026, 6, 26, 8))
+    source._repo_event.find_master_by_uid.return_value = None
+    source._repo_event.find_detached_occurrences.return_value = [occ]
+
+    assert source.get_series("e@x") == [occ]

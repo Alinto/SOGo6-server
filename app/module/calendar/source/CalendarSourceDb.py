@@ -98,6 +98,16 @@ class CalendarSourceDb(CalendarSource):
             event.calendar_timezone = self._calendar.timezone
         return event
 
+    def get_series(self, uid: str) -> list[CalEvent]:
+        """Return every non-deleted row of the event identified by uid: the master first, then its detached occurrences."""
+        master: CalEvent | None = self._repo_event.find_master_by_uid(self._calendar.require_key, uid)
+        series: list[CalEvent] = [master] if master is not None else []
+        series.extend(self._repo_event.find_detached_occurrences(self._calendar.require_key, uid))
+        if self._calendar.timezone:
+            for event in series:
+                event.calendar_timezone = self._calendar.timezone
+        return series
+
     def get_or_create_occurrence(self, master: CalEvent, recurrence_id: datetime) -> CalEvent:
         """Return the detached occurrence for recurrence_id, creating it if needed."""
         existing: CalEvent | None = self.get_event_by_recurrence_id(master.require_uid, recurrence_id)

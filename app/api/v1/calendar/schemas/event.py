@@ -169,6 +169,16 @@ class CalendarEventCreateSchema(DatesValidationSchema):
 class CalendarEventPatchSchema(DatesValidationSchema):
     """Request body for partially updating an event. All fields are optional."""
 
+    calendar_key = fields.String(
+        validate=validate.Length(min=1),
+        metadata={"description": "Move the event to this calendar. The whole event moves (every occurrence, "
+                                 "whatever the recurrence scope) and gets a new key, returned in the response. "
+                                 "Needs delete rights on the current calendar, create rights on the target and the right "
+                                 "to see the whole event. A received invitation only moves between calendars of "
+                                 "the same owner. Moved to a calendar of another owner, the event gets that owner "
+                                 "as organizer and its attendees get an iMIP REQUEST from them. Sent alone between "
+                                 "calendars of the same owner, the event content is untouched and no iMIP is sent."},
+    )
     title = fields.String(validate=validate.Length(max=MAX_EVENT_TITLE_LENGTH))
     description = fields.String(allow_none=True, validate=validate.Length(max=MAX_EVENT_DESCRIPTION_LENGTH))
     location = fields.String(allow_none=True, validate=validate.Length(max=MAX_EVENT_LOCATION_LENGTH))

@@ -389,8 +389,28 @@ def test_split_series_keeps_attendees_on_pure_content_change():
     assert result.attendees[0].status == AttendeeStatus.ACCEPTED
 
 
-def test_split_series_truncate_only():
-    """No content changes via process() -> no new master, returns truncated original."""
+def test_split_series_without_changes_keeps_the_series_whole():
+    """A save without change on an occurrence must not truncate the series (it would delete it from there)."""
+    master = _make_event(key="evt-key", uid="m@e.com", recurrence_rule=_daily_rule())
+    source = FakeSource()
+    source._events_by_uid[master.uid] = master
+    # The client sends the occurrence it shows: the slot's dates.
+    update = _merge_update(master,
+        recurrence_id=_dt(2026, 6, 3, 9),
+        recurrence_range="THISANDFUTURE",
+        date_start=_dt(2026, 6, 3, 9),
+        date_end=_dt(2026, 6, 3, 10),
+    )
+    scope_result = RecurrenceScopeProcessor.process(source, master, update)
+    assert scope_result.result is master
+    assert scope_result.touched == []
+    assert source.split_calls == []
+    assert source.inserted == []
+    assert master.recurrence_rule.count == 5
+
+
+def test_split_series_delete_this_and_following_truncates():
+    """The UI deletes "this and following" with a PATCH holding only the scope: the series is truncated."""
     master = _make_event(key="evt-key", uid="m@e.com", recurrence_rule=_daily_rule())
     source = FakeSource()
     source._events_by_uid[master.uid] = master
@@ -404,6 +424,34 @@ def test_split_series_truncate_only():
     assert len(source.split_calls) == 1
     actions = [action for _, action in scope_result.touched]
     assert EventAction.INSERT not in actions
+
+
+def test_split_series_from_first_occurrence_without_changes_keeps_the_series():
+    """From the first occurrence the slot is the master's start: truncating would empty the series."""
+    master = _make_event(key="evt-key", uid="m@e.com", recurrence_rule=_daily_rule())
+    source = FakeSource()
+    source._events_by_uid[master.uid] = master
+    update = _merge_update(master, recurrence_id=master.date_start, recurrence_range="THISANDFUTURE")
+    scope_result = RecurrenceScopeProcessor.process(source, master, update)
+    assert scope_result.touched == []
+    assert source.split_calls == []
+
+
+def test_split_series_with_changes_still_splits():
+    master = _make_event(key="evt-key", uid="m@e.com", recurrence_rule=_daily_rule())
+    source = FakeSource()
+    source._events_by_uid[master.uid] = master
+    update = _merge_update(master,
+        recurrence_id=_dt(2026, 6, 3, 9),
+        recurrence_range="THISANDFUTURE",
+        date_start=_dt(2026, 6, 3, 9),
+        date_end=_dt(2026, 6, 3, 10),
+        title="Renamed",
+    )
+    scope_result = RecurrenceScopeProcessor.process(source, master, update)
+    assert len(source.split_calls) == 1
+    assert scope_result.result.uid != master.uid
+    assert scope_result.result.title == "Renamed"
 
 
 def test_split_series_converts_count_to_until():

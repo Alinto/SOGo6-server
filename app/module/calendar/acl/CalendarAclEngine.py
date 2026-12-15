@@ -78,6 +78,10 @@ class CalendarAclEngine:
         """Return True if permissions let the user see at least one visibility class (VIEW)."""
         return self._any_level_at_least(permissions, CalendarShareLevel.VIEW_DATETIME)
 
+    def can_see_details(self, permissions: CalendarPermissions, event: CalEvent) -> bool:
+        """Return True if permissions show the whole event, not only its date and time (VIEW_ALL or more)."""
+        return self._level_at_least(permissions, CalendarShareLevel.VIEW_ALL, event)
+
     def check_permission(self, permissions: CalendarPermissions | None, action: CalendarPermissionAction,
                          event: CalEvent | None = None, calendar_user: CalendarUser | None = None) -> None:
         """Raise ERROR_CALENDAR_ACCESS_DENIED if the action is not allowed.
