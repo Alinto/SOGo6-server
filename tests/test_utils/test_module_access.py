@@ -10,6 +10,7 @@ from app.api.v1.calendar.ApiCalendar import init_calendar_config
 from app.api.v1.contact.ApiContact import init_contact_config
 from app.api.v1.mail.ApiMailFilter import init_filter_config
 from app.api.v1.mail.ApiMailFolder import init_mail_config as init_mail_folder_config
+from app.api.v1.mail.ApiMailKeys import init_mail_contact_keys, init_mail_keys
 from app.api.v1.mail.ApiMailMail import init_mail_config as init_mail_mail_config
 from app.api.v1.mail.ApiMailMailbox import init_mail_config as init_mail_mailbox_config
 from app.api.v1.mail.ApiMailSend import init_mail_config as init_mail_send_config
@@ -55,6 +56,8 @@ def test_is_module_disabled_without_setting_allows_all(flask_app, domain_setting
     (init_mail_mail_config, "mail"),
     (init_mail_send_config, "mail"),
     (init_filter_config, "mail"),
+    (init_mail_keys, "mail"),
+    (init_mail_contact_keys, "mail"),
     (init_calendar_config, "calendar"),
     (init_contact_config, "contact"),
 ])
