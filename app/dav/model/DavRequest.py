@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.dav.DavConst import DAV_ROOT_PATH
+from app.manager.dav.DavConst import DAV_ROOT_PATH
 
 
 @dataclass(frozen=True)

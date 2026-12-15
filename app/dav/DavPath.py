@@ -3,7 +3,6 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote
 
 from app.dav.DavConst import (
-    DAV_ACCOUNT_ALIAS_SEPARATOR,
     DAV_ADDRESS_OBJECT_EXTENSION,
     DAV_ADDRESSBOOK_HOME,
     DAV_CALENDAR_HOME,
@@ -12,6 +11,8 @@ from app.dav.DavConst import (
     DAV_SCHEDULE_INBOX,
     DAV_SCHEDULE_OUTBOX,
 )
+from app.manager.dav.DavConst import DAV_ACCOUNT_ALIAS_SEPARATOR
+from app.manager.dav.DavLayout import DavLayout
 from app.manager.dav.protocol.DavProtocolConst import DAV_PATH_SAFE
 from app.module.calendar.CalendarConst import MAX_EVENT_OBJECT_NAME_LENGTH
 from app.module.contact.ContactConst import MAX_CONTACT_OBJECT_NAME_LENGTH
@@ -68,10 +69,7 @@ class DavPath:
     @staticmethod
     def principal(account: DavAccount) -> str:
         """Return the path of the principal of an account, with the alias of its login if any."""
-        segment: str = account.user.uid
-        if account.alias is not None:
-            segment += DAV_ACCOUNT_ALIAS_SEPARATOR + account.alias
-        return f"{account.root}{segment}/"
+        return DavLayout.principal_path(root=account.root, login=account.user.uid, alias=account.alias)
 
     @staticmethod
     def calendar_home(account: DavAccount) -> str:

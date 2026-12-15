@@ -24,9 +24,6 @@ from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.contact.ContactConst import CONTACT_OBJECT_EXTENSION
 from app.module.contact.format.vcard.VcardConst import VCARD_VERSION_3, VCARD_VERSION_4
 
-# Mount point of every DAV resource. Clients reach it directly or through the well-known URIs below.
-DAV_ROOT_PATH: str = "/dav/"
-
 # Root of SOGo 5, served as well: the clients of an account set up on SOGo 5 keep their URLs. The paths of a
 # response start with the root of its request, as clients compare them with the URLs they keep.
 DAV_SOGO5_ROOT_PATH: str = "/SOGo/dav/"
@@ -44,9 +41,6 @@ DAV_ADDRESSBOOK_HOME: str = "Contacts"
 DAV_SCHEDULE_OUTBOX: str = "outbox"
 DAV_SCHEDULE_INBOX: str = "inbox"
 
-# Name of the default calendar and of the default address book in the paths, as SOGo 5 named them: the clients of
-# an account set up on SOGo 5 keep their URLs.
-DAV_DEFAULT_COLLECTION: str = "personal"
 # Name of the busy time of an address under the DAV root, the Internet free/busy address of Outlook, as SOGo 5 named it
 DAV_FREEBUSY_NAME: str = "freebusy.ifb"
 # First segment of the paths served without credentials, under the DAV root: the busy time of an address
@@ -195,11 +189,6 @@ DAV_AUTH_CHALLENGE: str = f'Basic realm="{DAV_AUTH_REALM}", charset="UTF-8"'
 # although it separates the values of a DN. "/" is refused too: the login is a segment of the path of the
 # principal of the user.
 DAV_LOGIN_FORBIDDEN_CHARS: frozenset[str] = frozenset('*()\\,=;<>"/')
-
-# Separator of the login "<login>!<alias>" of an account alias. macOS Contacts syncs a single address book per
-# account and tells its accounts apart by login: the user adds one account per address book, the alias being
-# the key of the address book. A login cannot contain it.
-DAV_ACCOUNT_ALIAS_SEPARATOR: str = "!"
 
 # Cache keys of the wrong passwords of a login and of a blocked login, the login is appended.
 DAV_LOGIN_FAILURE_PREFIX: str = "dav_login_failure:"

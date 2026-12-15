@@ -9,6 +9,7 @@ from marshmallow import fields
 
 from app.config.settings.SogoSchema import SogoSchema
 from app.utils.config.generateObjFromSchema import SettingsObj
+from app.utils.strings import get_domain_from_mail
 
 def get_all_system_schemas() -> list[Type[SogoSchema]]:
     """
@@ -56,4 +57,16 @@ class SystemSettingsObj(SettingsObj):
     SOGO_S_DOMAINLESS_LOGIN: bool = False
     SOGO_S_DIRECT_LOGIN: bool = False
     SOGO_S_SENDMAIL: str = "/usr/lib/sendmail"
+
+    def is_login_domain_allowed(self, login: str) -> bool:
+        """Return whether the domain rules of the logins accept the domain of a login: any login when domainless logins
+        are on, else a login with a domain, known when unknown domains are rejected (SOGO_S_KNOWN_DOMAIN, case
+        insensitive)."""
+        if self.SOGO_S_DOMAINLESS_LOGIN:
+            return True
+        domain: str | None = get_domain_from_mail(login)
+        if not domain:
+            return False
+        known_domains: set[str] = {known_domain.lower() for known_domain in self.SOGO_S_KNOWN_DOMAIN}
+        return not self.SOGO_S_REJECT_UNKNOWN_DOMAIN or domain in known_domains
 

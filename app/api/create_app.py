@@ -25,6 +25,7 @@ from app.utils.exceptions import AggravatedException
 
 #Apis
 from app.api import all_apis
+from app.api.discovery import discovery_blueprint
 from app.interface.auth.InterfaceAuthUser import InterfaceAuthUser
 
 
@@ -51,6 +52,9 @@ def create_app(sogo_state: int) -> Flask:
 
     register_route(flask_api, cs.API_BASIC, sogo_state)
     register_route(admin_api, cs.API_ADMIN, sogo_state)
+    if sogo_state == cs.SOGO_OK:
+        # The discovery of the mail servers answers at the addresses its protocols set, out of the API
+        app.register_blueprint(discovery_blueprint)
 
     allowed_origins = process_config.CORS_ORIGINS
     CORS(app, resources={r"/api/*": {"origins": allowed_origins.split(","),

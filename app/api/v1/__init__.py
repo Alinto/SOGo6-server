@@ -10,6 +10,7 @@ from .user import user_profile_apis
 from .calendar import calendar_apis
 from .jobs import job_apis
 from .contact import contact_apis
+from .clientconfig import clientconfig_apis
 
 v1_basic_apis: list[Blueprint] = []
 v1_basic_apis += system_apis
@@ -19,6 +20,7 @@ v1_basic_apis += mail_apis
 v1_basic_apis += calendar_apis
 v1_basic_apis += job_apis
 v1_basic_apis += contact_apis
+v1_basic_apis += clientconfig_apis
 
 
 v1_admin_apis: list[Blueprint] = []

@@ -8,12 +8,12 @@ from werkzeug.exceptions import HTTPException, MethodNotAllowed
 
 from app.dav.DavConst import (
     DAV_RECOGNIZED_METHODS,
-    DAV_ROOT_PATH,
     DAV_SOGO5_ROOT_PATH,
     WELL_KNOWN_CALDAV_PATH,
     WELL_KNOWN_CARDDAV_PATH,
 )
 from app.dav.model.DavRequest import DavRequest
+from app.manager.dav.DavConst import DAV_ROOT_PATH
 from app.utils import constants as cs
 
 if TYPE_CHECKING:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_DEFAULT_COLLECTION, DAV_FILE_KEY, DAV_FREEBUSY_NAME
+from app.dav.DavConst import DAV_FILE_KEY, DAV_FREEBUSY_NAME
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
 from app.dav.resource.DavAddressBookResource import DavAddressBookResource
@@ -28,6 +28,7 @@ from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalen
 from app.interface.contact.InterfaceDavContact import InterfaceDavContact
 from app.interface.contact.InterfaceDavContactApple import InterfaceDavContactApple
 from app.interface.contact.InterfaceDavContactMacos import InterfaceDavContactMacos
+from app.manager.dav.DavConst import DAV_DEFAULT_COLLECTION
 from app.manager.dav.protocol.model.enums.DavClient import DavClient
 from app.utils import errors as err
 from app.utils.exceptions import RequestException

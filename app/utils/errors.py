@@ -353,5 +353,12 @@ ERROR_DAV_ADDRESS_DATA_NOT_SUPPORTED = E("S001228", "Address Object Is Not Sent 
 ERROR_DAV_ADDRESS_DATA_INVALID    = E("S001229", "Address Object Is Not One Valid vCard", HTTPStatus.FORBIDDEN)
 ERROR_DAV_ADDRESS_OBJECT_TOO_LARGE = E("S001230", "Address Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
 
+#Client configuration
+ERROR_CLIENT_CONFIG_UNKNOWN_CLIENT = E("S001600", "Unknown Client To Configure", HTTPStatus.NOT_FOUND)
+ERROR_CLIENT_CONFIG_NOTHING_TO_CONFIGURE = E("S001601", "Nothing To Configure For This Domain", HTTPStatus.NOT_FOUND)
+ERROR_CLIENT_CONFIG_NOT_A_FILE = E("S001602", "The Configuration Of This Client Is Not A File", HTTPStatus.BAD_REQUEST)
+ERROR_CLIENT_CONFIG_DOWNLOAD_NOT_FOUND = E("S001603", "Unknown Or Expired Download", HTTPStatus.NOT_FOUND)
+ERROR_CLIENT_CONFIG_DISABLED = E("S001604", "Client Configuration Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
+
 #the bugs
 ERROR_UNKOWN = E("S999999", "Undefined Error", HTTPStatus.INTERNAL_SERVER_ERROR)

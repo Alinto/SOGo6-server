@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from app.config.settings.DomainSettings import CalendarContactSettings, CalendarContactSettingsObj
 from app.factory.share.shareContact import RIGHT_VIEW
+from app.manager.dav.DavLayout import DavLayout
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import DAV_CURRENT_USER_PRIVILEGE_SET, DAV_DISPLAYNAME
 from app.manager.dav.protocol.model.DavProps import DavProps
@@ -31,7 +32,6 @@ from app.module.contact.serializer.CardListSerializerVcard4 import CardListSeria
 from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
-from app.utils.strings import sogo5_identifier
 
 if TYPE_CHECKING:
     from app.auth.User import User
@@ -521,9 +521,11 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
         otherwise. The name of an address book shared with the user starts with its owner, as SOGo 5 names a
         subscribed folder: a client set up on SOGo 5 finds its subscriptions again. A directory is named by its key,
         the identifier of its source."""
-        if self._is_directory(book):
-            return book.require_key
-        name: str = self._default_addressbook_name if book.is_default else book.require_key
-        if book.user_uid == self.user.uid:
-            return name
-        return f"{sogo5_identifier(book.user_uid)}_{name}"
+        return DavLayout.addressbook_name(
+            key=book.require_key,
+            is_default=book.is_default,
+            owner_uid=book.user_uid,
+            user_uid=self.user.uid,
+            is_directory=self._is_directory(book),
+            default_name=self._default_addressbook_name,
+        )

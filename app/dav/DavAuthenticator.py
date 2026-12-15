@@ -12,18 +12,19 @@ from app.config.settings.DomainSettings import (
     CalendarContactSettingsObj,
 )
 from app.config.settings.SystemSettings import SystemSettings, SystemSettingsObj
-from app.dav.DavConst import DAV_ACCOUNT_ALIAS_SEPARATOR, DAV_LOGIN_FORBIDDEN_CHARS
+from app.dav.DavConst import DAV_LOGIN_FORBIDDEN_CHARS
 from app.dav.DavLoginCache import DavLoginCache
 from app.dav.DavLoginLimiter import DavLoginLimiter
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.interface.auth.InterfaceAuthUser import InterfaceAuthUser
+from app.manager.dav.DavConst import DAV_ACCOUNT_ALIAS_SEPARATOR
 from app.manager.dav.protocol.model.enums.DavClient import DavClient
 from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_dav
-from app.utils.strings import get_domain_from_mail, lower_login_domain
+from app.utils.strings import lower_login_domain
 
 if TYPE_CHECKING:
     from app.config.settings.ProcessSetting import ProcessSetting
@@ -231,11 +232,7 @@ class DavAuthenticator:
         """Refuse like a wrong password the logins that the domain rules of the user sources refuse: no domain
         while domainless logins are off, unknown domain while unknown domains are rejected. The user sources
         raise these refusals without error code, a 500 that clients do not take for a wrong login."""
-        if system_settings.SOGO_S_DOMAINLESS_LOGIN:
-            return
-        domain: str | None = get_domain_from_mail(login)
-        known_domains: set[str] = {known_domain.lower() for known_domain in system_settings.SOGO_S_KNOWN_DOMAIN}
-        if not domain or (system_settings.SOGO_S_REJECT_UNKNOWN_DOMAIN and domain not in known_domains):
+        if not system_settings.is_login_domain_allowed(login):
             raise RequestException(error=err.ERROR_LOGIN_FAILED)
 
     @staticmethod

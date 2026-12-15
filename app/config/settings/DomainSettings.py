@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Type, Any
 import os
+from urllib.parse import SplitResult, urlsplit
 
 from marshmallow import fields, validate, validates, ValidationError, post_load
 
@@ -13,6 +14,27 @@ from app.utils.exceptions import AggravatedException
 
 if TYPE_CHECKING:
     from app.utils.db.Condition import Condition
+
+def validate_public_https_origin(value: str) -> None:
+    """Accept an empty value, or the origin of a server the clients reach over TLS: https://host[:port], the port from 1
+    to 65535, without path. A client sends its password with Basic, which the DAV server refuses without TLS."""
+    if not value:
+        return
+    parts: SplitResult = urlsplit(value)
+    try:
+        port: int | None = parts.port
+    except ValueError as ex:
+        raise ValidationError("Expected https://host[:port], the port from 1 to 65535") from ex
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or port == 0
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+        or parts.username is not None
+    ):
+        raise ValidationError("Expected https://host[:port], without path")
 
 def get_all_domain_schemas() -> list[Type[SogoSchema]]:
     """
@@ -526,12 +548,14 @@ class UserModuleSettings(SogoSchema):
                        "SOGO_D_FOLDER_DISABLE_SHARING", "SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH",
                        "SOGO_D_AUTOCOMPLETION_MIN_LEN", "SOGO_D_IDENTITIES_ENABLED",
                        "SOGO_D_IDENTITIES_CUSTOM_FROM_ENABLED", "SOGO_D_IDENTITIES_CUSTOM_NAME_ENABLED",
-                       "SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED", "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT", "SOGO_D_ALLOW_EXT_AVATAR"}
+                       "SOGO_D_IDENTITIES_CUSTOM_REPLY_TO_ENABLED", "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT", "SOGO_D_ALLOW_EXT_AVATAR",
+                       "SOGO_D_CLIENT_CONFIG_ENABLED"}
 
     SOGO_D_MODULE_ACCESS = fields.List(fields.String(), validate=validate.ContainsOnly(('mail', 'calendar', 'contact')),
                                     load_default=['mail', 'calendar', 'contact'],
                                     dump_default=['mail', 'calendar', 'contact'])
     SOGO_D_EAS_ACCESS = fields.Boolean(load_default=False, dump_default=False) #Allow user to access their data with EAS
+    SOGO_D_CLIENT_CONFIG_ENABLED = fields.Boolean(load_default=True, dump_default=True) #Configure the clients of the users (profiles, DAVx5 link, autoconfig, Autodiscover)
 
     #Folder settings
     SOGO_D_FOLDER_DISABLE_EXPORT           = fields.List(fields.String(), load_default=['mail', 'calendar', 'contact'],
@@ -576,6 +600,7 @@ class UserModuleSettingsObj(SettingsObj):
 
     SOGO_D_MODULE_ACCESS: list[str] = ['mail', 'calendar', 'contact']
     SOGO_D_EAS_ACCESS: bool = False
+    SOGO_D_CLIENT_CONFIG_ENABLED: bool = True
     SOGO_D_FOLDER_DISABLE_EXPORT: list[str] = ['mail', 'calendar', 'contact']
     SOGO_D_FOLDER_DISABLE_SHARING: list[str] = ['mail', 'calendar', 'contact']
     SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH: list[str] = ['mail', 'calendar', 'contact']
@@ -604,6 +629,9 @@ class MailSettings(SogoSchema):
     subparent = "MAIL_SETTINGS"
     dependencies = {
         "SOGO_D_IMAP_SERVER": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
+        "SOGO_D_IMAP_SERVER_PUBLIC": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
+        "SOGO_D_IMAP_PORT_PUBLIC": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
+        "SOGO_D_IMAP_ENCRYPTION_PUBLIC": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
         "SOGO_D_IMAP_PORT": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
         "SOGO_D_IMAP_ENCRYPTION": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
         "SOGO_D_IMAP_AUTH_MECH": ("SOGO_D_MAIL_SERVER_TYPE", "imap"),
@@ -633,6 +661,9 @@ class MailSettings(SogoSchema):
         "SOGO_D_NOTIFY_BLACKLIST": ("SOGO_D_NOTIFY_ENABLED", True),
 
         "SOGO_D_SMTP_SERVER": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
+        "SOGO_D_SMTP_SERVER_PUBLIC": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
+        "SOGO_D_SMTP_PORT_PUBLIC": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
+        "SOGO_D_SMTP_ENCRYPTION_PUBLIC": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
         "SOGO_D_SMTP_PORT": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
         "SOGO_D_SMTP_ENCRYPTION": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
         "SOGO_D_SMTP_AUTH_MECH": ("SOGO_D_MAIL_OUTGOING_TYPE", "smtp"),
@@ -651,6 +682,10 @@ class MailSettings(SogoSchema):
     SOGO_D_IMAP_SERVER = fields.String() #Hostname or ip of the imap server
     SOGO_D_IMAP_PORT = fields.Integer(load_default=143, dump_default=143, validate=validate.Range(min=1, max=65535))
     SOGO_D_IMAP_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
+    # IMAP server as the clients reach it, given in their configuration: none without a host
+    SOGO_D_IMAP_SERVER_PUBLIC = fields.String(load_default="", dump_default="")
+    SOGO_D_IMAP_PORT_PUBLIC = fields.Integer(load_default=993, dump_default=993, validate=validate.Range(min=1, max=65535))
+    SOGO_D_IMAP_ENCRYPTION_PUBLIC = fields.String(load_default="SSL/TLS", dump_default="SSL/TLS", validate=validate.OneOf(cs.SOCK_ENC_LIST))
     SOGO_D_IMAP_AUTH_MECH =  fields.String(load_default="login", dump_default="login", validate=validate.OneOf(('login', 'plain', 'xoauth2')))
     SOGO_D_MAIL_INBOX = fields.String(load_default="INBOX", dump_default="INBOX") #Name of the inbox folder, cannot be change by user
     SOGO_D_MAIL_SENT = fields.String(load_default="Sent", dump_default="Sent") #Name of the Sent folder
@@ -693,6 +728,10 @@ class MailSettings(SogoSchema):
     SOGO_D_SMTP_SERVER = fields.String() #Hostname or ip of the smtp server
     SOGO_D_SMTP_PORT = fields.Integer(load_default=587, dump_default=587, validate=validate.Range(min=1, max=65535))
     SOGO_D_SMTP_ENCRYPTION = fields.String(load_default="None", dump_default="None", validate=validate.OneOf(cs.SOCK_ENC_LIST))
+    # Submission server as the clients reach it, given in their configuration: none without a host (RFC 8314: implicit TLS)
+    SOGO_D_SMTP_SERVER_PUBLIC = fields.String(load_default="", dump_default="")
+    SOGO_D_SMTP_PORT_PUBLIC = fields.Integer(load_default=465, dump_default=465, validate=validate.Range(min=1, max=65535))
+    SOGO_D_SMTP_ENCRYPTION_PUBLIC = fields.String(load_default="SSL/TLS", dump_default="SSL/TLS", validate=validate.OneOf(cs.SOCK_ENC_LIST))
 
     SOGO_D_SMTP_AUTH_MECH =  fields.String(load_default="None", dump_default="None", validate=validate.OneOf(('None', 'plain', 'xoauth2', 'oauthbearer')))
 
@@ -721,6 +760,9 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_IMAP_SERVER: str = ""
     SOGO_D_IMAP_PORT: int = 143
     SOGO_D_IMAP_ENCRYPTION: str = "None"
+    SOGO_D_IMAP_SERVER_PUBLIC: str = ""
+    SOGO_D_IMAP_PORT_PUBLIC: int = 993
+    SOGO_D_IMAP_ENCRYPTION_PUBLIC: str = "SSL/TLS"
     SOGO_D_IMAP_AUTH_MECH: str = "login"
     SOGO_D_SOFT_EMAIL_QUOTA: int = 10000
     SOGO_D_MAIL_INBOX: str = "INBOX"
@@ -760,6 +802,9 @@ class MailSettingsObj(SettingsObj):
     SOGO_D_SMTP_SERVER: str = ""
     SOGO_D_SMTP_PORT: int = 587
     SOGO_D_SMTP_ENCRYPTION: str = "None"
+    SOGO_D_SMTP_SERVER_PUBLIC: str = ""
+    SOGO_D_SMTP_PORT_PUBLIC: int = 465
+    SOGO_D_SMTP_ENCRYPTION_PUBLIC: str = "SSL/TLS"
     SOGO_D_SMTP_AUTH_MECH: str = "None"
     SOGO_D_SMTP_MASTER_ENABLED: bool = False
     SOGO_D_SMTP_MASTER_LOGIN: str = ""
@@ -843,6 +888,8 @@ class CalendarContactSettings(SogoSchema):
 
     SOGO_D_CARDAV_ENABLED  = fields.Boolean(load_default=True, dump_default=True)
     SOGO_D_CARDAV_PUBLIC_ACCESS_ENABLE = fields.Boolean(load_default=False, dump_default=False) #Enable or not public cardav access
+    # Origin of the DAV server as the clients reach it (https://host[:port]), given in their configuration: none if empty
+    SOGO_D_DAV_URL_PUBLIC = fields.String(load_default="", dump_default="", validate=validate_public_https_origin)
 
     SOGO_D_JITSI_LINK_ENABLED = fields.Boolean(load_default=True, dump_default=True)
     SOGO_D_JITSI_BASE_URL     = fields.Url(load_default="https://meet.jit.si", dump_default="https://meet.jit.si", schemes={'http','https'})
@@ -863,6 +910,7 @@ class CalendarContactSettingsObj(SettingsObj):
     SOGO_D_CALDAV_START_TIME: int = 0
     SOGO_D_CARDAV_ENABLED: bool = True
     SOGO_D_CARDAV_PUBLIC_ACCESS_ENABLE: bool = False
+    SOGO_D_DAV_URL_PUBLIC: str = ""
     SOGO_D_JITSI_LINK_ENABLED: bool = True
     SOGO_D_JITSI_BASE_URL: str = "https://meet.jit.si"
     SOGO_D_CALENDAR_PUBLIC_LINK_ENABLED: bool = True
