@@ -254,14 +254,18 @@ class ModuleMail:
 
         If the folder is NOT within Trash, it will be moved to Trash (along with subfolders).
         If the folder IS within Trash, it will be permanently deleted (along with subfolders).
+        Owner-only, like renaming: a folder shared with the user is never deleted through SOGo, even
+        when its IMAP ACL grants the "x" right.
 
         :param folder_path: The name of the folder to delete.
         :type folder_path: str
         :return: A dict with deletion status
         :rtype: dict[str, Any]
-        :raises RequestException: If validation or manager operations fail
+        :raises RequestException: ERROR_FOLDER_NOT_OWNER if the folder was shared with the user,
+            or if validation or manager operations fail
         """
         client = self._open_client_for(account_id)
+        self._get_owned_folder(client, folder_path)
         client.delete_folder(folder_path, do_children)
 
     def expunge_folder(self, account_id:str, folder_path: str, do_subfolders: bool = True) -> dict[str, int]:
@@ -427,23 +431,47 @@ class ModuleMail:
         """
         return cs.USER_CLASS_ANY if to_user == cs.ANYONE_TO_USER else to_user
 
-    def _is_owner_identifier(self, identifier: str) -> bool:
-        """True if an IMAP ACL identifier is the folder owner: its IMAP login (login_mail_server), or its SOGo uid."""
-        lowered = identifier.lower()
-        return lowered == (self.user.login_mail_server or "").lower() or lowered == self.user.uid.lower()
+    def is_folder_owned(self, account_id: str, folder_path: str) -> bool:
+        """Tell if a folder belongs to the account itself, i.e. it was not shared by another user.
 
-    def _check_not_self_share(self, users: list[dict]) -> None:
-        """Reject any share entry targeting the folder owner itself.
-
-        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target is the owner itself
+        :param account_id: The account identifier
+        :type account_id: str
+        :param folder_path: The name of the folder
+        :type folder_path: str
+        :return: False if the folder was shared with the logged user
+        :rtype: bool
         """
-        if any(self._is_owner_identifier(entry["uid"]) for entry in users):
+        return self._open_client_for(account_id).is_folder_owned(folder_path)
+
+    def _get_protected_identifiers(self, account_id: str, client: ClientMailServer, folder_path: str) -> set[str]:
+        """Return the IMAP ACL identifiers (lowercase) that sharing a folder must never change.
+
+        - the logged user: on the main account their IMAP login (login_mail_server) or SOGo uid, on an
+          external account its own login;
+        - the folder owner, when the folder was shared with the logged user with the right to
+          administer it: changing the owner's entry would lock them out of their own folder.
+        """
+        identifiers: list[str | None] = [client.get_folder_owner(folder_path)]
+        if account_id == cs.DEFAULT_IDENTITY_KEY_VALUE:
+            identifiers += [self.user.login_mail_server, self.user.uid]
+        else:
+            identifiers.append((self.user.profile.external_accounts or {})[account_id]["mail_server"]["username"])
+        return {identifier.lower() for identifier in identifiers if identifier}
+
+    @staticmethod
+    def _check_not_self_share(users: list[dict], protected: set[str]) -> None:
+        """Reject any share entry targeting the folder owner or the logged user (see _get_protected_identifiers).
+
+        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target is one of them
+        """
+        if any(entry["uid"].lower() in protected for entry in users):
             raise RequestException(error=err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF)
 
     def get_folder_share(self, account_id: str, folder_path: str) -> list[AclEntry]:
         """Return all ACL entries (one per user) currently granted on a folder, read live from IMAP.
 
-        IMAP is the only storage for mail folder shares. The owner's own ACL entry is skipped.
+        IMAP is the only storage for mail folder shares. The entries of the folder owner and of the
+        logged user are skipped.
 
         :param account_id: The account identifier
         :type account_id: str
@@ -452,14 +480,15 @@ class ModuleMail:
         :return: List of ACL entries for the folder
         :rtype: list[AclEntry]
         """
-        return self._read_folder_share(self._open_client_for(account_id), folder_path)
+        client = self._open_client_for(account_id)
+        return self._read_folder_share(client, folder_path, self._get_protected_identifiers(account_id, client, folder_path))
 
-    def _read_folder_share(self, client: ClientMailServer, folder_path: str) -> list[AclEntry]:
-        """Read a folder's IMAP ACL through an already opened client, skipping the owner's own entry."""
+    def _read_folder_share(self, client: ClientMailServer, folder_path: str, protected: set[str]) -> list[AclEntry]:
+        """Read a folder's IMAP ACL through an already opened client, skipping the protected identifiers."""
         entries: list[AclEntry] = []
         for identifier, imap_rights in client.get_acl_raw(folder_path):
             to_user = cs.ANYONE_TO_USER if identifier == cs.USER_CLASS_ANY else identifier
-            if self._is_owner_identifier(identifier):
+            if identifier.lower() in protected:
                 continue
             entries.append(AclEntry(
                 resource_type=FOLDER_RESOURCE_TYPE, key=folder_path, owner=self.user.uid, to_user=to_user,
@@ -482,11 +511,12 @@ class ModuleMail:
         :rtype: list[AclEntry]
         :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself
         """
-        self._check_not_self_share(users)
         client = self._open_client_for(account_id)
+        protected = self._get_protected_identifiers(account_id, client, folder_path)
+        self._check_not_self_share(users, protected)
         for entry in users:
             client.set_acl_raw(folder_path, self._imap_identifier(entry["uid"]), rights_to_imap_permissions(entry["rights"]))
-        return self._read_folder_share(client, folder_path)
+        return self._read_folder_share(client, folder_path, protected)
 
     def put_folder_share(self, account_id: str, folder_path: str, users: list[dict]) -> list[AclEntry]:
         """Replace all existing shares on a folder with exactly the given users' rights.
@@ -504,15 +534,16 @@ class ModuleMail:
         :rtype: list[AclEntry]
         :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself
         """
-        self._check_not_self_share(users)
         client = self._open_client_for(account_id)
+        protected = self._get_protected_identifiers(account_id, client, folder_path)
+        self._check_not_self_share(users, protected)
         new_uids = {entry["uid"].lower() for entry in users}
-        for existing in self._read_folder_share(client, folder_path):
+        for existing in self._read_folder_share(client, folder_path, protected):
             if existing.to_user.lower() not in new_uids:
                 client.delete_acl(folder_path, self._imap_identifier(existing.to_user))
         for entry in users:
             client.set_acl_raw(folder_path, self._imap_identifier(entry["uid"]), rights_to_imap_permissions(entry["rights"]))
-        return self._read_folder_share(client, folder_path)
+        return self._read_folder_share(client, folder_path, protected)
 
     def post_folder_share(self, account_id: str, folder_path: str, users: list[dict]) -> list[AclEntry]:
         """Grant sharing rights on a folder to one or several users, in addition to any existing share.

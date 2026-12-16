@@ -208,15 +208,19 @@ def test_get_displayed_addressbook_uses_personal_name():
     assert book.name == "My A"
 
 
-def test_split_personal_update_owner_keeps_name():
+def test_split_personal_update_owner_keeps_everything():
     update = {"name": "New", "description": "d"}
-    assert ModuleContact.split_personal_update(_user(), _book("mine", _ME), update) == (update, None)
+    assert ModuleContact.split_personal_update(_user(), _book("mine", _ME), update) == (update, {})
 
 
-def test_split_personal_update_shared_takes_name_out():
+def test_split_personal_update_shared_keeps_name_drops_owner_fields():
     update = {"name": "New", "description": "d"}
-    assert ModuleContact.split_personal_update(_user(), _book("a"), update) == ({"description": "d"}, "New")
+    assert ModuleContact.split_personal_update(_user(), _book("a"), update) == ({}, {"name": "New"})
     assert update == {"name": "New", "description": "d"}
+
+
+def test_split_personal_update_shared_without_name():
+    assert ModuleContact.split_personal_update(_user(), _book("a"), {"description": "d"}) == ({}, {})
 
 
 def test_get_shared_addressbooks_flags_subscription_and_rights():

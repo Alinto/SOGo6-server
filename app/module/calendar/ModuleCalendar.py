@@ -62,6 +62,10 @@ if TYPE_CHECKING:
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
+#: Calendar fields a sharee sets for themself only (folders.CALENDAR.SUBS.{key}), never on the calendar row.
+PERSONAL_CALENDAR_FIELDS: tuple[str, ...] = ("name", "color")
+
+
 class ModuleCalendar:  # pylint: disable=too-many-public-methods
     """Module for calendar and event operations."""
 
@@ -116,52 +120,59 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return list(subs) if isinstance(subs, dict) else []
 
     @staticmethod
-    def _subscription_name(user: User, key: str | None) -> str | None:
-        """Return the user's own name for a subscribed shared calendar (folders.CALENDAR.SUBS.{key}.name).
+    def _subscription_settings(user: User, key: str | None) -> dict:
+        """Return the user's own settings for a subscribed shared calendar (folders.CALENDAR.SUBS.{key}).
 
-        None when the calendar is not subscribed, or its entry is a bare display toggle (legacy format).
+        Only the PERSONAL_CALENDAR_FIELDS holding a value are returned; empty when the calendar is not
+        subscribed, or its entry is a bare display toggle (legacy format).
         """
         subs: object = user.folders.get("CALENDAR", {}).get("SUBS", {})
         entry: object = subs.get(key) if isinstance(subs, dict) else None
-        return entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            return {}
+        return {field: entry[field] for field in PERSONAL_CALENDAR_FIELDS if entry.get(field)}
 
     @staticmethod
-    def with_personal_name(user: User, calendar: CalCalendar) -> CalCalendar:
-        """Return the calendar named as user sees it: their own name for a shared calendar, if any.
+    def with_personal_settings(user: User, calendar: CalCalendar) -> CalCalendar:
+        """Return the calendar as user sees it: their own name and color for a shared calendar, if any.
 
-        The owner always sees the stored name. A renamed calendar is returned as a copy (the given one
-        is left untouched); it is meant for display only and must never be persisted (that would rename
-        the calendar for its owner and every subscriber).
+        The owner always sees the stored values. A shared calendar is returned as a copy (the given
+        one is left untouched) without its public link token: the public feed exposes every event,
+        private ones included, so only the owner may know it. The copy is meant for display only and
+        must never be persisted (that would change the calendar for its owner and every subscriber).
         """
-        personal_name: str | None = None
-        if calendar.user_uid != user.uid:
-            personal_name = ModuleCalendar._subscription_name(user, calendar.key)
-        return replace(calendar, name=personal_name) if personal_name else calendar
+        if calendar.user_uid == user.uid:
+            return calendar
+        personal: dict = ModuleCalendar._subscription_settings(user, calendar.key)
+        return replace(calendar, **personal, share_token=None)
 
     @staticmethod
-    def split_personal_update(user: User, calendar: CalCalendar, update: dict) -> tuple[dict, str | None]:
-        """Split a calendar update into what is written on the calendar and the user's own name for it.
+    def split_personal_update(user: User, calendar: CalCalendar, update: dict) -> tuple[dict, dict]:
+        """Split a calendar update into what is written on the calendar and the user's own settings for it.
 
-        On a calendar shared with user, ``name`` is personal (stored in folders.CALENDAR.SUBS by the
-        user profile module), so it is taken out of the update. The owner's update is returned as is.
+        The owner's update is returned as is, with no personal settings. On a calendar shared with
+        user, the calendar row belongs to its owner: the PERSONAL_CALENDAR_FIELDS (name, color) become
+        the user's own settings (stored in folders.CALENDAR.SUBS by the user profile module) and every
+        other field is dropped, so a client sending its whole edit form still renames or recolors a
+        shared calendar for its user only, without touching the owner's calendar.
 
-        :return: the update for the calendar row, and the personal name (None when there is none).
+        :return: the update for the calendar row (always empty for a sharee), and the personal settings.
         """
-        if calendar.user_uid == user.uid or "name" not in update:
-            return update, None
-        shared_update: dict = {field: value for field, value in update.items() if field != "name"}
-        return shared_update, update["name"]
+        if calendar.user_uid == user.uid:
+            return update, {}
+        personal: dict = {field: update[field] for field in PERSONAL_CALENDAR_FIELDS if field in update}
+        return {}, personal
 
     def get_all_calendars(self, user: User) -> list[CalCalendar]:
         """Return the owned calendars plus the shared ones the user subscribed to (folders.CALENDAR.SUBS).
 
         Each calendar is populated with the user's permissions; a subscribed one without VIEW is
         dropped, so stale subscriptions vanish without error. Shared calendars not subscribed to are
-        only returned by get_shared_calendars. A shared calendar carries the user's own name for it.
+        only returned by get_shared_calendars. A shared calendar carries the user's own name and color for it.
         """
         sources: list[CalendarSource] = self._sources.get_listed(user.uid, self._subscribed_shared_keys(user))
         calendars: list[CalCalendar] = self._with_visible_permissions(user, [source.calendar for source in sources])
-        return [self.with_personal_name(user, cal) for cal in calendars]
+        return [self.with_personal_settings(user, cal) for cal in calendars]
 
     def get_shared_calendars(self, user: User) -> list[CalCalendar]:
         """Return every calendar shared with the user (direct or "anyone" share) that they can see.
@@ -173,6 +184,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         calendars: list[CalCalendar] = self._with_visible_permissions(user, self._sources.get_shared_calendars(user.uid))
         for cal in calendars:
             cal.subscribed = cal.key in subscribed
+            # The public link token is the owner's only (see with_personal_settings).
+            cal.share_token = None
         return calendars
 
     def _with_visible_permissions(self, user: User, calendars: list[CalCalendar]) -> list[CalCalendar]:
@@ -216,11 +229,25 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return source
 
     def get_displayed_calendar(self, user: User, key: str) -> CalCalendar:
-        """Return a calendar as the user sees it: permissions populated, and the user's own name when shared.
+        """Return a calendar as the user sees it: permissions populated, and the user's own name and color when shared.
 
-        For display only: the returned calendar must never be persisted (see with_personal_name).
+        A shared calendar the user cannot see (no VIEW on any class) is reported as not found, as
+        listings drop it. For display only: the returned calendar must never be persisted (see
+        with_personal_settings).
         """
-        return self.with_personal_name(user, self.get_calendar(user, key).calendar)
+        return self.with_personal_settings(user, self._require_visible_calendar(user, key).calendar)
+
+    def _require_visible_calendar(self, user: User, key: str) -> CalendarSource:
+        """Return the calendar source when user owns it or may VIEW it, else raise ERROR_CALENDAR_NOT_FOUND.
+
+        get_calendar also resolves a calendar shared with no VIEW right (e.g. create-only): such a
+        calendar is reported like an unknown key, so the endpoint does not reveal which keys exist.
+        """
+        source: CalendarSource = self.get_calendar(user, key)
+        calendar: CalCalendar = source.calendar
+        if calendar.user_uid != user.uid and (calendar.permissions is None or not self._acl.can_view(calendar.permissions)):
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+        return source
 
     def get_event_calendar(self, user: User, event_key: str) -> CalCalendar:
         """Return the calendar that holds the given event or task, or raise NOT_FOUND.
@@ -240,20 +267,31 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return source.save_calendar(cal)
 
     def update_calendar(self, user: User, key: str, calendar: CalCalendar) -> CalCalendar:
-        """Persist an updated calendar. The source lookup also enforces existence."""
-        source: CalendarSource = self.get_calendar(user, key)
+        """Persist an updated calendar (owner-only).
+
+        The calendar row is seen by its owner and every subscriber, so only the owner may change it,
+        whatever rights a share grants. A sharee's own name and color go to folders.CALENDAR.SUBS
+        instead (see split_personal_update).
+
+        :raises RequestException: ERROR_CALENDAR_NOT_FOUND, or ERROR_CALENDAR_ACCESS_DENIED when
+            user does not own the calendar.
+        """
+        source: CalendarSource = self._require_owned_calendar(user, key)
         source.update_calendar(calendar)
         return calendar
 
     def delete_calendar(self, user: User, key: str) -> list[str]:
-        """Delete a calendar and all its events.
+        """Delete a calendar and all its events (owner-only).
 
-        Also cleans up any sogo6_acl rows granting other users access to this calendar.
+        A sharee, even holding can_erase_objects, may delete the calendar's events but never the
+        calendar itself. Also cleans up any sogo6_acl rows granting other users access to this calendar.
 
         :return: the list of uids that had a share on this calendar (so the interface layer can
             clean up their folders.CALENDAR.SUBS entry too).
+        :raises RequestException: ERROR_CALENDAR_NOT_FOUND, or ERROR_CALENDAR_ACCESS_DENIED when
+            user does not own the calendar.
         """
-        source: CalendarSource = self.get_calendar(user, key)
+        source: CalendarSource = self._require_owned_calendar(user, key)
         shared_uids: list[str] = [entry.to_user for entry in self._share.get_permissions(key)]
         source.delete_calendar()
         self._share.remove_all_permissions_for_key(key)
@@ -265,9 +303,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     def _require_owned_calendar(self, user: User, key: str) -> CalendarSource:
         """Return the calendar source, raising ACCESS_DENIED if user is not its owner.
 
-        Sharing management (list / grant / patch / put) is an owner-only operation: get_calendar
-        now also resolves calendars merely shared with user, so an explicit ownership check is
-        required here to prevent a sharee from managing the resource's ACL.
+        Sharing management (list / grant / patch / put), updating and deleting the calendar and its
+        public link are owner-only: get_calendar also resolves calendars merely shared with user, so
+        an explicit ownership check is required here to keep a sharee off the calendar itself.
         """
         source: CalendarSource = self.get_calendar(user, key)
         if source.calendar.user_uid != user.uid:
@@ -370,9 +408,41 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_INSERT_FAILED) from exc
 
     def get_event(self, calendar_user: CalendarUser, event_key: str) -> CalEvent:
-        """Return a single event by key across the user's calendars, or raise NOT_FOUND."""
-        _, event = self._sources.require_event(calendar_user.owner.uid, event_key)
-        return event
+        """Return a single event by key across the user's calendars, as the acting user may see it.
+
+        Same ACL as listings: masked when the user's level on the event's class is VIEW_DATETIME,
+        reported as not found (ERROR_CALENDAR_EVENT_NOT_FOUND) when it is NONE.
+        """
+        source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
+        return self._readable_or_raise(self._acl.get_permissions(source.calendar, calendar_user), event, err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+
+    def _readable_or_raise(self, permissions: CalendarPermissions, item: CalEvent, not_found: err.E) -> CalEvent:
+        """Return an event or task as the acting user may see it (sanitize_events), or raise not_found.
+
+        An item the user may not see at all is reported like an unknown key, as listings drop it,
+        so the endpoint does not reveal which keys exist. Also guards deletion: a user cannot delete
+        what they cannot see, whatever erase right the share grants.
+        """
+        visible: list[CalEvent] = self._acl.sanitize_events([item], permissions)
+        if not visible:
+            raise RequestException(error=not_found)
+        return visible[0]
+
+    def _check_modify(self, permissions: CalendarPermissions, original: CalEvent, update: CalEvent,
+                      calendar_user: CalendarUser) -> None:
+        """Raise ERROR_CALENDAR_ACCESS_DENIED unless the acting user may modify original into update.
+
+        MODIFY is checked on the event's visibility class and, when the update moves the event to
+        another class, on that target class too: a sharee may not move an event out of, or into, a
+        class they cannot modify. The target check keeps the original organizer (MODIFY_IF_ORG
+        relies on who organizes the stored event, not on what the update claims).
+        """
+        self._acl.check_permission(permissions, CalendarPermissionAction.MODIFY, event=original, calendar_user=calendar_user)
+        if update.visibility != original.visibility:
+            self._acl.check_permission(
+                permissions, CalendarPermissionAction.MODIFY,
+                event=replace(original, visibility=update.visibility), calendar_user=calendar_user,
+            )
 
     def get_event_permissions(self, calendar_user: CalendarUser, event_key: str) -> CalendarPermissions:
         """Return the acting user's permissions on the calendar holding the given event, or raise NOT_FOUND."""
@@ -383,7 +453,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         """Update an event, handling recurrence scope and attendee propagation."""
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
-        self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=event, calendar_user=calendar_user)
+        self._check_modify(perms, event, event_update, calendar_user)
         event_update.validate()
 
         # Organizer-controlled content is editable only by the organizer - either the calendar owner
@@ -428,9 +498,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         the cancellation to attendees (iMIP CANCEL); returns None otherwise (nothing to announce).
         """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
-        self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE,
-        )
+        permissions: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
+        # An event the user cannot see is reported as unknown, whatever erase right they hold.
+        self._readable_or_raise(permissions, event, err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+        self._acl.check_permission(permissions, CalendarPermissionAction.DELETE)
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process_delete(source=source, event=event)
             # Propagate deletion to attendees if the user is the organizer
@@ -444,8 +515,11 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error deleting event %s", event_key)
             raise RequestException(error=err.ERROR_UNKOWN) from exc
 
-    def _sanitize_listing(self, calendar_user: CalendarUser, items: list[CalEvent]) -> list[CalEvent]:
-        """Resolve the user's calendars and delegate per-calendar ACL masking to the ACL engine."""
+    def _sanitize_listing(self, calendar_user: CalendarUser, items: list[CalEvent], search: str | None) -> list[CalEvent]:
+        """Resolve the user's calendars and delegate per-calendar ACL masking to the ACL engine.
+
+        On a text search, the items the user only sees masked are dropped (see sanitize_listing).
+        """
         if not items:
             return items
         calendars: dict[str, CalCalendar] = {
@@ -453,7 +527,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             for source in self._sources.get_all(calendar_user.owner.uid)
             if source.calendar.key is not None
         }
-        return self._acl.sanitize_listing(calendar_user, items, calendars)
+        return self._acl.sanitize_listing(calendar_user, items, calendars, drop_masked=bool(search))
 
     def get_all_events(
         self,
@@ -479,7 +553,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             events: list[CalEvent] = self._sources.get_all_events(calendar_user.owner.uid, start, end, search, key,
                                                                   subscribed_keys, listed_shared_keys)
             logger_calendar.debug("returned %d events (calendar=%s)", len(events), key or "all")
-            return self._sanitize_listing(calendar_user, events)
+            return self._sanitize_listing(calendar_user, events, search)
         except RequestException:
             raise
         except Exception as exc:
@@ -513,7 +587,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND,
+            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND, event=event,
         )
         try:
             applied: CalEvent | None = AttendanceProcessor.apply_response(
@@ -598,21 +672,18 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_INSERT_FAILED) from exc
 
     def get_task(self, calendar_user: CalendarUser, task_key: str) -> CalEvent:
-        """Return a single VTODO by key, or raise TASK_NOT_FOUND."""
-        _, task = self._sources.require_event(calendar_user.owner.uid, task_key)
+        """Return a single VTODO by key as the acting user may see it (see get_event), or raise TASK_NOT_FOUND."""
+        source, task = self._sources.require_event(calendar_user.owner.uid, task_key)
         if task.component_type != ComponentType.TASK:
             raise RequestException(error=err.ERROR_CALENDAR_TASK_NOT_FOUND)
-        return task
+        return self._readable_or_raise(self._acl.get_permissions(source.calendar, calendar_user), task, err.ERROR_CALENDAR_TASK_NOT_FOUND)
 
     def update_task(self, calendar_user: CalendarUser, task_key: str, task_update: CalEvent) -> CalEvent:
         """Persist an already-merged VTODO update."""
         source, task = self._sources.require_event(calendar_user.owner.uid, task_key)
         if task.component_type != ComponentType.TASK:
             raise RequestException(error=err.ERROR_CALENDAR_TASK_NOT_FOUND)
-        self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.MODIFY,
-            event=task, calendar_user=calendar_user,
-        )
+        self._check_modify(self._acl.get_permissions(source.calendar, calendar_user), task, task_update, calendar_user)
         try:
             source.update_event(task_update)
             return task_update
@@ -627,9 +698,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         source, task = self._sources.require_event(calendar_user.owner.uid, task_key)
         if task.component_type != ComponentType.TASK:
             raise RequestException(error=err.ERROR_CALENDAR_TASK_NOT_FOUND)
-        self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE,
-        )
+        permissions: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
+        # A task the user cannot see is reported as unknown, whatever erase right they hold.
+        self._readable_or_raise(permissions, task, err.ERROR_CALENDAR_TASK_NOT_FOUND)
+        self._acl.check_permission(permissions, CalendarPermissionAction.DELETE)
         try:
             source.delete_event(task.require_uid)
         except RequestException:
@@ -658,7 +730,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             listed_shared_keys: list[str] | None = None if key else self._subscribed_shared_keys(calendar_user.user)
             tasks: list[CalEvent] = self._sources.get_all_tasks(calendar_user.owner.uid, start, end, search, key, listed_shared_keys)
             logger_calendar.debug("returned %d tasks (calendar=%s)", len(tasks), key or "all")
-            return self._sanitize_listing(calendar_user, tasks)
+            return self._sanitize_listing(calendar_user, tasks, search)
         except RequestException:
             raise
         except Exception as exc:
@@ -741,7 +813,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         """
         source: CalendarSource = self.get_calendar(user, key)
         self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.VIEW)
-        return self._serialize_calendar_to_ics(source, date_start, date_end)
+        # A sharee exports what they may see: each event per its visibility class, as in listings.
+        return self._serialize_calendar_to_ics(source, date_start, date_end, permissions=source.calendar.permissions)
 
     def export_calendar(
         self, user: User, key: str,
@@ -773,19 +846,22 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         )
         return self._agent.enqueue(request, user_uid=user.uid)
 
-    @staticmethod
     def _serialize_calendar_to_ics(
-        source: CalendarSource, date_start: datetime | None = None, date_end: datetime | None = None,
-        refresh_interval: timedelta | None = None,
+        self, source: CalendarSource, date_start: datetime | None = None, date_end: datetime | None = None,
+        refresh_interval: timedelta | None = None, permissions: CalendarPermissions | None = None,
     ) -> str:
         """Serialize a calendar (header + events and tasks) to a VCALENDAR string.
 
         expand=False keeps recurring masters with their RRULE intact and includes VTODO,
         so the output mirrors the stored components rather than flat occurrences.
         ``refresh_interval`` advertises a resync period - set for live subscription feeds only.
+        ``permissions``, when given, filters and masks each event per its visibility class
+        (sanitize_events); None exports everything (the owner's public feed).
         """
         events: list[CalEvent] = source.get_all_events(date_start, date_end, expand=False)
         events.extend(source.get_all_tasks(date_start, date_end, expand=False))
+        if permissions is not None:
+            events = self._acl.sanitize_events(events, permissions)
         source.calendar.events = events
         serializer: CalCalendarSerializerIcal = CalCalendarSerializerIcal(
             CalEventsSerializerIcal(CalEventSerializerIcal()), refresh_interval=refresh_interval,
@@ -848,6 +924,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         row are updated; events absent from the payload are left untouched (unlike a mirror
         sync).
 
+        Creating events requires CREATE on the calendar. Updating an existing one also requires
+        MODIFY on it, as update_event does: the events the importer may not modify are skipped.
+
         Events whose datetimes carry no explicit timezone (RFC 5545 floating time) are
         anchored to the destination calendar's timezone - itself defaulted to the user's
         timezone at creation time.
@@ -868,6 +947,19 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
         if self._cache is None:
             raise BugException("ModuleCalendar requires a cache for calendar sync")
+        permissions: CalendarPermissions | None = source.calendar.permissions
+        if permissions is None:
+            raise BugException("apply_import called before permissions were resolved")
+        calendar_user: CalendarUser = CalendarUser(user=user, owner=User(uid=source.calendar.user_uid))
+
+        def can_update(stored: CalEvent, incoming: CalEvent) -> bool:
+            """Tell if the importer may modify the stored event into the incoming one."""
+            try:
+                self._check_modify(permissions, stored, incoming, calendar_user)
+            except RequestException:
+                return False
+            return True
+
         engine: SyncEngine = SyncEngine(sources=self._sources, cache=self._cache)
         return engine.apply_ics(
             source.calendar, ics_text,
@@ -875,6 +967,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             default_timezone=source.calendar.timezone,
             rewrite_owner_email=user.mail if IMPORT_REWRITES_OWNERSHIP else None,
             remove_attendees=IMPORT_REMOVES_ATTENDEES,
+            can_update=can_update,
         )
 
     #
@@ -896,8 +989,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         """
         if not domain_settings.SOGO_D_CALENDAR_PUBLIC_LINK_ENABLED:
             raise RequestException(error=err.ERROR_CALENDAR_PUBLIC_LINK_DISABLED)
-        source: CalendarSource = self.get_calendar(user, key)
-        self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.MODIFY)
+        # Owner-only: the public feed exposes the whole calendar to anyone holding the link, which
+        # no share right (even modify) entitles a sharee to decide.
+        source: CalendarSource = self._require_owned_calendar(user, key)
         # 64 alphanumeric chars (~381 bits): uniqueness is enforced by the UNIQUE constraint on
         # the share_token column, so no pre-check select is needed for a value this large.
         token: str = get_unique_token(SHARE_TOKEN_LENGTH)
@@ -906,9 +1000,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return token
 
     def disable_subscription(self, user: User, key: str) -> None:
-        """Revoke the public .ics subscription for a calendar (clears the token)."""
-        source: CalendarSource = self.get_calendar(user, key)
-        self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.MODIFY)
+        """Revoke the public .ics subscription for a calendar (clears the token). Owner-only, like enabling it."""
+        source: CalendarSource = self._require_owned_calendar(user, key)
         source.calendar.share_token = None
         source.update_calendar(source.calendar)
 
@@ -960,12 +1053,12 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         :param user: The user triggering the sync.
         :param key: Opaque calendar key.
         :return: id of the enqueued Agent job.
-        :raises RequestException: ERROR_CALENDAR_NOT_FOUND, ERROR_CALENDAR_ACCESS_DENIED,
+        :raises RequestException: ERROR_CALENDAR_NOT_FOUND (also when user may not VIEW it),
             ERROR_CALENDAR_NOT_SUPPORTED, or ERROR_JOB_CONCURRENT_LIMIT.
         """
         if self._agent is None:
             raise RuntimeError("ModuleCalendar.enqueue_sync requires a ClientAgent")
-        source: CalendarSource = self.get_calendar(user, key)
+        source: CalendarSource = self._require_visible_calendar(user, key)
         if source.calendar.source_type != CalendarSourceType.ICS:
             raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
         request: JobRequestSyncExternalManual = JobRequestSyncExternalManual(calendar_key=key)
@@ -973,7 +1066,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
 
     def sync_external_calendar(self, user: User, key: str) -> CalSyncResult:
         """Run the sync of an external ICS calendar (worker-side counterpart of the manual enqueue)."""
-        source: CalendarSource = self.get_calendar(user, key)
+        source: CalendarSource = self._require_visible_calendar(user, key)
         if source.calendar.source_type != CalendarSourceType.ICS:
             raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
         if self._cache is None:
@@ -1010,8 +1103,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return counts
 
     def get_sync_status(self, user: User, key: str) -> CalSyncStatus:
-        """Return the sync status for an external calendar."""
-        source: CalendarSource = self.get_calendar(user, key)
+        """Return the sync status for an external calendar the user owns or may VIEW (else ERROR_CALENDAR_NOT_FOUND)."""
+        source: CalendarSource = self._require_visible_calendar(user, key)
         if source.calendar.source_type != CalendarSourceType.ICS:
             raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
         config: dict = source.calendar.sync_config or {}

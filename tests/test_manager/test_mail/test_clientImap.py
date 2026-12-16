@@ -945,6 +945,26 @@ class TestAcl:
         acl_list = list(client.get_acl_raw("INBOX"))
         assert acl_list == [("user1", "lrswipkxtea"), ("user2", "lr")]
 
+    @pytest.mark.parametrize("raw, expected", [
+        (b'"Mes projets" bob@x.org lr anyone l', [("bob@x.org", "lr"), ("anyone", "l")]),
+        (b'"a \\"b\\" c" bob@x.org lr', [("bob@x.org", "lr")]),
+        (b'INBOX "bob smith" "" anyone l', [("bob smith", ""), ("anyone", "l")]),
+        (b'INBOX', []),
+    ])
+    def test_get_acl_raw_quoted_names(self, raw, expected):
+        fake_conn = FakeIMAPConnection()
+        fake_conn.getacl_response = ("OK", [raw])
+        client = authenticated_client(fake_conn)
+        assert list(client.get_acl_raw("folder")) == expected
+        assert [identifier for identifier, _ in client.get_acl("folder")] == [identifier for identifier, _ in expected]
+
+    def test_get_folder_owner(self):
+        client = authenticated_client(FakeIMAPConnection())
+        client.other_users = [("shared/", "/")]
+        assert client.get_folder_owner("shared/bob@x.org/Projects/2026") == "bob@x.org"
+        assert client.get_folder_owner("shared/bob@x.org") == "bob@x.org"
+        assert client.get_folder_owner("INBOX") is None
+
     def test_get_acl_raw_not_authenticated_raises(self):
         client = make_client()
         client.connection = None

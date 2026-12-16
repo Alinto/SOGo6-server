@@ -1399,33 +1399,40 @@ def test_update_folders_display_unknown_entry_raises_and_writes_nothing(patch):
     module._update_user_column.assert_not_called()
 
 
-def test_strip_folders_names_removes_only_names():
-    folders = {"CALENDAR": {"SUBS": {"k": {"display": False, "name": "Shared"}}, "OWNER": {"o": {"display": True}}},
+def test_strip_folders_personal_settings_removes_only_name_and_color():
+    folders = {"CALENDAR": {"SUBS": {"k": {"display": False, "name": "Shared", "color": "#FF0000"}},
+                            "OWNER": {"o": {"display": True}}},
                "ADDRESSBOOKS": {"OWNER": {"b": True}}}
-    assert ModuleUserProfile.strip_folders_names(folders) == {
+    assert ModuleUserProfile.strip_folders_personal_settings(folders) == {
         "CALENDAR": {"SUBS": {"k": {"display": False}}, "OWNER": {"o": {"display": True}}},
         "ADDRESSBOOKS": {"OWNER": {"b": True}}}
     # The source is left untouched
     assert folders["CALENDAR"]["SUBS"]["k"]["name"] == "Shared"
 
 
-def test_update_folder_name_dict_entry_keeps_display():
+def test_update_folder_personal_settings_dict_entry_keeps_display():
     module = _folder_module({"CALENDAR": {"SUBS": {"k": {"display": False, "name": "Old"}}}})
-    folders = module.update_folder_name("u", "CALENDAR", "k", "New")
+    folders = module.update_folder_personal_settings("u", "CALENDAR", "k", {"name": "New"})
     assert folders["CALENDAR"]["SUBS"]["k"] == {"display": False, "name": "New"}
     module._update_user_column.assert_called_once()
 
 
-def test_update_folder_name_converts_legacy_bool_entry():
+def test_update_folder_personal_settings_merges_color_keeping_name():
+    module = _folder_module({"CALENDAR": {"SUBS": {"k": {"display": True, "name": "Mine"}}}})
+    folders = module.update_folder_personal_settings("u", "CALENDAR", "k", {"color": "#FF0000"})
+    assert folders["CALENDAR"]["SUBS"]["k"] == {"display": True, "name": "Mine", "color": "#FF0000"}
+
+
+def test_update_folder_personal_settings_converts_legacy_bool_entry():
     module = _folder_module({"CALENDAR": {"SUBS": {"k": False}}})
-    folders = module.update_folder_name("u", "CALENDAR", "k", "New")
+    folders = module.update_folder_personal_settings("u", "CALENDAR", "k", {"name": "New"})
     assert folders["CALENDAR"]["SUBS"]["k"] == {"display": False, "name": "New"}
 
 
-def test_update_folder_name_not_subscribed_raises():
+def test_update_folder_personal_settings_not_subscribed_raises():
     module = _folder_module({"CALENDAR": {"OWNER": {"k": True}}})
     with pytest.raises(RequestException) as exc:
-        module.update_folder_name("u", "CALENDAR", "k", "New")
+        module.update_folder_personal_settings("u", "CALENDAR", "k", {"name": "New"})
     assert exc.value.error == err.ERROR_FOLDER_KEY_NOT_FOUND
     module._update_user_column.assert_not_called()
 

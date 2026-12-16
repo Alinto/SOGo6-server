@@ -20,9 +20,12 @@ from app.utils.logger.logger import logger_calendar
 from app.utils.maths.sogo_hash import generate_uuid
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.manager.cache.ClientRedis import ClientRedis
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.source.CalendarSource import CalendarSource
     from app.module.calendar.source.CalendarSources import CalendarSources
 
 
@@ -89,6 +92,7 @@ class SyncEngine:
         delete_missing: bool, default_timezone: str | None = None,
         rewrite_owner_email: str | None = None,
         remove_attendees: bool = False,
+        can_update: Callable[[CalEvent, CalEvent], bool] | None = None,
     ) -> CalSyncResult:
         """Parse an ICS payload and apply it to the calendar via the upsert/diff pipeline.
 
@@ -109,6 +113,9 @@ class SyncEngine:
         :param remove_attendees: When True, every parsed event has its ATTENDEE list cleared -
             used by the import flow when imported events must not carry over their original
             guest list. Defaults to False (attendees preserved).
+        :param can_update: When set, called with ``(stored event, incoming event)`` before an
+            existing event is changed; the incoming event is skipped when it returns False. Used by
+            the import flow to apply the importer's rights. None (sync) updates unconditionally.
         :return: Counters of inserted, updated and deleted rows.
         :raises RequestException: ERROR_CALENDAR_ICS_PARSE_FAILED if the payload exceeds
             ``MAX_ICS_EVENTS`` or cannot be deserialized.
@@ -127,19 +134,23 @@ class SyncEngine:
         if remove_attendees:
             for event in remote_events:
                 event.attendees = []
-        return self._apply_diff(calendar, remote_events, delete_missing=delete_missing, default_timezone=default_timezone)
+        return self._apply_diff(
+            calendar, remote_events, delete_missing=delete_missing, default_timezone=default_timezone, can_update=can_update,
+        )
 
     def _apply_diff(  # pylint: disable=too-many-locals
         self, calendar: CalCalendar, remote_events: list[CalEvent], *,
         delete_missing: bool, default_timezone: str | None = None,
+        can_update: Callable[[CalEvent, CalEvent], bool] | None = None,
     ) -> CalSyncResult:
         """Compare remote events with local DB and apply inserts/updates, plus optional deletes.
 
-        The sync engine writes directly to the source, bypassing the module ACL checks.
+        The sync engine writes directly to the source, bypassing the module ACL checks: a caller
+        acting for a user passes ``can_update`` (see apply_ics).
         ``delete_missing`` controls whether local rows absent from the payload are removed.
         ``default_timezone`` anchors floating datetimes (no explicit TZ) when set.
         """
-        source = self._sources.get(calendar)
+        source: CalendarSource = self._sources.get(calendar)
         local_metadata: list[CalEventSyncMeta] = source.get_sync_metadata()
         local_by_key: dict[tuple[str, datetime | None], CalEventSyncMeta] = {
             (m.uid, m.recurrence_id): m for m in local_metadata
@@ -153,8 +164,8 @@ class SyncEngine:
         # either present in the same payload, or already persisted in the calendar. Google
         # Calendar (and other producers) sometimes export detached occurrences without their
         # master when the master falls outside the export window - skip those silently.
-        known_master_uids: set[str] = {m.require_uid for m in remote_masters}
-        known_master_uids.update(meta.uid for meta in local_metadata if meta.recurrence_id is None)
+        local_master_uids: set[str] = {meta.uid for meta in local_metadata if meta.recurrence_id is None}
+        known_master_uids: set[str] = {m.require_uid for m in remote_masters} | local_master_uids
 
         inserted: int = 0
         updated: int = 0
@@ -171,6 +182,11 @@ class SyncEngine:
                 continue
             key = (remote_evt.require_uid, remote_evt.recurrence_id)
             if key not in local_by_key:
+                # A new occurrence of a series already in the calendar changes that series.
+                if (can_update is not None and remote_evt.recurrence_id is not None and remote_evt.uid in local_master_uids
+                        and not self._is_update_allowed(source.get_master_event_by_uid(remote_evt.require_uid), remote_evt, can_update)):
+                    skipped += 1
+                    continue
                 if not remote_evt.key:
                     remote_evt.key = generate_uuid()
                 source.insert_event(remote_evt)
@@ -178,6 +194,9 @@ class SyncEngine:
             else:
                 local_meta: CalEventSyncMeta = local_by_key[key]
                 if self._is_modified_meta(local_meta, remote_evt):
+                    if can_update is not None and not self._is_update_allowed(source.get_event(local_meta.key), remote_evt, can_update):
+                        skipped += 1
+                        continue
                     remote_evt.key = local_meta.key
                     remote_evt.db_id = local_meta.db_id
                     source.update_event(remote_evt)
@@ -196,6 +215,16 @@ class SyncEngine:
             inserted=inserted, updated=updated, deleted=deleted,
             total=len(remote_keys), skipped=skipped,
         )
+
+    @staticmethod
+    def _is_update_allowed(
+        stored: CalEvent | None, incoming: CalEvent, can_update: Callable[[CalEvent, CalEvent], bool],
+    ) -> bool:
+        """Return True if can_update accepts changing stored into incoming; a row gone meanwhile is refused."""
+        if stored is not None and can_update(stored, incoming):
+            return True
+        logger_calendar.warning("Import skipped uid=%s: the importer may not modify the existing event", incoming.uid)
+        return False
 
     @staticmethod
     def _prepare_remote(

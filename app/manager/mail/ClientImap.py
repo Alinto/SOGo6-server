@@ -288,6 +288,7 @@ def _is_mailbox_nonexistent_error(datas: list) -> bool:
 
 
 # Tokens of a NAMESPACE response: parenthesis, quoted string (with escapes) or atom (NIL, ...)
+_IMAP_ACL_TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|\S+')
 _IMAP_NAMESPACE_TOKEN = re.compile(r'\(|\)|"((?:[^"\\]|\\.)*)"|([^\s()"]+)')
 
 
@@ -333,6 +334,23 @@ def _parse_namespace_response(raw: str) -> tuple[list[tuple[str, str|None]],
         # Extensions (entry[2:]) are ignored as allowed by the RFC
         groups.append([(entry[0], entry[1]) for entry in group] if group else [])
     return (groups[0], groups[1], groups[2])
+
+def _parse_getacl_response(raw: str) -> list[tuple[str, str]]:
+    """Parse an IMAP GETACL response into its (identifier, rights) pairs.
+
+    The folder name comes first and is skipped. It is quoted when it holds a space, and so may be an
+    identifier or its rights (empty rights are sent as "").
+
+    :param raw: The untagged ACL response, without the '* ACL ' part.
+    :type raw: str
+    :return: The (identifier, rights) pairs, in the server's order.
+    :rtype: list[tuple[str, str]]
+    """
+    tokens: list[str] = [
+        re.sub(r"\\(.)", r"\1", match.group(1)) if match.group(1) is not None else match.group(0)
+        for match in _IMAP_ACL_TOKEN.finditer(raw)
+    ]
+    return list(zip(tokens[1::2], tokens[2::2]))
 
 class ImapNamespace:
     """
@@ -727,6 +745,22 @@ class ClientImap(ClientMailServer):
         :rtype: bool
         """
         return not any(folder_path.startswith(prefix) for prefix, _ in self.other_users)
+
+    def get_folder_owner(self, folder_path: str) -> str | None:
+        """
+        Return the IMAP login of the user who shared this folder with the logged user
+
+        :param folder_path: Path of the folder
+        :type folder_path: str
+        :return: The owner, i.e. the first level under the "other users" namespace
+            (shared/bob@example.org/Projects), None if the logged user owns the folder
+        :rtype: str | None
+        """
+        for prefix, delimiter in self.other_users:
+            if folder_path.startswith(prefix):
+                relative_path = folder_path[len(prefix):]
+                return (relative_path.split(delimiter, 1)[0] if delimiter else relative_path) or None
+        return None
 
 
 #########
@@ -1379,20 +1413,9 @@ class ClientImap(ClientMailServer):
                 raise RequestException(f"Failed to unsubscribe to {folder_path}", err.ERROR_IMAP_FAILED)
 
             # Parse the response: data[0] is typically bytes like b'INBOX identifier1 rights1 identifier2 rights2 ...'
-            response = datas[0].decode()
-
-            # Split the response: first part is folder name, rest are identifier/rights pairs
-            parts = response.split()
-
-            # Skip first part (folder name) and parse pairs
-            i = 1  # Start after folder name
-            while i < len(parts) - 1:
-                identifier = parts[i]
-                imap_rights = parts[i + 1]
+            for identifier, imap_rights in _parse_getacl_response(datas[0].decode()):
                 # Convert IMAP rights string to SOGo rights dictionary
-                sogo_rights = _convert_imap_to_rights(imap_rights)
-                yield (identifier, sogo_rights)
-                i += 2
+                yield (identifier, _convert_imap_to_rights(imap_rights))
         else:
             raise BugException("Not authenticated meaning self.connect() and self.login() was not called beforehands")
 
@@ -1511,13 +1534,7 @@ class ClientImap(ClientMailServer):
                 raise RequestException(f"Failed to get ACL for {folder_path}: {first_error}", err.ERROR_IMAP_FAILED)
 
             # Parse the response: data[0] is typically bytes like b'INBOX identifier1 rights1 identifier2 rights2 ...'
-            parts = datas[0].decode().split()
-
-            # Skip first part (folder name) and yield identifier/rights pairs
-            i = 1
-            while i < len(parts) - 1:
-                yield (parts[i], parts[i + 1])
-                i += 2
+            yield from _parse_getacl_response(datas[0].decode())
         else:
             raise BugException("Not authenticated meaning self.connect() and self.login() was not called beforehands")
 

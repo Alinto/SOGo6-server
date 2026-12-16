@@ -23,9 +23,9 @@ def _build_interface(user_tz="Europe/Paris", subs=None):
     # Return the calendar passed in so we can assert on what was built.
     inter.module.create_calendar.side_effect = lambda user, cal: cal
     # Pure helpers keep their real behaviour; get_displayed_calendar goes through the mocked get_calendar.
-    inter.module.with_personal_name.side_effect = ModuleCalendar.with_personal_name
+    inter.module.with_personal_settings.side_effect = ModuleCalendar.with_personal_settings
     inter.module.split_personal_update.side_effect = ModuleCalendar.split_personal_update
-    inter.module.get_displayed_calendar.side_effect = lambda user, key: ModuleCalendar.with_personal_name(
+    inter.module.get_displayed_calendar.side_effect = lambda user, key: ModuleCalendar.with_personal_settings(
         user, inter.module.get_calendar(user, key).calendar)
     inter._calendar_deserializer = CalCalendarDeserializerDict()
     inter._calendar_serializer = CalCalendarSerializerDict()
@@ -79,7 +79,7 @@ def test_create_calendar_default_type_absent_stays_none():
 
 def test_update_calendar_converts_default_type_to_enum():
     inter = _build_interface()
-    inter.module.get_calendar.return_value.calendar = CalCalendar(key="k", user_uid="u", name="C")
+    inter.module.get_calendar.return_value.calendar = CalCalendar(key="k", user_uid="alice@example.com", name="C")
     inter.module.update_calendar.side_effect = lambda user, key, cal: cal
     inter.update_calendar("k", {"default_type": "confidential"})
     merged = inter.module.update_calendar.call_args.args[2]
@@ -89,21 +89,21 @@ def test_update_calendar_converts_default_type_to_enum():
 def test_update_calendar_default_type_null_clears():
     inter = _build_interface()
     inter.module.get_calendar.return_value.calendar = CalCalendar(
-        key="k", user_uid="u", name="C", default_type=EventVisibility.PRIVATE)
+        key="k", user_uid="alice@example.com", name="C", default_type=EventVisibility.PRIVATE)
     inter.module.update_calendar.side_effect = lambda user, key, cal: cal
     inter.update_calendar("k", {"default_type": None})
     merged = inter.module.update_calendar.call_args.args[2]
     assert merged.default_type is None
 
 
-# ========== personal name of a shared calendar ==========
+# ========== personal name and color of a shared calendar ==========
 
-def _shared_calendar(inter, name="Owner name"):
+def _shared_calendar(inter, name="Owner name", stored_subs_entry=None):
     calendar = CalCalendar(key="k", user_uid="bob@example.com", name=name, color="#000000")
     inter.module.get_calendar.return_value.calendar = calendar
     inter.module.update_calendar.side_effect = lambda user, key, cal: cal
-    inter._user_module.update_folder_name.return_value = {
-        "CALENDAR": {"SUBS": {"k": {"display": True, "name": "Mine"}}},
+    inter._user_module.update_folder_personal_settings.return_value = {
+        "CALENDAR": {"SUBS": {"k": stored_subs_entry or {"display": True, "name": "Mine"}}},
     }
     return calendar
 
@@ -128,24 +128,38 @@ def test_update_calendar_shared_name_only_writes_folders_not_calendar():
     response, _ = inter.update_calendar("k", {"name": "Mine"})
     assert response["error_code"] == "S000000"
     assert response["data"]["name"] == "Mine"
-    inter._user_module.update_folder_name.assert_called_once_with(
-        "alice@example.com", "CALENDAR", "k", "Mine", owner_key="SUBS")
+    inter._user_module.update_folder_personal_settings.assert_called_once_with(
+        "alice@example.com", "CALENDAR", "k", {"name": "Mine"}, owner_key="SUBS")
     inter.module.update_calendar.assert_not_called()
 
 
-def test_update_calendar_shared_other_fields_still_go_to_calendar_without_name():
+def test_update_calendar_shared_edit_form_is_personal_and_never_touches_calendar():
+    # The UI edit form always sends name, color, description and timezone together.
+    inter = _build_interface(subs={"k": {"display": True, "name": "Owner name"}})
+    calendar = _shared_calendar(inter, stored_subs_entry={"display": True, "name": "Mine", "color": "#FFFFFF"})
+    response, _ = inter.update_calendar("k", {"name": "Mine", "color": "#FFFFFF", "description": "d",
+                                              "timezone": "America/New_York"})
+    assert response["error_code"] == "S000000"
+    assert (response["data"]["name"], response["data"]["color"]) == ("Mine", "#FFFFFF")
+    inter._user_module.update_folder_personal_settings.assert_called_once_with(
+        "alice@example.com", "CALENDAR", "k", {"name": "Mine", "color": "#FFFFFF"}, owner_key="SUBS")
+    inter.module.update_calendar.assert_not_called()
+    assert (calendar.name, calendar.color, calendar.description) == ("Owner name", "#000000", None)
+
+
+def test_update_calendar_shared_owner_fields_only_is_a_no_op():
     inter = _build_interface(subs={"k": {"display": True, "name": "Owner name"}})
     _shared_calendar(inter)
-    inter.update_calendar("k", {"name": "Mine", "color": "#FFFFFF"})
-    merged = inter.module.update_calendar.call_args.args[2]
-    assert merged.name == "Owner name"
-    assert merged.color == "#FFFFFF"
+    response, _ = inter.update_calendar("k", {"is_default": True})
+    assert response["error_code"] == "S000000"
+    inter.module.update_calendar.assert_not_called()
+    inter._user_module.update_folder_personal_settings.assert_not_called()
 
 
 def test_update_calendar_shared_not_subscribed_returns_folder_error():
     inter = _build_interface()
     _shared_calendar(inter)
-    inter._user_module.update_folder_name.side_effect = RequestException(error=err.ERROR_FOLDER_KEY_NOT_FOUND)
+    inter._user_module.update_folder_personal_settings.side_effect = RequestException(error=err.ERROR_FOLDER_KEY_NOT_FOUND)
     response, _ = inter.update_calendar("k", {"name": "Mine"})
     assert response["error_code"] == err.ERROR_FOLDER_KEY_NOT_FOUND.c
     inter.module.update_calendar.assert_not_called()
@@ -157,7 +171,7 @@ def test_update_calendar_owner_renames_calendar_row():
     inter.module.update_calendar.side_effect = lambda user, key, cal: cal
     inter.update_calendar("k", {"name": "New"})
     assert inter.module.update_calendar.call_args.args[2].name == "New"
-    inter._user_module.update_folder_name.assert_not_called()
+    inter._user_module.update_folder_personal_settings.assert_not_called()
 
 
 def test_subscribed_calendar_keys_reads_display_of_dict_entries():
