@@ -276,6 +276,9 @@ ERROR_CALENDAR_EVENT_REVISION_OBSOLETE       = E("S000629", "Event Has Been Revi
 ERROR_CALENDAR_NOT_ATTENDEE                  = E("S000630", "Not An Attendee Of This Event", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_CANNOT_SUBSCRIBE_OWN          = E("S000631", "Cannot Subscribe To Your Own Calendar", HTTPStatus.BAD_REQUEST)
 ERROR_CALENDAR_EXPORT_DISABLED               = E("S000632", "Calendar Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_RESOURCE_ACCESS_DENIED        = E("S000633", "Cannot Access Resource", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_RESOURCE_BUSY                 = E("S000634", "Resource Is Already Booked", HTTPStatus.CONFLICT)
+ERROR_CALENDAR_RESOURCE_MAX_BOOKINGS         = E("S000635", "Maximum Number Of Simultaneous Bookings Reached For Resource", HTTPStatus.CONFLICT)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)

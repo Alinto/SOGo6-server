@@ -13,7 +13,10 @@ from app.config.settings.DomainSettings import (
 from app.config.settings.UserSettings import UserCalendarGeneralSettings, UserGeneralSettings
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
 from app.module.auth.ModuleUserSource import ModuleUserSource
+from app.module.auth.model.UserSourceResource import UserSourceResource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
+from app.module.calendar.booking.ResourceBookingException import ResourceBookingException
+from app.module.calendar.model.CalResource import CalResource
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS, ShareCalendar
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
@@ -237,17 +240,92 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
     #
     # Events
     #
+    #
+    # Resources
+    #
+    def _find_resources(self, emails: Iterable[str]) -> list[CalResource]:
+        """Return the resources among the given attendee addresses, found in the user sources of the domain.
+
+        Nothing is queried when no user source of the domain has resources (US_HAS_RESOURCE).
+        The resource address kept is the attendee's one, so the calendar module matches it in the event.
+        """
+        if not self._user_source_module.has_resource_source():
+            return []
+        found: dict[str, UserSourceResource] = self._user_source_module.find_resources_by_email(self.user, list(emails))
+        return [
+            CalResource(uid=resource.uid, email=email, name=resource.cn,
+                        max_bookings=resource.max_bookings, default_acl=resource.default_acl)
+            for email, resource in found.items()
+        ]
+
+    def _ensure_resource_accounts(self, resources: list[CalResource], invited_emails: Iterable[str]) -> None:
+        """Create, the first time they are booked, the profile and personal calendar of the invited resources.
+
+        A resource never logs in, so nothing was created for it at login (InterfaceAuthUser onboarding).
+        Its profile is needed to show its calendar to the users subscribing to it.
+        """
+        invited: set[str] = {email.lower() for email in invited_emails}
+        for resource in resources:
+            if resource.email_key not in invited:
+                continue
+            profile_created: bool = False
+            if not self._user_module.is_user_profile_present(resource.uid):
+                resource_user: User = User(uid=resource.uid, cn=resource.name)
+                resource_user.mail = resource.email
+                resource_user.user_class = cs.USER_CLASS_RES
+                self._user_module.create_user_profile(resource_user)
+                profile_created = True
+            calendar, calendar_created = self.module.ensure_resource_calendar(resource)
+            if profile_created or calendar_created:
+                self._user_module.add_folder_key(resource.uid, "CALENDAR", calendar.require_key, keep_existing=True)
+
+    @staticmethod
+    def _resource_emails(resources: list[CalResource]) -> set[str]:
+        """Addresses of the resources, never sent any iMIP message (they answer by themselves)."""
+        return {resource.email_key for resource in resources}
+
+    @staticmethod
+    def _booking_error_response(ex: ResourceBookingException) -> tuple[dict[str, Any], int]:
+        """API response for a refused booking: the error, with the conflicting bookings in ``conflicts``."""
+        response, status = create_api_base_response(None, ex.error)
+        response["conflicts"] = [
+            {
+                "resource_email": conflict.resource_email,
+                "resource_name": conflict.resource_name,
+                "date_start": conflict.date_start.isoformat(),
+                "date_end": conflict.date_end.isoformat(),
+                "forceable": conflict.forceable,
+            }
+            for conflict in ex.conflicts
+        ]
+        return response, status
+
+    #
+    # Events
+    #
     def create_event(self, calendar_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """Create a new event in the given calendar, sending an iMIP invitation when it has attendees."""
+        """Create a new event in the given calendar, sending an iMIP invitation when it has attendees.
+
+        The resources among the attendees are booked (accepted when free) and never get the invitation.
+        ``force`` in the body forces a booking in conflict when the resource allows it (max bookings -1).
+        """
         try:
+            force: bool = bool(body.pop("force", False))
             calendar_user: CalendarUser = self._calendar_user_for(calendar_key)
             event: CalEvent = self._event_deserializer.deserialize(body)
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
-            created: CalEvent = self.module.create_event(calendar_user, calendar_key, event, organizer)
-            imip_msg: ImipMessage | None = ImipBuilder.build_request(created)
+            attendee_emails: list[str] = [attendee.email for attendee in event.attendees]
+            resources: list[CalResource] = self._find_resources(attendee_emails)
+            self._ensure_resource_accounts(resources, attendee_emails)
+            created: CalEvent = self.module.create_event(calendar_user, calendar_key, event, organizer,
+                                                         resources=resources, force=force)
+            imip_msg: ImipMessage | None = ImipBuilder.build_request(created, exclude_emails=self._resource_emails(resources))
             if imip_msg is not None:
                 self._send_imip(imip_msg)
             return create_api_base_response(self._event_serializer.serialize(created), code=201)
+        except ResourceBookingException as ex:
+            logger_api.info("create_event refused for user %s calendar %s: %s", self.user.uid, calendar_key, ex)
+            return self._booking_error_response(ex)
         except RequestException as ex:
             logger_api.error("create_event failed for user %s calendar %s: %s", self.user.uid, calendar_key, ex)
             return create_api_base_response(None, ex.error)
@@ -290,20 +368,35 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             return create_api_base_response(None, ex.error)
 
     def patch_event(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """Apply partial updates to an event."""
+        """Apply partial updates to an event.
+
+        The resources still invited are booked again on the new state of the event; ``force`` in the
+        body forces a booking in conflict when the resource allows it (max bookings -1).
+        """
         try:
+            force: bool = bool(body.pop("force", False))
             calendar_user: CalendarUser = self._event_user_for(event_key)
             existing: CalEvent = self.module.get_event(calendar_user, event_key)
+            # Resources removed by the update are looked up too, so their copy is found and deleted
+            previous_emails: list[str] = [attendee.email for attendee in existing.attendees]
             event_update: CalEvent = self._event_deserializer.deserialize_with_update(existing, body)
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
-            updated: CalEvent = self.module.update_event(calendar_user, event_key, event_update, organizer)
+            attendee_emails: list[str] = [attendee.email for attendee in event_update.attendees]
+            resources: list[CalResource] = self._find_resources(previous_emails + attendee_emails)
+            if event_update.is_organized_by(calendar_user.owner.mail) or not event_update.organizer:
+                self._ensure_resource_accounts(resources, attendee_emails)
+            updated: CalEvent = self.module.update_event(calendar_user, event_key, event_update, organizer,
+                                                         resources=resources, force=force)
             # Only the organizer notifies attendees: a non-organizer attendee editing their own copy
             # (e.g. their personal reminders) must not send a REQUEST in the organizer's name.
             if updated.is_organized_by(calendar_user.owner.mail):
-                imip_msg: ImipMessage | None = ImipBuilder.build_request(updated)
+                imip_msg: ImipMessage | None = ImipBuilder.build_request(updated, exclude_emails=self._resource_emails(resources))
                 if imip_msg is not None:
                     self._send_imip(imip_msg)
             return create_api_base_response(self._event_serializer.serialize(updated))
+        except ResourceBookingException as ex:
+            logger_api.info("patch_event refused for user %s event %s: %s", self.user.uid, event_key, ex)
+            return self._booking_error_response(ex)
         except RequestException as ex:
             logger_api.error("patch_event failed for user %s event %s: %s", self.user.uid, event_key, ex)
             return create_api_base_response(None, ex.error)
@@ -342,11 +435,19 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             return create_api_base_response(None, ERROR_CALENDAR_JSON_PARSE_FAILED)
 
     def delete_event(self, event_key: str) -> tuple[dict[str, Any], int]:
-        """Delete an event, sending an iMIP cancellation to attendees when the organizer deletes it."""
+        """Delete an event, sending an iMIP cancellation to attendees when the organizer deletes it.
+
+        Resources get no cancellation: their copy is soft-deleted, which frees the slot.
+        """
         try:
-            cancelled: CalEvent | None = self.module.delete_event(self._event_user_for(event_key), event_key)
+            calendar_user: CalendarUser = self._event_user_for(event_key)
+            resources: list[CalResource] = []
+            if self._user_source_module.has_resource_source():
+                existing: CalEvent = self.module.get_event(calendar_user, event_key)
+                resources = self._find_resources(attendee.email for attendee in existing.attendees)
+            cancelled: CalEvent | None = self.module.delete_event(calendar_user, event_key, resources=resources)
             if cancelled is not None:
-                imip_msg: ImipMessage | None = ImipBuilder.build_cancel(cancelled)
+                imip_msg: ImipMessage | None = ImipBuilder.build_cancel(cancelled, exclude_emails=self._resource_emails(resources))
                 if imip_msg is not None:
                     self._send_imip(imip_msg)
             return create_api_base_response(None)

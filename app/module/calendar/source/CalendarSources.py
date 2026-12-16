@@ -38,6 +38,17 @@ class CalendarSources:
         self._db = db
         self._repo_calendar = RepositoryCalendar(db)
         self._share: ShareCalendar | None = share
+        # Calendar owner uid of attendees whose uid is not their address (resources), by lowercased address
+        self._owner_uid_by_email: dict[str, str] = {}
+
+    def register_attendee_owners(self, owner_uid_by_email: dict[str, str]) -> None:
+        """Tell propagation which calendar owner uid holds an attendee's copy, when it is not the address.
+
+        A resource's calendar is owned by its user source uid, which may differ from its address.
+        Addresses are matched without case.
+        """
+        for email, owner_uid in owner_uid_by_email.items():
+            self._owner_uid_by_email[email.lower()] = owner_uid
 
     def get(self, calendar: CalCalendar) -> CalendarSource:
         """Return the appropriate CalendarSource for the given calendar.
@@ -394,8 +405,9 @@ class CalendarSources:
 
     def _resolve_attendee_source(self, attendee_email: str) -> CalendarSource | None:
         """Return the default writable calendar source owned by an attendee, or None if external."""
-        source: CalendarSource | None = self.get_default(attendee_email)
+        owner_uid: str = self._owner_uid_by_email.get(attendee_email.lower(), attendee_email)
+        source: CalendarSource | None = self.get_default(owner_uid)
         if source is None:
-            writable: list[CalendarSource] = [s for s in self.get_owned(attendee_email) if s.is_writable()]
+            writable: list[CalendarSource] = [s for s in self.get_owned(owner_uid) if s.is_writable()]
             source = writable[0] if writable else None
         return source

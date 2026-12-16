@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 
 from app.config.settings.DomainSettings import UserSourceSettingsObj, UserSourceSettings
 from app.module.auth.model.CardGABContact import CardGABContact
+from app.module.auth.model.UserSourceResource import UserSourceResource
 from app.utils import exceptions as exc
 from app.utils.db import Condition
 from app.utils import errors as err
@@ -466,6 +467,157 @@ class ModuleUserSource:
         # Allow logic (SOGo 5 ModulesConstraints): a listed module needs every constraint to match
         for module_name, constraints in user_source_settings.US_MODULE_ACCESS.items():
             setattr(user.access, module_name.lower(), self._match_constraints(user_info, constraints))
+
+        if self.is_resource_record(user_info, user_source_settings):
+            user.user_class = cs.USER_CLASS_RES
+
+    #
+    # Resources
+    #
+    @staticmethod
+    def _field_values(record: dict, field: str) -> list:
+        """
+        Values of a record field, the field name compared without case
+        (LDAP attribute names are case insensitive: objectClass, objectclass...).
+
+        :param record: User record, each field is a list of values
+        :type record: dict
+        :param field: Field name
+        :type field: str
+        :return: The values, empty if the field is missing
+        :rtype: list
+        """
+        if field in record:
+            return record[field] or []
+        field_lower = field.lower()
+        for key, values in record.items():
+            if key.lower() == field_lower:
+                return values or []
+        return []
+
+    @classmethod
+    def is_resource_record(cls, record: dict, us: UserSourceSettingsObj) -> bool:
+        """
+        True if the record is a resource: the source has US_HAS_RESOURCE and either
+        - LDAP only: objectClass contains calendarResource (case insensitive), or
+        - US_FIELD_KIND is set and one of its values is in US_RESOURCE_KINDS (case insensitive).
+        Missing or empty kind: a normal user. Nothing is checked when US_HAS_RESOURCE is false.
+
+        :param record: User record, each field is a list of values
+        :type record: dict
+        :param us: Settings of the user source holding the record
+        :type us: UserSourceSettingsObj
+        :return: True if the record is a resource
+        :rtype: bool
+        """
+        if not us.US_HAS_RESOURCE:
+            return False
+        if us.US_TYPE == "ldap":
+            object_classes = cls._field_values(record, "objectClass")
+            if any(str(value).lower() == cs.LDAP_CALENDAR_RESOURCE_CLASS for value in object_classes if value is not None):
+                return True
+        if not us.US_FIELD_KIND:
+            return False
+        kinds = {kind.lower() for kind in us.US_RESOURCE_KINDS}
+        return any(str(value).strip().lower() in kinds
+                   for value in cls._field_values(record, us.US_FIELD_KIND) if value is not None)
+
+    @classmethod
+    def get_max_bookings(cls, record: dict, us: UserSourceSettingsObj) -> int:
+        """
+        Maximum number of simultaneous bookings of a resource, read in US_RESOURCE_MULTIBOOKING.
+        0 (also when missing or not a number): no limit. N > 0: at most N. Negative: -1, busy at the first booking
+        (a conflict the organizer can force).
+
+        :param record: Resource record, each field is a list of values
+        :type record: dict
+        :param us: Settings of the user source holding the record
+        :type us: UserSourceSettingsObj
+        :return: 0, a positive limit or -1
+        :rtype: int
+        """
+        if not us.US_RESOURCE_MULTIBOOKING:
+            return 0
+        values = cls._field_values(record, us.US_RESOURCE_MULTIBOOKING)
+        if not values or values[0] is None:
+            return 0
+        try:
+            max_bookings = int(str(values[0]).strip())
+        except ValueError:
+            logger.warning("US_RESOURCE_MULTIBOOKING value '%s' is not a number, no limit used", values[0])
+            return 0
+        return -1 if max_bookings < 0 else max_bookings
+
+    def has_resource_source(self) -> bool:
+        """
+        True if at least one user source of the domain has resources (US_HAS_RESOURCE).
+        When False, nothing about resources must be checked (no cost for domains without resources).
+
+        :return: True if a user source has resources
+        :rtype: bool
+        """
+        return any(us.US_HAS_RESOURCE for us in self.all_user_sources.values())
+
+    def find_resources_by_email(self, user_auth: User, emails: list[str]) -> dict[str, UserSourceResource]:
+        """
+        Find which of the given addresses are resources of the user sources of the domain.
+        Only the user sources with US_HAS_RESOURCE are queried, so nothing is done for a domain without resources.
+
+        :param user_auth: The user asking (used to bind on the user sources)
+        :type user_auth: User
+        :param emails: Addresses to check (attendees of an event)
+        :type emails: list[str]
+        :return: The resources found, by lowercased address
+        :rtype: dict[str, UserSourceResource]
+        """
+        resources: dict[str, UserSourceResource] = {}
+        sources = [us for us in self.all_user_sources.values() if us.US_HAS_RESOURCE]
+        if not sources:
+            return resources
+        for email in {email.lower() for email in emails if email}:
+            for us_settings in sources:
+                resource = self._find_resource_in_one_us(user_auth, email, us_settings)
+                if resource is not None:
+                    resources[email] = resource
+                    break
+        return resources
+
+    def _find_resource_in_one_us(self, user_auth: User, email: str, us: UserSourceSettingsObj) -> UserSourceResource | None:
+        """
+        Look for a resource with this address (any US_MAIL field) in one user source.
+
+        :param user_auth: The user asking
+        :type user_auth: User
+        :param email: Address to look for
+        :type email: str
+        :param us: User source to search
+        :type us: UserSourceSettingsObj
+        :return: The resource, or None if the address is unknown or is not a resource
+        :rtype: UserSourceResource | None
+        """
+        mail_conds: list[Condition.Condition] = [Condition.EqualCondition(field, email) for field in us.US_MAIL]
+        search_cond: Condition.Condition = mail_conds[0] if len(mail_conds) == 1 else Condition.OrCondition(*mail_conds)
+        client_us = self._get_manager_for_user_source(us)
+        try:
+            record = client_us.get_user_info(email, search_cond, user_auth.uid, user_auth.domain, user_auth.password)
+        except exc.AggravatedException as ex:
+            if ex.error == err.ERROR_US_NOT_UNIQUE_USER:
+                logger.warning("Several entries of user source %s have the address %s, not used as a resource", us.US_UID, email)
+                return None
+            raise
+        if not record or not self.is_resource_record(record, us):
+            return None
+        uid_values = self._field_values(record, us.US_FIELD_UID)
+        if not uid_values:
+            return None
+        return UserSourceResource(
+            uid=str(uid_values[0]),
+            email=self._first_value(record, us.US_MAIL[0], email),
+            cn=self._first_value(record, us.US_FIELD_CN, email),
+            source_id=us.US_UID,
+            max_bookings=self.get_max_bookings(record, us),
+            default_acl=us.US_RESOURCE_DEFAULT_ACL,
+        )
 
     @staticmethod
     def _first_value(user_info: dict, field: str, default: str) -> str:

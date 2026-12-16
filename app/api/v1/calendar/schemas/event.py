@@ -164,6 +164,9 @@ class CalendarEventCreateSchema(DatesValidationSchema):
     recurrence_exceptions = fields.List(fields.String(), load_default=list, metadata={"example": []})
     recurrence_id = fields.String(load_default=None, allow_none=True)
     completed_at = fields.String(load_default=None, allow_none=True)
+    force = fields.Boolean(load_default=False, metadata={
+        "description": "Book the resources even if they are already booked, when they allow it "
+                       "(error S000634). Never overrides a resource full (S000635)."})
 
 
 class CalendarEventPatchSchema(DatesValidationSchema):
@@ -195,6 +198,9 @@ class CalendarEventPatchSchema(DatesValidationSchema):
     recurrence_id = fields.String(allow_none=True)
     recurrence_range = fields.String(allow_none=True)
     completed_at = fields.String(allow_none=True)
+    force = fields.Boolean(load_default=False, metadata={
+        "description": "Book the resources even if they are already booked, when they allow it "
+                       "(error S000634). Never overrides a resource full (S000635)."})
 
 
 class AttendanceSchema(Schema):
@@ -217,10 +223,23 @@ class AttendanceSchema(Schema):
     )
 
 
+class ResourceConflictSchema(Schema):
+    """A booking preventing a resource from accepting the event (slot only, never the event content)."""
+
+    resource_email = fields.String(metadata={"example": "room1@example.org"})
+    resource_name = fields.String(metadata={"example": "Room 1"})
+    date_start = fields.String(metadata={"description": "ISO 8601 datetime.", "example": "2026-04-22T09:00:00+00:00"})
+    date_end = fields.String(metadata={"description": "ISO 8601 datetime.", "example": "2026-04-22T10:00:00+00:00"})
+    forceable = fields.Boolean(metadata={"description": "True when saving again with force=true books the resource anyway."})
+
+
 class CalendarEventResponseSchema(ApiBaseResponse):
     """Response schema for a single calendar event."""
 
     data = fields.Nested(CalendarEventSchema, allow_none=True)
+    conflicts = fields.List(fields.Nested(ResourceConflictSchema), metadata={
+        "description": "Only with errors S000634 (resource already booked, forceable) and S000635 "
+                       "(resource full, not forceable): the bookings in the way. Nothing was saved."})
 
 
 class CalendarEventListDataSchema(Schema):
