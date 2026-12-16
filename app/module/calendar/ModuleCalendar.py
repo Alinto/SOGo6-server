@@ -20,6 +20,11 @@ from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS, ShareCalendar
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
+from app.module.calendar.booking.ResourceBookingEngine import ResourceBookingEngine
+from app.module.calendar.booking.ResourceBookingException import ResourceBookingException
+from app.module.calendar.booking.ResourceConflict import ResourceConflict
+from app.module.calendar.model.CalResource import CalResource
+from app.module.calendar.model.enums.CalUserType import CalUserType
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -45,6 +50,7 @@ from app.module.calendar.jobs.JobRequestImportIcs import JobRequestImportIcs
 from app.module.calendar.jobs.JobRequestSyncExternalManual import JobRequestSyncExternalManual
 from app.module.calendar.source.CalendarSources import CalendarSources
 from app.module.common_module import get_sogo6_database
+from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_calendar
@@ -58,6 +64,7 @@ if TYPE_CHECKING:
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.db.ClientSQL import ClientSQL
 
+    from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
     from app.module.calendar.source.CalendarSource import CalendarSource
 
@@ -105,6 +112,96 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         cal.ctag = 0
         source = self._sources.get(cal)
         return source.save_calendar(cal)
+
+    #
+    # Resources
+    #
+    def ensure_resource_calendar(self, resource: CalResource) -> tuple[CalCalendar, bool]:
+        """Return the personal calendar of a resource, creating it the first time it is needed.
+
+        A resource never logs in, so its calendar is created on its first booking (or any first need).
+        On creation only, "anyone" (<default>) gets resource.default_acl on every class: seeing the
+        calendar is what allows booking it. An existing calendar is returned as is: changing the
+        default ACL setting never touches it.
+
+        :return: The calendar, and True when it was just created
+        """
+        existing: CalendarSource | None = self._sources.get_default(resource.uid)
+        if existing is not None:
+            return existing.calendar, False
+        calendar: CalCalendar = self.create_personal_calendar(resource.uid, name=resource.name or DEFAULT_CALENDAR_NAME)
+        if resource.default_acl != "none":
+            self._share.add_permissions(cs.ANYONE_TO_USER, calendar.require_key, resource.uid, {
+                "public": resource.default_acl,
+                "confidential": resource.default_acl,
+                "private": resource.default_acl,
+                "can_create_objects": False,
+                "can_erase_objects": False,
+            })
+        logger_calendar.info("Created the personal calendar of resource %s (default share: %s)", resource.uid, resource.default_acl)
+        return calendar, True
+
+    def _can_book(self, organizer_uid: str, resource: CalResource, calendar: CalCalendar) -> bool:
+        """True if the organizer may book the resource: they can see its personal calendar (any level).
+
+        As in SOGo 5 booking is not a right of its own. The organizer's own share wins; failing that the
+        "anyone" (<default>) share counts. The resource was found in the user sources of the organizer's
+        domain, so the <default> share applies whatever the mail domain of the organizer.
+        """
+        if organizer_uid == resource.uid:
+            return True
+        entry: AclEntry | None = self._share.get_entry(organizer_uid, calendar.require_key)
+        if entry is None:
+            entry = self._share.get_entry(cs.ANYONE_TO_USER, calendar.require_key)
+        return entry is not None and ShareCalendar.grants_view(entry.rights)
+
+    def _book_resources(self, organizer_uid: str, event: CalEvent, resources: list[CalResource], force: bool) -> None:
+        """Book the resources invited to the event, before it is saved: accept them or raise.
+
+        Each resource in the attendee list is checked against its calendar (ResourceBookingEngine).
+        When every resource can be booked, its attendee entry is set to ACCEPTED (RSVP removed) in the
+        event, so the copies propagated to every attendee carry it. Otherwise nothing is saved:
+        - ERROR_CALENDAR_RESOURCE_ACCESS_DENIED: the organizer cannot see a resource's calendar;
+        - ERROR_CALENDAR_RESOURCE_MAX_BOOKINGS: a resource with max_bookings > 0 is full (never forced);
+        - ERROR_CALENDAR_RESOURCE_BUSY: a resource with max_bookings = -1 is booked, unless force is set.
+        A cancelled or transparent event holds no slot: its resources are not checked again.
+
+        :param organizer_uid: Uid of the organizer (owner of the calendar holding the event)
+        :param event: New state of the event, modified in place
+        :param resources: Resources found among the attendees (others are ignored)
+        :param force: The organizer forces a booking in conflict (max_bookings = -1 only)
+        """
+        if not resources or not event.attendees:
+            return
+        by_email: dict[str, CalResource] = {resource.email_key: resource for resource in resources}
+        invited: list[tuple[CalAttendee, CalResource]] = [
+            (attendee, by_email[attendee.email.lower()])
+            for attendee in event.attendees if attendee.email.lower() in by_email
+        ]
+        if not invited or not ResourceBookingEngine.books_resource(event):
+            return
+
+        engine: ResourceBookingEngine = ResourceBookingEngine()
+        window_start, window_end = engine.booking_window(event)
+        conflicts: list[ResourceConflict] = []
+        for _, resource in invited:
+            calendar, _ = self.ensure_resource_calendar(resource)
+            if not self._can_book(organizer_uid, resource, calendar):
+                logger_calendar.info("Organizer %s cannot book resource %s: no access to its calendar", organizer_uid, resource.uid)
+                raise RequestException(error=err.ERROR_CALENDAR_RESOURCE_ACCESS_DENIED)
+            bookings: list[CalEvent] = self._sources.get(calendar).get_all_events(window_start, window_end)
+            conflicts.extend(engine.check(event, resource, bookings))
+
+        if any(not conflict.forceable for conflict in conflicts):
+            raise ResourceBookingException(err.ERROR_CALENDAR_RESOURCE_MAX_BOOKINGS, conflicts)
+        if conflicts and not force:
+            raise ResourceBookingException(err.ERROR_CALENDAR_RESOURCE_BUSY, conflicts)
+
+        for attendee, _ in invited:
+            attendee.status = AttendeeStatus.ACCEPTED
+            attendee.rsvp = False
+            if attendee.cutype in (CalUserType.INDIVIDUAL, CalUserType.UNKNOWN):
+                attendee.cutype = CalUserType.RESOURCE
 
     #
     # Calendars
@@ -377,8 +474,13 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     #
     # Events - CRUD
     #
-    def create_event(self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer) -> CalEvent:
-        """Persist a new event in the calendar and propagate it to local attendees."""
+    def create_event(self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer,
+                     resources: list[CalResource] | None = None, force: bool = False) -> CalEvent:
+        """Persist a new event in the calendar and propagate it to local attendees.
+
+        resources are the attendees found to be resources (by the interface): they are booked before
+        anything is saved (see _book_resources), force lets the organizer override a forceable conflict.
+        """
         # get_calendar must resolve as the acting user, not the owner: passing the owner would make
         # get_calendar see "owner accessing their own calendar" and grant full owner permissions,
         # bypassing the acting user's actual ACL rights (see update_event/delete_event, which
@@ -396,6 +498,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         if not event.organizer:
             event.organizer = organizer
         event.validate()
+        if resources:
+            self._sources.register_attendee_owners({resource.email: resource.uid for resource in resources})
+            self._book_resources(calendar_user.owner.uid, event, resources, force)
         try:
             created: CalEvent = source.insert_event(event)
             # Propagate changes to attendees
@@ -449,8 +554,14 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         source, _ = self._sources.require_event(calendar_user.owner.uid, event_key)
         return self._acl.get_permissions(source.calendar, calendar_user)
 
-    def update_event(self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer) -> CalEvent:
-        """Update an event, handling recurrence scope and attendee propagation."""
+    def update_event(self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer,
+                     resources: list[CalResource] | None = None, force: bool = False) -> CalEvent:
+        """Update an event, handling recurrence scope and attendee propagation.
+
+        On an organizer update, the resources still invited are booked again on the new state of the
+        event (time moved, recurrence changed, resource added), before anything is saved. resources may
+        also hold resources removed from the attendees, so their copy is found and deleted.
+        """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._check_modify(perms, event, event_update, calendar_user)
@@ -470,6 +581,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             # lives in the processor, not here.
             return RecurrenceScopeProcessor.process_attendee_edit(source=source, original=event, event_update=event_update)
 
+        if resources:
+            self._sources.register_attendee_owners({resource.email: resource.uid for resource in resources})
+            self._book_resources(calendar_user.owner.uid, event_update, resources, force)
+
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process(source=source, original=event, event_update=event_update)
 
@@ -486,8 +601,12 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error updating event %s", event_key)
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_UPDATE_FAILED) from exc
 
-    def delete_event(self, calendar_user: CalendarUser, event_key: str) -> CalEvent | None:
+    def delete_event(self, calendar_user: CalendarUser, event_key: str,
+                     resources: list[CalResource] | None = None) -> CalEvent | None:
         """Soft-delete an event by key and propagate the deletion to attendees.
+
+        resources are the attendees found to be resources, so their copy is found and soft-deleted too:
+        the slot is freed and the row stays as booking history.
 
         If the event is a detached occurrence, only that row is deleted and its
         recurrence_id is added to the master's EXDATE.
@@ -502,6 +621,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         # An event the user cannot see is reported as unknown, whatever erase right they hold.
         self._readable_or_raise(permissions, event, err.ERROR_CALENDAR_EVENT_NOT_FOUND)
         self._acl.check_permission(permissions, CalendarPermissionAction.DELETE)
+        if resources:
+            self._sources.register_attendee_owners({resource.email: resource.uid for resource in resources})
         try:
             scope_result: ScopeResult = RecurrenceScopeProcessor.process_delete(source=source, event=event)
             # Propagate deletion to attendees if the user is the organizer

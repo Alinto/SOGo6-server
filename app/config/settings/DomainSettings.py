@@ -292,6 +292,8 @@ class UserSourceSettings(SogoSchema):
         "US_RESOURCE_SEARCH": ("US_HAS_RESOURCE", True),
         "US_RESOURCE_MULTIBOOKING": ("US_HAS_RESOURCE", True),
         "US_RESOURCE_EXTRA_INFO": ("US_HAS_RESOURCE", True),
+        "US_RESOURCE_KINDS": ("US_HAS_RESOURCE", True),
+        "US_RESOURCE_DEFAULT_ACL": ("US_HAS_RESOURCE", True),
     }
     is_required = {"US_LDAP_HOSTNAME", "US_LDAP_BIND_DN", "US_LDAP_BIND_DN_PWD",
                    "US_LDAP_BASE_DN", "US_LDAP_ID",
@@ -386,7 +388,7 @@ class UserSourceSettings(SogoSchema):
     US_SIM_KEY_VALUE = fields.String()
 
 
-    US_FIELD_KIND = fields.String() #sqldap field where to check if a user is a resource or not
+    US_FIELD_KIND = fields.String() #sqldap field holding the kind of the entry (see US_RESOURCE_KINDS)
     US_MODULE_ACCESS = fields.Dict(fields.String(validate=validate.OneOf(('Calendar', 'Mail', 'Contact'))),
                                    fields.Dict(fields.String(), fields.String()))
                                    # Who may use a module (allow logic, as SOGo 5 ModulesConstraints). E.g. {"Calendar": {"ou": "employees"}}:
@@ -412,7 +414,14 @@ class UserSourceSettings(SogoSchema):
     US_UNIT_FIELD = fields.String() # Name of sqldap field. User with the same value will see themselves
 
     #Resource
-    US_HAS_RESOURCE = fields.Boolean(required=True) #Does this user source has resources
+    US_HAS_RESOURCE = fields.Boolean(load_default=False, dump_default=False) #Does this user source has resources. False: nothing about resources is checked
+    #Values of US_FIELD_KIND meaning "resource" (case insensitive). LDAP entries with objectClass calendarResource are resources too.
+    US_RESOURCE_KINDS = fields.List(fields.String(), load_default=["location", "thing", "resource"],
+                                    dump_default=["location", "thing", "resource"])
+    #Share level given to every user on the personal calendar of a resource, when this calendar is created (first booking).
+    #Seeing the calendar (any level but none) is what allows booking the resource. Changing it does not touch existing calendars.
+    US_RESOURCE_DEFAULT_ACL = fields.String(load_default="view-date-time", dump_default="view-date-time",
+                                            validate=validate.OneOf(("none", "view-date-time", "view-all")))
     US_RESOURCE_SEARCH = fields.List(fields.String()) #Array of sqldap field used for autocompletion/search of resource
     US_RESOURCE_MULTIBOOKING = fields.String() #sqldap field where to check how much time a resource can be booked simultaneously
     US_RESOURCE_EXTRA_INFO = fields.String() #TODO add moreflexibility and let the admin tell how it should be shwon? sqladp field to show when doing autocompletion (will be "cn <extra> mail")
@@ -528,6 +537,8 @@ class UserSourceSettingsObj(SettingsObj):
     US_RESOURCE_SEARCH: list[str] = []
     US_RESOURCE_MULTIBOOKING: str = ""
     US_RESOURCE_EXTRA_INFO: str = ""
+    US_RESOURCE_KINDS: list[str] = ["location", "thing", "resource"]
+    US_RESOURCE_DEFAULT_ACL: str = "view-date-time"
 
     def get_user_source_settings(self, type_us:str) -> dict:
         """
