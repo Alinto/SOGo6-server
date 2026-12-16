@@ -26,7 +26,7 @@ class ClientUserSource(metaclass=ABCMeta):
 
 
     @abstractmethod
-    def check_login(self, username: str, password: str, domain:str) -> tuple[bool, dict, dict[str, list[str]]]:
+    def check_login(self, username: str, password: str, domain:str, known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
         """
         Check the credentials of a usermary
 
@@ -41,6 +41,8 @@ class ClientUserSource(metaclass=ABCMeta):
         :type password: str
         :param domain: mail's domain of the user
         :type domain: str
+        :param known_dn: LDAP only: DN found at a previous check of the same user, saves the DN search (US_LDAP_BIND_FIELDS)
+        :type known_dn: str
         :return: A tuple, the boolean True is the login is successful, the dict has extra info for the login/passwword policy 
         :rtype: tuple[bool, dict, dict]
         """
@@ -72,11 +74,17 @@ class ClientUserSource(metaclass=ABCMeta):
         logger.error("Method 'get_user_info' of ClientUserSource must be implemented by the children %s", type(self).__name__)
         raise NotImplementedError
 
-    def search_user(self, search:str, extra_condition:Condition, limit:int, offset:int, sort:str, order:str, username:str, domain:str, password:str) -> Generator[dict[str, list[str]]]:
+    def search_user(self, search:str, extra_condition:Condition, limit:int, offset:int, sort:str, order:str, username:str, domain:str, password:str,
+                    with_total: bool = True) -> Generator[dict[str, list[str]]]:
         """
-        First yield the total number of records
+        First yield the total number of records: {"total": n}, or {"total": None} when with_total is False
         Then yield user dict by user dict
         Search a user for autcompletion
+
+        :param sort: Field to sort by ("" for no sort); a source may not support sorting
+        :param order: "asc" or "desc"
+        :param with_total: Count every matching record for the first yield. Pass False when the total
+            is not used (autocompletion): counting is the costly part of the search on a large source.
 
         :param search: String to search
         :type search: str

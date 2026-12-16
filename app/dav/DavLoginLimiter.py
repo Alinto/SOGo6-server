@@ -24,8 +24,10 @@ class DavLoginLimiter:
     an attacker reaches the limit.
     """
 
-    def __init__(self, cache: ClientRedis) -> None:
+    def __init__(self, cache: ClientRedis, aes_key: str) -> None:
         self._cache: ClientRedis = cache
+        # Encryption key of the process (SOGO_AES_ENC_KEY), from which the key of the fingerprints is derived
+        self._aes_key: str = aes_key
 
     def check_not_blocked(self, login: str, auth_settings: AuthSettingsObj) -> None:
         """Refuse a blocked login, before its password is tried.
@@ -65,7 +67,7 @@ class DavLoginLimiter:
         failure_key: str = DAV_LOGIN_FAILURE_PREFIX + login_key
         self._cache.hashset(
             key=failure_key,
-            data={DavLoginLimiter._fingerprint(password): "1"},
+            data={self._fingerprint(password): "1"},
             ttl=auth_settings.SOGO_D_LOGIN_CHECK_TIME_SPAN,
         )
         failures: int = len(self._cache.hashget(failure_key) or {})
@@ -93,10 +95,9 @@ class DavLoginLimiter:
         folded: str = normalize("NFKD", normalize("NFKD", login).casefold())
         return "".join(char for char in folded if not combining(char))
 
-    @staticmethod
-    def _fingerprint(password: str) -> str:
+    def _fingerprint(self, password: str) -> str:
         """Keyed fingerprint of a wrong password: without the key, a dump of the cache cannot be brute-forced
         to find the passwords, often typos of the right one. The key is derived from the encryption key, so
         that this one does not serve as is for a second purpose."""
-        key: bytes = hmac.new(get_encryption_key(), b"dav login failure", sha256).digest()
+        key: bytes = hmac.new(get_encryption_key(self._aes_key), b"dav login failure", sha256).digest()
         return hmac.new(key, password.encode("utf-8"), sha256).hexdigest()

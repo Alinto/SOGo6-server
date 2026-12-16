@@ -27,6 +27,10 @@ POSITIONAL ARGUMENTS:
   username    Test account  (default: sogo-tests1@example.org)
   password    Password      (default: sogo)
 
+The export of the address books needs "contact" out of SOGO_D_FOLDER_DISABLE_EXPORT: it is taken out of it
+through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), and given back
+when the run ends.
+
 TEST COVERAGE:
    1  Authentication (login, token extraction)
    2  Address book CRUD (create, list, get, patch)
@@ -253,6 +257,46 @@ ok "Token obtained"
 
 H_AUTH="Authorization: Bearer $TOKEN"
 H_JSON="Content-Type: application/json"
+
+# The export of the address books is refused while "contact" is in SOGO_D_FOLDER_DISABLE_EXPORT, which the
+# domains hold by default. It is taken out of it through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default:
+# admin, admin, of the devcontainer), and given back when the run ends.
+ADMIN_BASE="${BASE%/user/v1}/admin/v1"
+ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
+EXPORT_SAVED=""
+
+# Sets SOGO_D_FOLDER_DISABLE_EXPORT through the admin API: in the own configuration of the domain of the user, else in
+# the configuration every domain without one takes. Argument: the JSON list.
+set_disable_export() {
+    req -X PATCH "$EXPORT_TARGET" -H "$H_ADMIN" -H "Content-Type: application/json" \
+        -d "{\"settings\": {\"USER_MODULE_SETTINGS\": {\"SOGO_D_FOLDER_DISABLE_EXPORT\": $1}}}"
+}
+
+# Gives SOGO_D_FOLDER_DISABLE_EXPORT back its value from before the run.
+restore_disable_export() {
+    [ -n "$EXPORT_SAVED" ] && set_disable_export "$EXPORT_SAVED" > /dev/null
+    EXPORT_SAVED=""
+}
+
+CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
+    -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
+check_code "POST admin /auth/login" "$CODE" "200"
+H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
+EXPORT_DOMAIN="${USER#*@}"
+req "$ADMIN_BASE/config/domains/$EXPORT_DOMAIN" -H "$H_ADMIN" > /dev/null
+if [ "$(extract '.data.domain_name')" = "$EXPORT_DOMAIN" ]; then
+    EXPORT_TARGET="$ADMIN_BASE/config/domains/$EXPORT_DOMAIN"
+    EXPORT_PATH='.data.settings.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+else
+    EXPORT_TARGET="$ADMIN_BASE/config/domain-default"
+    req "$EXPORT_TARGET" -H "$H_ADMIN" > /dev/null
+    EXPORT_PATH='.data.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+fi
+EXPORT_SAVED=$(body | jq -c "$EXPORT_PATH // []")
+trap 'restore_disable_export; rm -f "$TMPFILE" "$HDRFILE"' EXIT
+CODE=$(set_disable_export "$(jq -c '. - ["contact"]' <<< "$EXPORT_SAVED")")
+check_code "PATCH admin domain: contact export allowed (SOGO_D_FOLDER_DISABLE_EXPORT)" "$CODE" "200"
 
 # 2. ADDRESS BOOK CRUD
 step "2. Address book - create"
@@ -867,19 +911,19 @@ CACL_RIGHTS=$(body | jq -r --arg u "$LOGIN_2" '.data[]? | select(.uid == $u) | .
 
 
 step "S3. Sharing - discovery and subscription"
-info "A book shared with LOGIN_2 is offered in /shared-addressbooks, and in /addressbooks once LOGIN_2 subscribes to it (or when the share subscribes it). LOGIN_3, without share, neither finds it nor reaches its contacts."
+info "A book shared with LOGIN_2 is offered in /shared-addressbooks/<owner>, and in /addressbooks once LOGIN_2 subscribes to it (or when the share subscribes it). LOGIN_3, without share, neither finds it nor reaches its contacts."
 
 CODE=$(cacl_share "$CACL_BOOK" true false false false)
 check_code "share can_view, not subscribed" "$CODE" "200"
-CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_2")
-check_code "GET /shared-addressbooks (LOGIN_2)" "$CODE" "200"
+CODE=$(req "$BASE/shared-addressbooks/$USER" -H "$H_AUTH_2")
+check_code "GET /shared-addressbooks/<owner> (LOGIN_2)" "$CODE" "200"
 [ "$(cacl_books "$CACL_BOOK")" = "1" ] && ok "shared book offered to LOGIN_2" || fail "shared book not offered to LOGIN_2"
 [ "$(body | jq -r --arg k "$CACL_BOOK" '.data.addressbooks[]? | select(.key == $k) | .subscribed')" = "false" ] \
     && ok "offered as not subscribed" || fail "offered as subscribed before subscribing"
 CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
 [ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "not listed in /addressbooks before subscribing" || fail "listed without a subscription"
 
-CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_3")
+CODE=$(req "$BASE/shared-addressbooks/$USER" -H "$H_AUTH_3")
 [ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "not offered to LOGIN_3" || fail "offered to LOGIN_3 without share"
 CODE=$(req "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH_3")
 check_code "GET the book as LOGIN_3" "$CODE" "404"
@@ -917,7 +961,7 @@ cacl_as_2 "list every contact" "200" GET "contacts?search=ACL%20Contact&page_siz
 
 CODE=$(cacl_share "$CACL_BOOK" false true true true true)
 check_code "share without can_view (create, edit, erase)" "$CODE" "200"
-CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_2")
+CODE=$(req "$BASE/shared-addressbooks/$USER" -H "$H_AUTH_2")
 [ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "a book without can_view is not offered" || fail "a book without can_view is offered"
 CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts" -H "$H_AUTH_2")
 check_code_in "list the contacts without can_view" "$CODE" "403" "404"
@@ -1006,7 +1050,7 @@ CODE=$(req -X PUT "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_JSON" -H "$H_AUTH
           \"rights\": {\"can_view\": true, \"can_create_objects\": false, \"can_edit_objects\": false,
                       \"can_erase_objects\": false}}]")
 check_code "PUT share (LOGIN_2 and anyone can_view)" "$CODE" "200"
-CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_3")
+CODE=$(req "$BASE/shared-addressbooks/$USER" -H "$H_AUTH_3")
 [ "$(cacl_books "$CACL_BOOK")" = "1" ] && ok "offered to LOGIN_3 through anyone" || fail "not offered to LOGIN_3 through anyone"
 CODE=$(req "$BASE/addressbooks/$CACL_BOOK/contacts/$CACL_CT" -H "$H_AUTH_3")
 check_code "LOGIN_3 reads the contact through anyone" "$CODE" "200"
@@ -1027,8 +1071,8 @@ CODE=$(req "$BASE/addressbooks/$CACL_BOOK" -H "$H_AUTH_2")
 check_code "GET the book after revocation" "$CODE" "404"
 CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
 [ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /addressbooks of LOGIN_2" || fail "still in /addressbooks of LOGIN_2"
-CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_2")
-[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /shared-addressbooks of LOGIN_2" || fail "still offered to LOGIN_2"
+CODE=$(req "$BASE/shared-addressbooks/$USER" -H "$H_AUTH_2")
+[ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /shared-addressbooks/<owner> of LOGIN_2" || fail "still offered to LOGIN_2"
 
 
 step "S11. Sharing - deleting a shared address book"
@@ -1047,7 +1091,7 @@ check_code "DELETE the shared book" "$CODE" "200"
 check_error "DELETE the shared book error_code"
 CODE=$(req "$BASE/addressbooks" -H "$H_AUTH_2")
 [ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "gone from /addressbooks of LOGIN_2" || fail "still in /addressbooks of LOGIN_2"
-CODE=$(req "$BASE/shared-addressbooks" -H "$H_AUTH_3")
+CODE=$(req "$BASE/shared-addressbooks/$USER" -H "$H_AUTH_3")
 [ "$(cacl_books "$CACL_BOOK")" = "0" ] && ok "no longer offered through anyone" || fail "still offered through anyone"
 CODE=$(req "$BASE/addressbooks/$CACL_BOOK/share" -H "$H_AUTH")
 check_code "GET share of the deleted book" "$CODE" "404"

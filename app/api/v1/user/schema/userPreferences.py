@@ -26,9 +26,7 @@ class UserPeferencesGetRetSchema(ApiBaseResponse):
                 "SOGO_U_EXT_AVATAR_ENABLED": False,
                 "SOGO_U_PROFILE_PICTURE": "default"
             },
-            "USER_SECURITY": {
-                "SOGO_U_MFA_ENABLE": False
-            },
+            "USER_SECURITY": {},
             "USER_CONTACT_GENERAL": {
                 "SOGO_U_ADDRESSBOOK_CREATION_NOTIF": True
             },
@@ -50,14 +48,14 @@ class UserPeferencesGetRetSchema(ApiBaseResponse):
                 6
                 ],
                 "SOGO_U_JOURNAL_DEFAULT_CLASS": "PUBLIC",
-                "SOGO_U_TASK_DEFAULT_REMINDER": "-PT15M",
-                "SOGO_U_EVENT_DEFAULT_REMINDER": "-PT15M",
+                "SOGO_U_TASK_DEFAULT_REMINDER": 15,
+                "SOGO_U_EVENT_DEFAULT_REMINDER": 15,
                 "SOGO_U_CALENDAR_CREATION_NOTIF": True,
                 "SOGO_U_CALENDAR_VIEW_FIRST_DAY": 0,
-                "SOGO_U_JOURNAL_DEFAULT_REMINDER": "-PT15M",
+                "SOGO_U_JOURNAL_DEFAULT_REMINDER": 15,
                 "SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT": False,
                 "SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV": False,
-                "SOGO_U_CALENDAR_WEEK_NUMBER_FORMAT": "%U"
+                "SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE": 1
             },
             "USER_CONTACT_CATEGORY": {},
             "USER_CALENDAR_CATEGORY": {},

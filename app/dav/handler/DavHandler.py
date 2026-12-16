@@ -40,7 +40,7 @@ class DavHandler(ABC):
         :raises RequestException: when the authentication or the operation fails; the dispatcher
             answers with the HTTP status carried by the error
         """
-        # Never closed: the client of sogo_cache() is shared by every request of the worker
+        # Not closed: a client of sogo_cache() gives its connection back to the worker pool after each command
         context: DavContext = self._authenticator.authenticate(request, sogo_cache())
         return self.process(request, context)
 

@@ -118,7 +118,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self.user: User = user
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=cache)
         self._mail_outgoing: ModuleMailOutgoing = ModuleMailOutgoing(
-            user, MailSettingsObj(user_domain_settings[MailSettings.subparent])
+            user, MailSettingsObj(user_domain_settings[MailSettings.subparent]), process_setting
         )
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         # The user sources are read only to find the calendar users of a busy time request

@@ -88,13 +88,13 @@ class DavAuthenticator:
         if refusal is not None:
             # Refused before the password is tried: no request to the user source
             raise RequestException(error=refusal)
-        limiter: DavLoginLimiter = DavLoginLimiter(cache)
+        limiter: DavLoginLimiter = DavLoginLimiter(cache, aes_key=self._process_settings.SOGO_AES_ENC_KEY)
         limiter.check_not_blocked(login=login, auth_settings=auth_settings)
 
         interface: InterfaceAuthUser = InterfaceAuthUser(
             process=self._process_settings, system=system_settings, default_domain=user_domain_settings, user=user
         )
-        login_cache: DavLoginCache = DavLoginCache(cache)
+        login_cache: DavLoginCache = DavLoginCache(cache, aes_key=self._process_settings.SOGO_AES_ENC_KEY)
         user_found: User | None = login_cache.get_user(login=login, password=password)
         checked: bool = user_found is None
         if user_found is None:

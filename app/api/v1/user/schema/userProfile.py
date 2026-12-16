@@ -28,7 +28,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
                     "mail": "sogo-tests1@example.org",
                     "name": "John Paul",
                     "replyTo": "sogo-tests1@example.org",
-                    "signatures": {}
+                    "signatures": []
                 }
                 ],
                 "receipts": {}
@@ -50,16 +50,16 @@ class UserProfileGetRetSchema(ApiBaseResponse):
                 ],
                 "SOGO_U_CALENDAR_DEFAULT": "SOGO_DEFAULT_CALENDAR",
                 "SOGO_U_CALENDAR_VIEW_FIRST_DAY": 0,
-                "SOGO_U_CALENDAR_WEEK_NUMBER_FORMAT": "%U",
+                "SOGO_U_CALENDAR_FIRST_WEEK_CONTAINS_DATE": 1,
                 "SOGO_U_DAV_FORCE_SYNC_FROM_CLIENT": False,
                 "SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV": False,
                 "SOGO_U_EVENT_DEFAULT_CLASS": "PUBLIC",
-                "SOGO_U_EVENT_DEFAULT_REMINDER": "-PT15M",
+                "SOGO_U_EVENT_DEFAULT_REMINDER": 15,
                 "SOGO_U_JOURNAL_DEFAULT_CLASS": "PUBLIC",
-                "SOGO_U_JOURNAL_DEFAULT_REMINDER": "-PT15M",
+                "SOGO_U_JOURNAL_DEFAULT_REMINDER": 15,
                 "SOGO_U_NO_INVITATION": False,
                 "SOGO_U_TASK_DEFAULT_CLASS": "PUBLIC",
-                "SOGO_U_TASK_DEFAULT_REMINDER": "-PT15M",
+                "SOGO_U_TASK_DEFAULT_REMINDER": 15,
                 "SOGO_U_WORKDAY_END_TIME": "18:00",
                 "SOGO_U_WORKDAY_START_TIME": "09:00"
             },
@@ -77,9 +77,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
                 "SOGO_U_TIME_FORMAT": "HH:mm"
             },
             "USER_MAIL_GENERAL_SETTINGS": {},
-            "USER_SECURITY": {
-                "SOGO_U_MFA_ENABLE": False
-            }
+            "USER_SECURITY": {}
             },
             "ui": {
             "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,
@@ -88,7 +86,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
             "SOGO_D_CALDAV_PUBLIC_ACCESS_ENABLE": False,
             "SOGO_D_CARDAV_ENABLED": True,
             "SOGO_D_CARDAV_PUBLIC_ACCESS_ENABLE": False,
-            "SOGO_D_FOLDER_DISABLE_EXPORTSOGO_D_FOLDER_DISABLE_SHARING": None,
+            "SOGO_D_FOLDER_DISABLE_EXPORT": None,
             "SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH": None,
             "SOGO_D_FORWARD_ENABLED": True,
             "SOGO_D_IDENTITIES_CUSTOM_FROM_ENABLED": True,

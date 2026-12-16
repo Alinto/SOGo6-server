@@ -9,6 +9,8 @@ from app.dav.DavLoginLimiter import DavLoginLimiter
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
+AES_KEY = "process-aes-key"
+
 SETTINGS = AuthSettingsObj(
     {"SOGO_D_LOGIN_CHECK_MAX_ATTEMPT": 3, "SOGO_D_LOGIN_CHECK_TIME_SPAN": 60, "SOGO_D_LOGIN_CHECK_BLOCK_TIME": 30}
 )
@@ -60,12 +62,12 @@ def _fail(limiter, login, count):
 
 
 def test_free_login_accepted():
-    DavLoginLimiter(FakeCache()).check_not_blocked("alice@example.org", SETTINGS)
+    DavLoginLimiter(FakeCache(), aes_key=AES_KEY).check_not_blocked("alice@example.org", SETTINGS)
 
 
 def test_blocked_after_distinct_wrong_passwords():
     cache = FakeCache()
-    limiter = DavLoginLimiter(cache)
+    limiter = DavLoginLimiter(cache, aes_key=AES_KEY)
     _fail(limiter, "alice@example.org", SETTINGS.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT - 1)
     limiter.check_not_blocked("alice@example.org", SETTINGS)
 
@@ -78,14 +80,14 @@ def test_blocked_after_distinct_wrong_passwords():
 
 
 def test_same_wrong_password_counted_once():
-    limiter = DavLoginLimiter(FakeCache())
+    limiter = DavLoginLimiter(FakeCache(), aes_key=AES_KEY)
     for _ in range(SETTINGS.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT * 2):
         limiter.record_failure("alice@example.org", "old password", SETTINGS)
     limiter.check_not_blocked("alice@example.org", SETTINGS)
 
 
 def test_login_variants_share_counters():
-    limiter = DavLoginLimiter(FakeCache())
+    limiter = DavLoginLimiter(FakeCache(), aes_key=AES_KEY)
     _fail(limiter, "Alice@example.org", SETTINGS.SOGO_D_LOGIN_CHECK_MAX_ATTEMPT - 1)
     limiter.record_failure("alice@example.org", "last", SETTINGS)
     for variant in ("ALICE@example.org", "\u00e1lice@example.org", "a\u0301lice@example.org"):
@@ -95,14 +97,14 @@ def test_login_variants_share_counters():
 
 def test_window_follows_last_failure():
     cache = FakeCache()
-    _fail(DavLoginLimiter(cache), "alice@example.org", 2)
+    _fail(DavLoginLimiter(cache, aes_key=AES_KEY), "alice@example.org", 2)
     hashsets = [call for call in cache.calls if call[0] == "hashset"]
     assert hashsets == [("hashset", "dav_login_failure:alice@example.org", SETTINGS.SOGO_D_LOGIN_CHECK_TIME_SPAN)] * 2
 
 
 def test_fingerprint_hides_password():
     cache = FakeCache()
-    DavLoginLimiter(cache).record_failure("alice@example.org", "wrong", SETTINGS)
+    DavLoginLimiter(cache, aes_key=AES_KEY).record_failure("alice@example.org", "wrong", SETTINGS)
     fingerprint = next(iter(cache.hashes["dav_login_failure:alice@example.org"]))
     assert "wrong" not in fingerprint
     assert len(fingerprint) == 64
@@ -111,7 +113,13 @@ def test_fingerprint_hides_password():
 def test_blocking_off():
     cache = FakeCache()
     settings = AuthSettingsObj({"SOGO_D_LOGIN_CHECK_MAX_ATTEMPT": 0})
-    limiter = DavLoginLimiter(cache)
+    limiter = DavLoginLimiter(cache, aes_key=AES_KEY)
     limiter.record_failure("alice@example.org", "wrong", settings)
     limiter.check_not_blocked("alice@example.org", settings)
     assert not cache.calls
+
+
+def test_fingerprint_keyed_by_the_encryption_key_given():
+    with patch("app.dav.DavLoginLimiter.get_encryption_key", return_value=b"k" * 32) as derive:
+        DavLoginLimiter(FakeCache(), aes_key="process-aes-key").record_failure("alice@example.org", "wrong", SETTINGS)
+    derive.assert_called_with("process-aes-key")

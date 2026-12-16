@@ -3372,7 +3372,7 @@ newest_mail_files() {
             req "$BASE/mailboxes/$box/folders/INBOX/mails/$uid" -H "$auth" > /dev/null
             body | jq -r '[.data.contents[]? | select(.contentType == "text/plain") | .content] | join("")' \
                 > "$WORKDIR/newest.txt"
-            body | jq -r '[.data.attachments[]?.filename] | if length == 0 then "none" else join(",") end'
+            body | jq -r '[.data.attachments[]? | select(.contentType != "text/calendar") | .filename] | if length == 0 then "none" else join(",") end'
             return 0
         fi
         sleep 1

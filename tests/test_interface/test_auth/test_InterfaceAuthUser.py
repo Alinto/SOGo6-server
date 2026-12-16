@@ -31,22 +31,39 @@ class FakeModuleAuth:
         self.logout_from_identity_provider_result = ""
         self.generate_voucher_from_user_result = {"voucher": "test-voucher-123", "expiry": "2026-02-13"}
 
-    def get_login_mech(self, user_uid, ui_redirect, callback_url_builder):
+    def get_login_mech(self, user_uid, ui_redirect, callback_url_builder, login_domain=""):
         """Get login mechanism for user."""
         self.get_login_mech_args = (user_uid, ui_redirect)
+        self.get_login_mech_domain = login_domain
         return self.get_login_mech_result
 
-    def get_user_and_domain_user_sources(self, uid, password):
+    def get_user_and_domain_user_sources(self, uid, password, login_domain=""):
         """Get user object and domain user sources."""
         self.get_user_and_domain_user_sources_args = (uid, password)
+        self.login_domain_arg = login_domain
         if self.get_user_and_domain_user_sources_error:
             raise self.get_user_and_domain_user_sources_error
         return self.get_user_and_domain_user_sources_result
+
+    def get_plain_login_user_sources(self, login, login_domain=""):
+        """Check the domain of a login and get its user sources."""
+        if self.get_user_and_domain_user_sources_error:
+            raise self.get_user_and_domain_user_sources_error
+        return "", {}
+
+    def record_login_result(self, login, login_domain, success):
+        """Count a failed login or forget the failures."""
+        self.login_results = getattr(self, "login_results", []) + [(login, login_domain, success)]
 
     def generate_voucher_from_user(self, user):
         """Generate voucher for authenticated user."""
         self.generate_voucher_from_user_args = user
         return self.generate_voucher_from_user_result
+
+    def save_user_session(self, user):
+        """Save again the user session."""
+        self.saved_sessions = getattr(self, "saved_sessions", []) + [user]
+        return True
 
     def logout_user(self, voucher_data):
         """Revoke the session associated with the given voucher."""
@@ -56,6 +73,46 @@ class FakeModuleAuth:
         """Logout from the identity provider of a SSO user."""
         self.logout_from_identity_provider_args = (user, post_logout_redirect)
         return self.logout_from_identity_provider_result
+
+    def get_auth_settings_for_user(self, uid, login_domain=""):
+        """Return the effective auth settings of the user's domain."""
+        self.auth_settings_login_domain = login_domain
+        return {"auth_settings_for": uid}
+
+    def get_auth_settings_for_domain(self, domain):
+        """Return the effective auth settings of a domain."""
+        return {"auth_settings_for_domain": domain}
+
+
+class FakeModuleMfa:
+    """Fake ModuleMfa for testing InterfaceAuthUser."""
+    start_login_result = None
+    verify_login_result = None
+    verify_login_exception = None
+    instances: list = []
+
+    def __init__(self, process, auth_settings):
+        self.process = process
+        self.auth_settings = auth_settings
+        self.start_login_args = None
+        self.verify_login_args = None
+        FakeModuleMfa.instances.append(self)
+
+    def start_login(self, user, ip=None):
+        """No second factor by default."""
+        self.start_login_args = (user, ip)
+        return FakeModuleMfa.start_login_result
+
+    def verify_login(self, mfa_session, code, ip=None):
+        """Check the MFA code."""
+        self.verify_login_args = (mfa_session, code, ip)
+        if FakeModuleMfa.verify_login_exception is not None:
+            raise FakeModuleMfa.verify_login_exception
+        return FakeModuleMfa.verify_login_result
+
+    def issue_user_voucher(self, user):
+        """Issue the user session."""
+        return {"jwt_token": f"user-voucher-{user.uid}"}
 
 
 class FakeModuleUserSource:
@@ -126,7 +183,8 @@ class FakeModuleUserProfile:
         self.get_user_profile_args = user
         if self.folders is None:
             raise RequestException(err.ERROR_USER_PROFILE_NOT_FOUND.m, err.ERROR_USER_PROFILE_NOT_FOUND)
-        user.folders = self.folders
+        # A FakeUser holds its folders, a User reads them from its profile
+        getattr(user, "profile", user).folders = self.folders
 
 
 class FakeCalendarObject:
@@ -169,6 +227,8 @@ class FakeUser:
     """Fake User object for testing."""
     def __init__(self, uid, password, authenticated=False):
         self.uid = uid
+        self.login = uid
+        self.login_domain = ""
         self.password = password
         self.mail = uid
         self.domain = uid.split("@")[-1]
@@ -270,6 +330,14 @@ def patch_modules_on_interface(monkeypatch, fake_module_auth, fake_module_user_p
     )
     # Class-level tracking: reset so a value from a previous test cannot leak
     monkeypatch.setattr(FakeModuleAdminConfig, "get_one_domain_setting_args", None)
+    FakeModuleMfa.start_login_result = None
+    FakeModuleMfa.verify_login_result = None
+    FakeModuleMfa.verify_login_exception = None
+    FakeModuleMfa.instances = []
+    monkeypatch.setattr(
+        "app.interface.auth.InterfaceAuthUser.ModuleMfa",
+        FakeModuleMfa
+    )
     fake_cache = FakeCache()
     monkeypatch.setattr("app.interface.auth.InterfaceAuthUser.sogo_cache", lambda: fake_cache)
     return fake_cache
@@ -301,7 +369,7 @@ def test_get_login_mech_success(monkeypatch):
 def test_get_login_mech_request_exception(monkeypatch):
     """Test error handling when getting login mechanism fails."""
     fake_auth = FakeModuleAuth(None, None, None, None)
-    fake_auth.get_login_mech = lambda x, y, z: (_ for _ in ()).throw(
+    fake_auth.get_login_mech = lambda *args: (_ for _ in ()).throw(
         RequestException("Domain not found", err.ERROR_DOMAIN_NAME_NOT_FOUND)
     )
     fake_profile = FakeModuleUserProfile(None, None)
@@ -355,6 +423,7 @@ def test_plain_login_success(monkeypatch):
     assert fake_us_instance.check_login_args == fake_user
     # The profile of an onboarded user is read without looking at the onboarding lock
     assert not fake_cache.reads
+    assert fake_auth.login_results == [("testuser@example.com", "", True)]
 
 
 def test_plain_login_failed_authentication(monkeypatch):
@@ -383,6 +452,7 @@ def test_plain_login_failed_authentication(monkeypatch):
     _result, status_code = interface.plain_login(data)
 
     assert status_code == 401
+    assert fake_auth.login_results == [("testuser@example.com", "", False)]
 
 
 def test_plain_login_domain_with_sso(monkeypatch):
@@ -951,10 +1021,9 @@ def test_check_user_and_fill_info_sso(monkeypatch):
     """Valid access token and user still in its user source"""
     interface, fake_auth, user = get_sso_check_interface(monkeypatch)
 
-    success, user_found = interface.check_user_and_fill_info(user)
+    success = interface.check_user_and_fill_info(user)
 
-    assert success
-    assert user_found is user
+    assert success is True
     checked_user, auth_settings = fake_auth.check_sso_access_token_args
     assert checked_user is user
     assert auth_settings.SOGO_D_AUTH_TYPE == "openid"
@@ -965,10 +1034,9 @@ def test_check_user_and_fill_info_sso_token_not_valid(monkeypatch):
     """Access token expired or revoked on the identity provider: the user is not authenticated anymore"""
     interface, _, user = get_sso_check_interface(monkeypatch, token_valid=False)
 
-    success, user_found = interface.check_user_and_fill_info(user)
+    success = interface.check_user_and_fill_info(user)
 
-    assert not success
-    assert user_found.anonymous
+    assert success is False
     assert FakeSsoModuleUserSource.checked_users == []
 
 
@@ -976,9 +1044,7 @@ def test_check_user_and_fill_info_sso_user_not_found(monkeypatch):
     """Valid access token but the user is not in its user source anymore"""
     interface, _, user = get_sso_check_interface(monkeypatch, user_found=False)
 
-    success, _ = interface.check_user_and_fill_info(user)
-
-    assert not success
+    assert interface.check_user_and_fill_info(user) is False
 
 
 def test_check_user_and_fill_info_plain_domain_now_sso(monkeypatch):
@@ -995,7 +1061,228 @@ def test_check_user_and_fill_info_plain_domain_now_sso(monkeypatch):
         user=user
     )
 
-    success, user_found = interface.check_user_and_fill_info(user)
+    assert interface.check_user_and_fill_info(user) is False
 
-    assert not success
-    assert user_found.anonymous
+
+# ========== Credentials checked again on each request ==========
+
+def _session_user():
+    from app.auth.User import User
+    user = User("john", "secret", domain="example.com")
+    user.login = "john@example.com"
+    user.source_id = "ldap"
+    user.ldap_dn = "uid=john,ou=users,dc=example,dc=com"
+    user.session_id, user.session_key = "sid", "skey"
+    return user
+
+
+def _check_again(monkeypatch, new_dn, login_error=None):
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    fake_auth.plain_login_args = None
+
+    def get_plain_login_user_sources(login, login_domain=""):
+        fake_auth.plain_login_args = (login, login_domain)
+        if login_error:
+            raise login_error
+        return "example.com", {"ldap": {}}
+    fake_auth.get_plain_login_user_sources = get_plain_login_user_sources
+
+    class CheckingUserSource(FakeModuleUserSource):
+        def check_login(self, user):
+            self.check_login_args = (user.login, user.source_id, user.ldap_dn, user.domain)
+            user.ldap_dn = new_dn
+            return True
+
+    us_instance = CheckingUserSource({})
+    fake_profile = FakeModuleUserProfile(None, None)
+    fake_profile.folders = ONBOARDED_FOLDERS
+    patch_modules_on_interface(monkeypatch, fake_auth, fake_profile, lambda sources: us_instance)
+    user = _session_user()
+    interface = InterfaceAuthUser(process={"test": "config"}, system={"SYSTEM_SETTINGS": {"test": "value"}},
+                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=user)
+    return interface.check_user_and_fill_info(user), user, us_instance, fake_auth
+
+
+def test_check_again_checks_the_session_user_itself(monkeypatch):
+    success, user, us_instance, fake_auth = _check_again(monkeypatch, "uid=john,ou=users,dc=example,dc=com")
+
+    assert success is True
+    assert fake_auth.plain_login_args == ("john@example.com", "")
+    # the session user is checked: its source and DN are used, no new user is built
+    assert us_instance.check_login_args == ("john@example.com", "ldap", "uid=john,ou=users,dc=example,dc=com", "example.com")
+    assert (user.session_id, user.session_key) == ("sid", "skey")
+    assert fake_auth.generate_voucher_from_user_args is None
+    assert not getattr(fake_auth, "saved_sessions", [])       # same DN: the session is not saved again
+
+
+def test_check_again_saves_the_session_when_the_dn_changed(monkeypatch):
+    _, user, _, fake_auth = _check_again(monkeypatch, "uid=john,ou=moved,dc=example,dc=com")
+
+    assert fake_auth.saved_sessions == [user]
+
+
+def test_check_again_ends_the_session_when_the_domain_is_refused(monkeypatch):
+    """E.g. the domain uses a SSO now"""
+    success, _, us_instance, _ = _check_again(monkeypatch, "", login_error=RequestException(error=err.ERROR_PLAIN_LOGIN_NOT_ALLOWED))
+
+    assert success is False
+    assert us_instance.check_login_args is None
+
+
+def test_plain_login_passes_the_picked_domain(monkeypatch):
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    fake_auth.get_user_and_domain_user_sources_result = (FakeUser("john", "secret"), {})
+    fake_us = FakeModuleUserSource({})
+    fake_us.check_login_result = False
+    patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), lambda sources: fake_us)
+    interface = InterfaceAuthUser(process={"test": "config"}, system={"SYSTEM_SETTINGS": {"test": "value"}},
+                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=ANONYMOUS_USER)
+
+    interface.plain_login({"username": "john", "password": "secret", "domain": "acme.com"})
+
+    assert fake_auth.get_user_and_domain_user_sources_args == ("john", "secret")
+    assert fake_auth.login_domain_arg == "acme.com"
+
+
+def test_get_login_mech_passes_the_picked_domain(monkeypatch):
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), FakeModuleUserSource)
+    interface = InterfaceAuthUser(process={"test": "config"}, system={"SYSTEM_SETTINGS": {"test": "value"}},
+                                  default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}}, user=ANONYMOUS_USER)
+
+    interface.get_login_mech("john", "", lambda kind, domain: "", login_domain="acme.com")
+
+    assert fake_auth.get_login_mech_domain == "acme.com"
+
+
+def test_plain_login_blocked_after_too_many_failures(monkeypatch):
+    """A login blocked by SOGO_D_LOGIN_CHECK_*: refused with 429 before any password check, nothing recorded"""
+    fake_auth = FakeModuleAuth(None, None, None, None)
+    fake_auth.get_user_and_domain_user_sources_error = RequestException(error=err.ERROR_LOGIN_BLOCKED)
+    fake_us_instance = FakeModuleUserSource({})
+    patch_modules_on_interface(monkeypatch, fake_auth, FakeModuleUserProfile(None, None), lambda sources: fake_us_instance)
+    interface = InterfaceAuthUser(
+        process={"test": "config"},
+        system={"SYSTEM_SETTINGS": {"test": "value"}},
+        default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}},
+        user=ANONYMOUS_USER
+    )
+
+    result, status_code = interface.plain_login({"username": "john@example.com", "password": "right"})
+
+    assert status_code == 429
+    assert result["error_code"] == err.ERROR_LOGIN_BLOCKED.c
+    assert fake_us_instance.check_login_args is None
+    assert getattr(fake_auth, "login_results", []) == []
+
+
+# ========== Tests for the MFA step of plain_login and mfa_verify ==========
+
+def _mfa_interface(monkeypatch, fake_auth=None):
+    fake_auth = fake_auth or FakeModuleAuth(None, None, None, None)
+    fake_auth.get_user_and_domain_user_sources_result = (FakeUser("testuser@example.com", "secret123"), {"source1": {}})
+    fake_profile = FakeModuleUserProfile(None, None)
+    fake_profile.is_user_profile_present_result = True
+    fake_profile.folders = ONBOARDED_FOLDERS
+    fake_us_instance = FakeModuleUserSource({})
+    patch_modules_on_interface(monkeypatch, fake_auth, fake_profile, lambda sources: fake_us_instance)
+    interface = InterfaceAuthUser(
+        process={"test": "config"},
+        system={"SYSTEM_SETTINGS": {"test": "value"}},
+        default_domain={"AUTH_SETTINGS": {"test": "value"}, "USER_SOURCE": {}},
+        user=ANONYMOUS_USER
+    )
+    return interface, fake_auth
+
+
+def test_plain_login_mfa_required_issues_no_user_session(monkeypatch):
+    """With an MFA method, only the MFA voucher is returned."""
+    interface, fake_auth = _mfa_interface(monkeypatch)
+    FakeModuleMfa.start_login_result = {"mfa_required": True, "provider": "totp", "mfa_token": "mfa-token"}
+
+    result, status_code = interface.plain_login({"username": "testuser@example.com", "password": "secret123"}, ip="1.2.3.4")
+
+    assert status_code == 200
+    assert result["data"] == {"mfa_required": True, "provider": "totp", "mfa_token": "mfa-token"}
+    assert fake_auth.generate_voucher_from_user_args is None
+    mfa = FakeModuleMfa.instances[-1]
+    assert mfa.auth_settings == {"auth_settings_for": "testuser@example.com"}
+    assert mfa.start_login_args[1] == "1.2.3.4"
+
+
+def test_plain_login_enrollment_required(monkeypatch):
+    interface, fake_auth = _mfa_interface(monkeypatch)
+    FakeModuleMfa.start_login_result = {"enrollment_required": True, "allowed_methods": ["totp"], "mfa_token": "t"}
+
+    result, status_code = interface.plain_login({"username": "testuser@example.com", "password": "secret123"})
+
+    assert status_code == 200
+    assert result["data"]["enrollment_required"] is True
+    assert fake_auth.generate_voucher_from_user_args is None
+
+
+def test_plain_login_mfa_error(monkeypatch):
+    interface, fake_auth = _mfa_interface(monkeypatch)
+    def boom(self, user, ip=None):
+        raise RequestException("no profile", err.ERROR_USER_PROFILE_NOT_FOUND)
+    monkeypatch.setattr(FakeModuleMfa, "start_login", boom)
+
+    result, status_code = interface.plain_login({"username": "testuser@example.com", "password": "secret123"})
+
+    assert status_code == err.ERROR_USER_PROFILE_NOT_FOUND.h
+    assert fake_auth.generate_voucher_from_user_args is None
+
+
+class FakeMfaSession:
+    """Fake MfaSession."""
+    def __init__(self, stage="verify"):
+        self.uid = "testuser@example.com"
+        self.domain = "example.com"
+        self.stage = stage
+
+
+def test_mfa_verify_without_session(monkeypatch):
+    interface, _ = _mfa_interface(monkeypatch)
+    result, status_code = interface.mfa_verify(None, "123456")
+    assert status_code == 401
+    assert result["error_code"] == err.ERROR_MFA_SESSION_INVALID.c
+
+
+def test_mfa_verify_enroll_session_refused(monkeypatch):
+    interface, _ = _mfa_interface(monkeypatch)
+    result, _status = interface.mfa_verify(FakeMfaSession(stage="enroll"), "123456")
+    assert result["error_code"] == err.ERROR_MFA_SESSION_INVALID.c
+
+
+def test_mfa_verify_success(monkeypatch):
+    interface, _ = _mfa_interface(monkeypatch)
+    FakeModuleMfa.verify_login_result = FakeUser("testuser@example.com", "secret123")
+    session = FakeMfaSession()
+
+    result, status_code = interface.mfa_verify(session, "123456", "1.2.3.4")
+
+    assert status_code == 200
+    assert result["data"] == {"jwt_token": "user-voucher-testuser@example.com"}
+    assert FakeModuleMfa.instances[-1].verify_login_args == (session, "123456", "1.2.3.4")
+    # the login may not carry the domain (picked domain, domainless login): the MFA session keeps it
+    assert FakeModuleMfa.instances[-1].auth_settings == {"auth_settings_for_domain": "example.com"}
+
+
+def test_mfa_verify_wrong_code(monkeypatch):
+    interface, _ = _mfa_interface(monkeypatch)
+    FakeModuleMfa.verify_login_exception = RequestException("wrong", err.ERROR_MFA_CODE_INVALID)
+
+    result, status_code = interface.mfa_verify(FakeMfaSession(), "000000")
+
+    assert status_code == 400
+    assert result["error_code"] == err.ERROR_MFA_CODE_INVALID.c
+
+
+def test_plain_login_mfa_uses_the_picked_domain(monkeypatch):
+    """The MFA settings come from the domain picked on the login page, as the password check"""
+    interface, fake_auth = _mfa_interface(monkeypatch)
+    FakeModuleMfa.start_login_result = {"mfa_required": True, "provider": "totp", "mfa_token": "mfa-token"}
+
+    interface.plain_login({"username": "testuser", "password": "secret123", "domain": "example.com"})
+
+    assert fake_auth.auth_settings_login_domain == "example.com"

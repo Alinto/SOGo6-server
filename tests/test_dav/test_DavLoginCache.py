@@ -8,6 +8,8 @@ import pytest
 from app.auth.User import User
 from app.dav.DavLoginCache import DavLoginCache
 
+AES_KEY = "process-aes-key"
+
 
 class FakeCache:
     def __init__(self):
@@ -42,11 +44,11 @@ def _account():
 
 
 def test_unknown_password_missed():
-    assert DavLoginCache(FakeCache()).get_user(login="alice@example.org", password="secret") is None
+    assert DavLoginCache(FakeCache(), aes_key=AES_KEY).get_user(login="alice@example.org", password="secret") is None
 
 
 def test_recorded_account_found():
-    login_cache = DavLoginCache(FakeCache())
+    login_cache = DavLoginCache(FakeCache(), aes_key=AES_KEY)
     login_cache.record_user(login="alice@example.org", password="secret", user=_account())
     user = login_cache.get_user(login="alice@example.org", password="secret")
     assert (user.uid, user.domain, user.cn, user.login_mail_outgoing) == (
@@ -61,16 +63,22 @@ def test_recorded_account_found():
 
 @pytest.mark.parametrize("login, password", [("alice@example.org", "other"), ("bob@example.org", "secret")])
 def test_other_credentials_missed(login, password):
-    login_cache = DavLoginCache(FakeCache())
+    login_cache = DavLoginCache(FakeCache(), aes_key=AES_KEY)
     login_cache.record_user(login="alice@example.org", password="secret", user=_account())
     assert login_cache.get_user(login=login, password=password) is None
 
 
 def test_password_kept_nowhere():
     cache = FakeCache()
-    DavLoginCache(cache).record_user(login="alice@example.org", password="secret", user=_account())
+    DavLoginCache(cache, aes_key=AES_KEY).record_user(login="alice@example.org", password="secret", user=_account())
     [(key, value)] = cache.keys.items()
     assert key.startswith("dav_login_checked:")
     assert "secret" not in key and "alice" not in key
     assert "secret" not in json.dumps(value)
     assert cache.ttls[key] == 300
+
+
+def test_fingerprint_keyed_by_the_encryption_key_given():
+    with patch("app.dav.DavLoginCache.get_encryption_key", return_value=b"k" * 32) as derive:
+        DavLoginCache(FakeCache(), aes_key="process-aes-key").get_user(login="alice@example.org", password="secret")
+    derive.assert_called_with("process-aes-key")

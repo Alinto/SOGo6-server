@@ -10,6 +10,8 @@ from app.interface.mail.InterfaceApiMailSend import InterfaceApiMailSend
 from app.utils.logger.logger import logger_api
 from app.utils.exceptions import RequestException
 from app.utils import errors as err
+from app.utils.api.ApiBaseResponse import create_api_base_response
+from app.utils.api.module_access import is_module_disabled
 
 from app.api.v1.mail.schemas.send import (
     SendMailSchema,
@@ -30,7 +32,7 @@ blp = Blueprint("Mail Send", __name__, url_prefix="/mailboxes/<string:account_id
 
 
 @blp.before_request
-def init_mail_config() -> None:
+def init_mail_config() -> ResponseReturnValue | None:
     """
     Initialize the mail interface and any other required configuration for the request.
 
@@ -38,6 +40,8 @@ def init_mail_config() -> None:
     falling back to the previous defaults otherwise.
     """
     logger_api.debug("Calling before_request for ApiMailSend")
+    if is_module_disabled("mail"):
+        return create_api_base_response(None, err.ERROR_MODULE_DISABLED)
     process: ProcessSetting = g.process_settings
     user: User = g.user
     user_domain: dict = g.user_domain_settings
@@ -48,6 +52,7 @@ def init_mail_config() -> None:
         user_domain=user_domain,
     )
     g.inter = interface_api
+    return None
 
 
 @blp.route("/send")

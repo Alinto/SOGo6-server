@@ -18,6 +18,7 @@ class SystemGetRetSchema(ApiBaseResponse):
         """
         return {
             "system": {
-                "SOGO_S_DIRECT_LOGIN": True
+                "SOGO_S_DIRECT_LOGIN": True,
+                "SOGO_S_LOGIN_DOMAINS": ["acme.com", "coyote.com"]
                 }
             }

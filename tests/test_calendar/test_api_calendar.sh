@@ -37,6 +37,10 @@ EXAMPLES:
   # Interactive run against a remote server
   ./tfa_tests_sogo_calendar.sh -d -i https://sogo.example.org/api/user/v1 alice secret
 
+The export of the calendars needs "calendar" out of SOGO_D_FOLDER_DISABLE_EXPORT: it is taken out of it
+through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), and given back
+when the run ends.
+
 TEST COVERAGE:
    1  Authentication (login, token extraction)
    2  Calendar CRUD (create, list, get, patch)
@@ -114,7 +118,7 @@ TEST COVERAGE:
         e. In the invitation mails of LOGIN_2: attached, sent again when a file is added or removed
   S   Sharing and ACL (cross-account, LOGIN_1 shares with LOGIN_2, LOGIN_3 without share):
         a. Share management by the owner (PATCH, PUT, POST), refused to the others
-        b. Discovery (/shared-calendars) and subscription (/calendars)
+        b. Discovery (/shared-calendars/<owner>) and subscription (/calendars)
         c. Reading by visibility class: view-all, view-date-time (masked), none (hidden),
            in the listings and by key, events and tasks
         d. Writing: modify on the class, create and erase flags, a class seen whole
@@ -347,6 +351,46 @@ info "Token: ${TOKEN:0:40}..."
 
 H_AUTH="Authorization: Bearer $TOKEN"
 H_JSON="Content-Type: application/json"
+
+# The export of the calendars is refused while "calendar" is in SOGO_D_FOLDER_DISABLE_EXPORT, which the
+# domains hold by default. It is taken out of it through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default:
+# admin, admin, of the devcontainer), and given back when the run ends.
+ADMIN_BASE="${BASE%/user/v1}/admin/v1"
+ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
+EXPORT_SAVED=""
+
+# Sets SOGO_D_FOLDER_DISABLE_EXPORT through the admin API: in the own configuration of the domain of the user, else in
+# the configuration every domain without one takes. Argument: the JSON list.
+set_disable_export() {
+    req -X PATCH "$EXPORT_TARGET" -H "$H_ADMIN" -H "Content-Type: application/json" \
+        -d "{\"settings\": {\"USER_MODULE_SETTINGS\": {\"SOGO_D_FOLDER_DISABLE_EXPORT\": $1}}}"
+}
+
+# Gives SOGO_D_FOLDER_DISABLE_EXPORT back its value from before the run.
+restore_disable_export() {
+    [ -n "$EXPORT_SAVED" ] && set_disable_export "$EXPORT_SAVED" > /dev/null
+    EXPORT_SAVED=""
+}
+
+CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
+    -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
+check_code "POST admin /auth/login" "$CODE" "200"
+H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
+EXPORT_DOMAIN="${USER#*@}"
+req "$ADMIN_BASE/config/domains/$EXPORT_DOMAIN" -H "$H_ADMIN" > /dev/null
+if [ "$(extract '.data.domain_name')" = "$EXPORT_DOMAIN" ]; then
+    EXPORT_TARGET="$ADMIN_BASE/config/domains/$EXPORT_DOMAIN"
+    EXPORT_PATH='.data.settings.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+else
+    EXPORT_TARGET="$ADMIN_BASE/config/domain-default"
+    req "$EXPORT_TARGET" -H "$H_ADMIN" > /dev/null
+    EXPORT_PATH='.data.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+fi
+EXPORT_SAVED=$(body | jq -c "$EXPORT_PATH // []")
+trap 'restore_disable_export; rm -f "$TMPFILE"' EXIT
+CODE=$(set_disable_export "$(jq -c '. - ["calendar"]' <<< "$EXPORT_SAVED")")
+check_code "PATCH admin domain: calendar export allowed (SOGO_D_FOLDER_DISABLE_EXPORT)" "$CODE" "200"
 
 # -- 2. CALENDAR CRUD ---------------------------------------------------------
 
@@ -2512,7 +2556,7 @@ info "GET /export enqueues an Agent job; poll GET /jobs/<id> until success, then
 
 EXP_ICS_FILE=$(mktemp)
 # Keep the original TMPFILE cleanup: a bare EXIT trap here would replace it, not add to it.
-trap 'rm -f "$TMPFILE" "$EXP_ICS_FILE"' EXIT
+trap 'restore_disable_export; rm -f "$TMPFILE" "$EXP_ICS_FILE"' EXIT
 
 # 1. Enqueue the export - returns a job_id (202), not the ICS.
 CODE=$(req "$BASE/calendars/$EXP_CAL_KEY/export" -H "$H_AUTH")
@@ -3038,7 +3082,7 @@ F_FILE=$(mktemp)
 F_BIG=$(mktemp)
 printf 'hello' > "$F_FILE"
 # Every temporary file of the run so far: an EXIT trap replaces the previous one
-trap 'rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$FILE_HDRS" "$F_FILE" "$F_BIG"' EXIT
+trap 'restore_disable_export; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$FILE_HDRS" "$F_FILE" "$F_BIG"' EXIT
 
 # Checks a header of the last download made with -D "$FILE_HDRS": check_header <name> <value>
 check_header() {
@@ -3225,7 +3269,7 @@ newest_mail_files() {
         if [ "$(jq 'length' <<< "$mails")" -gt "$before" ]; then
             uid=$(jq -r 'max_by(.uid | tonumber) | .uid' <<< "$mails")
             req "$BASE/mailboxes/$box/folders/INBOX/mails/$uid" -H "$auth" > /dev/null
-            body | jq -r '[.data.attachments[]?.filename] | if length == 0 then "none" else join(",") end'
+            body | jq -r '[.data.attachments[]? | select(.contentType != "text/calendar") | .filename] | if length == 0 then "none" else join(",") end'
             return 0
         fi
         sleep 1
@@ -3554,7 +3598,7 @@ ACL_TO="2037-09-30T23:59:59Z"
 ACL_BUSY="Busy"
 ACL_LIST=$(mktemp)
 # Every temporary file of the run, the export one included: an EXIT trap replaces the previous one
-trap 'rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST"' EXIT
+trap 'restore_disable_export; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST"' EXIT
 
 # Replaces every share of a calendar of LOGIN_1 by one for LOGIN_2 and prints the HTTP code:
 # acl_share <calendar> <public> <confidential> <private> <can_create> <can_erase> [subscribe]
@@ -3711,20 +3755,20 @@ ACL_FULL=$(body | jq -r --arg u "$LOGIN_2" '.data[]? | select(.uid == $u) | .rig
 
 
 step "S3. Sharing - discovery and subscription"
-info "A calendar shared with LOGIN_2 is offered in /shared-calendars, and in /calendars once LOGIN_2 subscribes to it (or when the share subscribes it). LOGIN_3, without share, neither finds it nor reaches its objects."
+info "A calendar shared with LOGIN_2 is offered in /shared-calendars/<owner>, and in /calendars once LOGIN_2 subscribes to it (or when the share subscribes it). LOGIN_3, without share, neither finds it nor reaches its objects."
 
 CODE=$(acl_share "$ACL_CAL" view-all none none false false)
 check_code "share view-all on public, not subscribed" "$CODE" "200"
 
-CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_2")
-check_code "GET /shared-calendars (LOGIN_2)" "$CODE" "200"
+CODE=$(req "$BASE/shared-calendars/$USER" -H "$H_AUTH_2")
+check_code "GET /shared-calendars/<owner> (LOGIN_2)" "$CODE" "200"
 [ "$(acl_calendars "$ACL_CAL")" = "1" ] && ok "shared calendar offered to LOGIN_2" || fail "shared calendar not offered to LOGIN_2"
 [ "$(body | jq -r --arg k "$ACL_CAL" '.data.calendars[]? | select(.key == $k) | .subscribed')" = "false" ] \
     && ok "offered as not subscribed" || fail "offered as subscribed before subscribing"
 CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
 [ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "not listed in /calendars before subscribing" || fail "listed in /calendars without a subscription"
 
-CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_3")
+CODE=$(req "$BASE/shared-calendars/$USER" -H "$H_AUTH_3")
 [ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "not offered to LOGIN_3" || fail "offered to LOGIN_3 without share"
 CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH_3")
 check_code "GET the calendar as LOGIN_3" "$CODE" "404"
@@ -3788,7 +3832,7 @@ info "A file follows its event: LOGIN_2 sees and downloads the file of an event 
 
 SF_FILE=$(mktemp)
 printf 'shared' > "$SF_FILE"
-trap 'rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST" "$SF_FILE"' EXIT
+trap 'restore_disable_export; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST" "$SF_FILE"' EXIT
 
 # Adds a file to an event as LOGIN_1 and prints its key: sf_add <event key>
 sf_add() {
@@ -3975,7 +4019,7 @@ CODE=$(req -X PUT "$BASE/calendars/$ACL_CAL/share" -H "$H_JSON" -H "$H_AUTH" \
           \"rights\": {\"public\": \"view-date-time\", \"confidential\": \"none\", \"private\": \"none\",
                       \"can_create_objects\": false, \"can_erase_objects\": false}}]")
 check_code "PUT share (LOGIN_2 view-all, anyone view-date-time)" "$CODE" "200"
-CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_3")
+CODE=$(req "$BASE/shared-calendars/$USER" -H "$H_AUTH_3")
 [ "$(acl_calendars "$ACL_CAL")" = "1" ] && ok "offered to LOGIN_3 through anyone" || fail "not offered to LOGIN_3 through anyone"
 CODE=$(req "$BASE/events/$ACL_PUB" -H "$H_AUTH_3")
 check_code "LOGIN_3 reads the public event by key" "$CODE" "200"
@@ -3996,8 +4040,8 @@ CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH_2")
 check_code "GET the calendar after revocation" "$CODE" "404"
 CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
 [ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /calendars of LOGIN_2" || fail "still in /calendars of LOGIN_2"
-CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_2")
-[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /shared-calendars of LOGIN_2" || fail "still offered to LOGIN_2"
+CODE=$(req "$BASE/shared-calendars/$USER" -H "$H_AUTH_2")
+[ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /shared-calendars/<owner> of LOGIN_2" || fail "still offered to LOGIN_2"
 
 
 step "S14. Sharing - deleting a shared calendar"
@@ -4016,7 +4060,7 @@ check_code "DELETE the shared calendar" "$CODE" "200"
 check_error "DELETE the shared calendar error_code"
 CODE=$(req "$BASE/calendars" -H "$H_AUTH_2")
 [ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "gone from /calendars of LOGIN_2" || fail "still in /calendars of LOGIN_2"
-CODE=$(req "$BASE/shared-calendars" -H "$H_AUTH_3")
+CODE=$(req "$BASE/shared-calendars/$USER" -H "$H_AUTH_3")
 [ "$(acl_calendars "$ACL_CAL")" = "0" ] && ok "no longer offered through anyone" || fail "still offered through anyone"
 CODE=$(req "$BASE/calendars/$ACL_CAL/share" -H "$H_AUTH")
 check_code "GET share of the deleted calendar" "$CODE" "404"

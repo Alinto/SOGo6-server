@@ -8,7 +8,7 @@ from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils import exceptions as exc
 from app.utils.db import Condition
-from app.utils.maths.crypto_common import check_password
+from app.utils.maths.crypto_common import check_password, load_sym_key
 from app.utils.module.importManager import import_and_instantiate_manager
 from app.utils.logger.logger import logger_sql
 from app.utils.strings import SecretString
@@ -48,9 +48,12 @@ class ClientSQLUserSource(ClientUserSource):
                     db_ou: str,
                     db_pwd_algo:str,
                     db_search:list[str],
-                    db_filter: Condition.Condition|None = None,):
+                    db_filter: Condition.Condition|None = None,
+                    db_sim_key_type: str = "",
+                    db_sim_key_value: str = ""):
         """
-        _summary_
+        db_sim_key_type / db_sim_key_value: key of the sym-aes-128-cbc password algorithm
+        (US_SIM_KEY_TYPE / US_SIM_KEY_VALUE, see load_sym_key). Empty for the other algorithms.
         """
         super().__init__()
         self.client_sql: ClientSQL = import_and_instantiate_manager(
@@ -67,11 +70,13 @@ class ClientSQLUserSource(ClientUserSource):
         self.pwd_algo = db_pwd_algo
         self.db_filter = db_filter
         self.db_search = db_search
+        self.sim_key_type = db_sim_key_type
+        self.sim_key_value = db_sim_key_value
 
     def connect(self) -> None:
         self.client_sql.connect()
 
-    def check_login(self, username: str, password: str, domain:str) -> tuple[bool, dict, dict[str, list[str]]]:
+    def check_login(self, username: str, password: str, domain:str, known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
         """
         Check the credentials of a usermary
         
@@ -117,7 +122,15 @@ class ClientSQLUserSource(ClientUserSource):
             raise exc.AggravatedException(f"Column for password missingn {self.pwd_field}", err.ERROR_US_DB_MISSING_PWD)
         encrypted_password = user[self.pwd_field]
 
-        match = check_password(password, encrypted_password, self.pwd_algo)
+        sym_key: bytes | None = None
+        if self.sim_key_type:
+            try:
+                sym_key = load_sym_key(self.sim_key_type, self.sim_key_value)
+            except (OSError, ValueError) as e:
+                raise exc.AggravatedException(f"Cannot load the sym-aes-128-cbc key of the user source: {e}",
+                                              err.ERROR_CONFIG_ERROR) from e
+
+        match = check_password(password, encrypted_password, self.pwd_algo, sym_key=sym_key)
         if match:
             return True, {}, parse_db_user_record(user)
         
@@ -131,7 +144,8 @@ class ClientSQLUserSource(ClientUserSource):
                     order:str,
                     username:str,
                     domain:str,
-                    password:str) -> Generator[dict[str, list[str]]]:
+                    password:str,
+                    with_total: bool = True) -> Generator[dict[str, list[str]]]:
         """
         Search users for autocompletion, max 100 entries
 
@@ -139,6 +153,9 @@ class ClientSQLUserSource(ClientUserSource):
         :type search: str
         :param extra_condition: extra conditions for autocompletion
         :type extra_condition: Condition
+        :param sort: Column to sort by, ignored if empty or not a column of the table
+        :param order: "asc" or "desc"
+        :param with_total: Run the COUNT for the first yield, else yield {"total": None}
         :return: infos of the user
         :rtype: dict[str, list[str]]
         """
@@ -153,9 +170,16 @@ class ClientSQLUserSource(ClientUserSource):
             extra_condition = Condition.AndCondition(self.db_filter, extra_condition)
         us_col_uid = Column(self.uid_field, data_type="str")
         us_table = Table(self.db_table, columns=[us_col_uid])
-        total = self.client_sql.count_row_in_table(us_table.name, condition=extra_condition)
-        yield {"total": total}
-        raws = self.client_sql.select_from_table(us_table, columns=[], condition=extra_condition, limit=limit, offset=offset)
+        if with_total:
+            yield {"total": self.client_sql.count_row_in_table(us_table.name, condition=extra_condition)}
+        else:
+            yield {"total": None}
+        # Without ORDER BY, LIMIT returns any matching rows and pages are not stable. A sort field
+        # missing from the table (source misconfigured) is skipped rather than failing the query.
+        sort_by: str | None = sort if sort in table_info else None
+        sort_order: Condition.Order = Condition.Order.DESC if order == "desc" else Condition.Order.ASC
+        raws = self.client_sql.select_from_table(us_table, columns=[], condition=extra_condition, limit=limit, offset=offset,
+                                                 sort_by=sort_by, order=sort_order)
         for record in raws:
             user = dict(zip(columns_name, record))
             yield parse_db_user_record(user)
@@ -190,7 +214,7 @@ class ClientSQLUserSource(ClientUserSource):
         us_table = Table(self.db_table, columns=[us_col_uid])
         raws = list(self.client_sql.select_from_table(us_table, columns=[], condition=extra_condition))
 
-        if n := len(raws) == 1:
+        if (n := len(raws)) == 1:
             user = dict(zip(columns_name, raws[0]))
             return parse_db_user_record(user)
         elif n > 1:

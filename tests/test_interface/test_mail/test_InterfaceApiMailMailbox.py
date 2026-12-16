@@ -629,7 +629,7 @@ def test_save_draft_module_error(monkeypatch):
 def test_send_mail_success(monkeypatch):
     """Test sending a mail successfully."""
     class FakeModuleMailOutgoingForSend:
-        def __init__(self, user, mail_settings):
+        def __init__(self, user, mail_settings, process_setting):
             pass
         
         def send_mail(self, account_id, mail_data):
@@ -665,7 +665,7 @@ def test_send_mail_success(monkeypatch):
 def test_send_mail_with_draft_deletion(monkeypatch):
     """Test sending mail and deleting associated draft."""
     class FakeModuleMailOutgoingForSend:
-        def __init__(self, user, mail_settings):
+        def __init__(self, user, mail_settings, process_setting):
             pass
         
         def send_mail(self, account_id, mail_data):
@@ -704,7 +704,7 @@ def test_send_mail_send_failure(monkeypatch):
     fake_module = FakeModuleUserProfile()
     
     class FakeModuleMailOutgoingForSend:
-        def __init__(self, user, mail_settings):
+        def __init__(self, user, mail_settings, process_setting):
             pass
         
         def send_mail(self, account_id, mail_data):
@@ -732,7 +732,7 @@ def test_send_mail_send_failure(monkeypatch):
 def test_send_mail_external_account(monkeypatch):
     """Test sending mail from external account."""
     class FakeModuleMailOutgoingForSend:
-        def __init__(self, user, mail_settings):
+        def __init__(self, user, mail_settings, process_setting):
             pass
         
         def send_mail(self, account_id, mail_data):
@@ -820,7 +820,7 @@ def create_interface_with_search(monkeypatch, fake_module, allow_external=True,
 
     # Patch ModuleMailOutgoing to avoid real instantiation
     class FakeModuleMailOutgoing:
-        def __init__(self, user, mail_settings):
+        def __init__(self, user, mail_settings, process_setting):
             pass
 
     monkeypatch.setattr(

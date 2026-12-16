@@ -16,6 +16,10 @@ API_ADMIN = "admin" #Api for admin
 
 #LOGIN, USER SESSION, VOUCHER
 USER_UID    = "uid"
+USER_LOGIN  = "login" #What the user typed to log in (uid, mail...), used to check the password again. USER_UID is the identity (US_FIELD_UID)
+USER_LDAP_DN = "ldap_dn" #LDAP with US_LDAP_BIND_FIELDS: DN found at login, saves the DN search when the password is checked again
+USER_LOGIN_DOMAIN = "login_domain" #Domain picked on the login page (SOGO_S_LOGIN_DOMAINS), empty if the login carries it
+LOGIN_EXTRA_DN = "dn" #Key of the DN in the extra info returned by ClientUserSource.check_login
 USER_PWD    = "password"
 USER_DOMAIN = "domain"
 USER_EMAIL  = "email"
@@ -61,6 +65,10 @@ SSO_TOKEN_CHECK_KEY_PREFIX = "sso_token_check:"
 # the concurrent requests of the same session wait for it instead of refreshing too
 SSO_REFRESH_LOCK_KEY_PREFIX = "sso_refresh_lock:"
 SSO_REFRESH_LOCK_TTL = 30 #Max time to refresh, in seconds: discovery + token request, each with a timeout of 10s
+
+#Failed password logins (SOGO_D_LOGIN_CHECK_*): sorted set of the failure times of a login, and the block of a login
+LOGIN_FAIL_KEY_PREFIX = "login_fail:"
+LOGIN_BLOCK_KEY_PREFIX = "login_block:"
 SSO_REFRESH_LOCK_WAIT = 5 #Max time a concurrent request waits for the refresh, in seconds. Then it uses the current token if not expired
 SSO_REFRESH_MARGIN = 60 #The access token is refreshed when it expires in less than this, in seconds
 SSO_METADATA_TTL = 3600 #The metadata of the identity provider (openid discovery, jwks) is kept in memory for this time, in seconds
@@ -114,6 +122,20 @@ ONBOARDING_LOCK_TTL     = 60  #Seconds, above the gunicorn worker timeout: frees
 ONBOARDING_WAIT_TIMEOUT = 10  #Seconds a request waits for the onboarding before giving up
 ONBOARDING_WAIT_STEP    = 0.2 #Seconds between two checks of the lock
 
+#MFA
+MFA_KIND_CLAIM = "kind"          #Claim of the voucher telling it is an MFA voucher, not a user one
+MFA_KIND       = "mfa"
+MFA_STAGE_CLAIM = "stage"
+MFA_STAGE_VERIFY = "verify"      #The user has a method and must give a code
+MFA_STAGE_ENROLL = "enroll"      #MFA is enforced and the user has no method: must set one up
+MFA_SESSION_PREFIX = "mfa:session:"
+MFA_ENROLL_PREFIX  = "mfa:enroll:"
+MFA_TOTP_USED_PREFIX = "mfa:totp_used:"
+MFA_RL_USER_PREFIX = "mfa:rl:user:"
+MFA_RL_USER_DAY_PREFIX = "mfa:rl:user_day:"
+MFA_RL_DAY_WINDOW = 86400       #Window of the daily per user counter (the max is a domain setting)
+MFA_RL_IP_PREFIX   = "mfa:rl:ip:"
+
 # HTTP LIMITS
 # Hard cap on the HTTP request body size, wired into Flask's MAX_CONTENT_LENGTH at startup.
 # Rejects oversized uploads (e.g. calendar .ics imports) at the WSGI layer before any
@@ -156,6 +178,22 @@ TMP_DRAFT_KEY_SIZE = 32  # Length of the unique hash key for a tmp_draft entry
 # Mail "fields" query param values (used by collection_paginate on mail list/search endpoints)
 MAIL_FIELD_CONTENTS = "contents"  # Include/exclude the mail content (body, attachments, ...)
 
+# Mail list "filter" query param values, mapped to the generic search_params key/value
+# understood by ClientMailServer.build_search_criteria (applied as a mail-server search criterion)
+MAIL_LIST_FILTER_TO_SEARCH_PARAM: dict[str, tuple[str, bool]] = {
+    # filter         search_params key  value
+    "read":        ("is_read",         True),
+    "unread":      ("is_read",         False),
+    "flagged":     ("is_flagged",      True),
+    "unflagged":   ("is_flagged",      False),
+    "attachments": ("has_attachment",  True),
+}
+
+# Calendar (invitation) MIME parts of a mail. A part without filename is exposed as "<event uid>.ics",
+# or under the fallback name below when its content holds no UID
+MAIL_ICS_CONTENT_TYPES = ("text/calendar", "application/ics")
+MAIL_INVITATION_FALLBACK_FILENAME = "invitation.ics"
+
 # Mail deletion behavior mapping to (move_to_trash, permanently) flags
 DELETE_MAIL_BEHAVIOR_MAP = {
     # behavior                   move_to_trash  permanently
@@ -177,6 +215,11 @@ FILTER_SECTIONS: tuple[str, ...] = (
     FILTER_SECTION_FORWARD,
     FILTER_SECTION_NOTIFICATION,
 )
+
+# Admin Sieve scripts (SOGO_D_SIEVE_HEADER / _FOOTER) put first / last in every user's merged script.
+# Not user sections: not in FILTER_SECTIONS, never stored in the user profile.
+FILTER_SECTION_ADMIN_HEADER: str = "admin_header"
+FILTER_SECTION_ADMIN_FOOTER: str = "admin_footer"
 
 FILTER_FIELD_SUBJECT  = "subject"
 FILTER_FIELD_FROM     = "from"
@@ -208,6 +251,12 @@ FILTER_ACTION_KEEP     = "keep"
 FILTER_ACTION_FLAG     = "addflag"
 FILTER_ACTION_NOTIFY   = "notify"
 FILTER_ACTION_STOP     = "stop"
+
+#Addresses a user can forward / notify to (SOGO_D_FORWARD_SCOPE, SOGO_D_NOTIFY_SCOPE)
+RECIPIENT_SCOPE_ALL          = "all"          #Anybody
+RECIPIENT_SCOPE_DOMAIN       = "domain"       #Users the user can see (address book user sources, visibility rules)
+RECIPIENT_SCOPE_USER_SOURCES = "user_sources" #Any user of the domain user sources, ignoring visibility
+RECIPIENT_SCOPES = (RECIPIENT_SCOPE_ALL, RECIPIENT_SCOPE_DOMAIN, RECIPIENT_SCOPE_USER_SOURCES)
 
 #LDAP
 LDAP_SCOPE_BASE = "BASE"

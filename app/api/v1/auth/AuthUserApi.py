@@ -64,7 +64,7 @@ class ApiAuthUserMode(MethodView):
     """
     @blp.arguments(sch.AuthUserGetMechSchema, location='query', as_kwargs=True, error_status_code=400)
     @blp.response(200)
-    def get(self, username:str, redirect:str) -> ResponseReturnValue:
+    def get(self, username:str, redirect:str, domain:str) -> ResponseReturnValue:
         """
         Action, return the url location of the login system for this username.
         redirect is only useful for SSO that needs callback: UI url where the user is sent back after the login,
@@ -74,7 +74,7 @@ class ApiAuthUserMode(MethodView):
         interface_api: InterfaceAuthUser = g.inter
         # build_sso_callback_url is the function used to construct the full SSO callback URL for the given kind and domain
         # It is determined by the kind of SSO and the domain, ensuring the correct callback URL is used.
-        return interface_api.get_login_mech(username, redirect, build_sso_callback_url)
+        return interface_api.get_login_mech(username, redirect, build_sso_callback_url, domain)
 
 
 @blp.route("/login")
@@ -95,7 +95,29 @@ class ApiAuthUserLogin(MethodView):
         if auth_header and auth_header.token:
             voucher_data = auth_header.token
         interface_api : InterfaceAuthUser = g.inter
-        return interface_api.plain_login(new_data, voucher_data)
+        return interface_api.plain_login(new_data, voucher_data, request.remote_addr)
+
+
+@blp.route("/mfa/verify")
+class ApiAuthUserMfaVerify(MethodView):
+    """
+    Action, second step of the login: check the code of the second factor.
+
+    Only reachable with an MFA voucher (returned by /auth/login with `mfa_required`) in the
+    Authorization header. On success the MFA session is deleted and the user session is issued.
+    """
+
+    @blp.arguments(sch.AuthUserMfaCodeSchema, example=sch.AuthUserMfaCodeSchema.example(), error_status_code=400)
+    @blp.response(200)
+    def post(self, new_data: dict) -> ResponseReturnValue:
+        """
+        Action, check the MFA code and return the user voucher (jwt_token).
+        After SOGO_D_LOGIN_MFA_MAX_ATTEMPTS wrong codes (5 by default) the MFA session is deleted,
+        error S000231 (401): the user must log in again.
+        S000220 (429, rate limit per user/IP) keeps the MFA session.
+        """
+        interface_api: InterfaceAuthUser = g.inter
+        return interface_api.mfa_verify(g.get("mfa_session"), new_data["code"], request.remote_addr)
 
 
 @blp.route("/callback/openid/<string:domain>")

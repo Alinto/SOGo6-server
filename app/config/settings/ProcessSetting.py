@@ -97,7 +97,10 @@ class ProcessSetting(FlaskConfig):
     SOGO_P_DB_PASS: str = "admin"
     SOGO_P_DB_HOST: str = "localhost"
     SOGO_P_DB_PORT: int = Field(5432, ge=1, le=65535)
-    SOGO_P_DB_SSL: bool = False
+    SOGO_P_DB_SSL: bool = False #Require TLS. False: TLS used only if the server offers it, never verified
+    # Certificate check when SOGO_P_DB_SSL is true: trusted -> check cert and hostname, legacy/none -> no check
+    SOGO_P_DB_CHECK_CERT: Annotated[Literal["trusted", "legacy", "none"], BeforeValidator(_lowercase)] = Field("trusted")
+    SOGO_P_DB_CA_PATH: str = "" #CA cert used with trusted (postgresql: replaces the system CAs, mysql: added to them)
     SOGO_P_DB_ENC: str  = "utf8" #encoding, needed or autodetected ?
 
     # Backend selecting the ClientStorage implementation (ClientStorage<Type>): database, filesystem, webdav...
@@ -117,6 +120,23 @@ class ProcessSetting(FlaskConfig):
     # served to external clients. Required behind a reverse proxy, where the host seen by Flask
     # differs from the public one. Empty: fall back to Flask's own external URL.
     SOGO_P_PUBLIC_BASE_URL: str = ""
+    # Number of trusted reverse proxies in front of SOGo (X-Forwarded-For hops to trust).
+    # 0: X-Forwarded-For is ignored and the client IP is the TCP peer. Must match the deployment:
+    # too low, every client has the IP of the proxy (per IP limits shared by everyone);
+    # too high, clients can spoof their IP.
+    SOGO_P_PROXY_FIX_X_FOR: int = Field(0, ge=0, le=5)
+
+    # --- MFA ---
+    # Key encrypting the MFA secrets (TOTP) stored in the database, at least 32 chars.
+    # Independent from SOGO_P_VOUCHER_SECRET, so the voucher secret can be rotated without
+    # losing the enrollments. Empty: derived from SOGO_P_VOUCHER_SECRET (development only).
+    SOGO_P_MFA_KEY: str = Field("", pattern=r"^$|^.{32,}$")
+    # Previous MFA keys, comma separated, only used to decrypt (key rotation without re-enrollment).
+    SOGO_P_MFA_KEY_PREVIOUS: str = ""
+    # Wrong MFA codes per client IP (IPv6: per /64) during SOGO_P_MFA_RL_IP_WINDOW, all domains together.
+    # Keep it high: a company behind one NAT shares one IP. The per user limit is the main protection.
+    SOGO_P_MFA_RL_IP_MAX: int = Field(200, ge=10)
+    SOGO_P_MFA_RL_IP_WINDOW: int = Field(300, ge=60, le=3600)
 
     # Agent (Celery) — broker and result backend reuse SOGO_P_REDIS_URL. Only the
     # process-wide settings are exposed here. Per-job settings (soft / hard timeout,
@@ -178,6 +198,8 @@ class ProcessSetting(FlaskConfig):
             "db_host": self.SOGO_P_DB_HOST,
             "db_port": self.SOGO_P_DB_PORT,
             "db_ssl":  self.SOGO_P_DB_SSL,
+            "db_check_cert": self.SOGO_P_DB_CHECK_CERT,
+            "db_ca_path": self.SOGO_P_DB_CA_PATH,
             "db_enc":  self.SOGO_P_DB_ENC,
             "db_name": self.SOGO_P_DB_NAME
         }

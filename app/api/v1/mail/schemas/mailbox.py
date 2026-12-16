@@ -1,4 +1,5 @@
-from marshmallow import Schema, fields, validate, post_load
+from typing import Any
+from marshmallow import Schema, ValidationError, fields, validate, post_load, validates_schema
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
 from app.utils import constants as cs
 
@@ -102,6 +103,28 @@ class MailOutgoingSchema(Schema):
         }
 
 
+class SignatureSchema(Schema):
+    """
+    Schema for one signature of an identity
+    """
+    name = fields.String(required=True, validate=validate.Length(min=1))
+    content = fields.String(required=True)
+    isDefault = fields.Boolean(required=False, load_default=False)
+
+    @classmethod
+    def example(cls) -> dict:
+        """Example data for signature.
+
+        :return: Example signature
+        :rtype: dict
+        """
+        return {
+            "name": "Pro",
+            "content": "<p>Best regards,<br>John Doe</p>",
+            "isDefault": True
+        }
+
+
 class IdentitySchema(Schema):
     """
     Schema for email identity
@@ -110,12 +133,26 @@ class IdentitySchema(Schema):
     name = fields.String(required=True, validate=validate.Length(min=1))
     replyTo = fields.Email(required=False, allow_none=True)
     isDefault = fields.Boolean(required=False, load_default=False)
-    signatures = fields.Dict(fields.String(), required=False, load_default={})
+    signatures = fields.List(fields.Nested(SignatureSchema), required=False, load_default=list)
+
+    @validates_schema
+    def validate_signatures(self, data: dict, **_kwargs: Any) -> None:
+        """
+        Signature names must be unique and at most one signature can be the default one
+
+        :raises ValidationError: If two signatures have the same name or several are default
+        """
+        signatures: list[dict] = data.get("signatures", [])
+        names = [signature["name"] for signature in signatures]
+        if len(names) != len(set(names)):
+            raise ValidationError("Signature names must be unique", "signatures")
+        if sum(1 for signature in signatures if signature.get("isDefault")) > 1:
+            raise ValidationError("Only one signature can be the default one", "signatures")
 
     @classmethod
     def example(cls) -> dict:
         """Example data for identity.
-        
+
         :return: Example identity
         :rtype: dict
         """
@@ -124,7 +161,10 @@ class IdentitySchema(Schema):
             "name": "John Doe",
             "replyTo": "noreply@example.com",
             "isDefault": True,
-            "signatures": {"default": "Best regards,\nJohn Doe"}
+            "signatures": [
+                SignatureSchema.example(),
+                {"name": "Short", "content": "<p>John</p>", "isDefault": False}
+            ]
         }
 
 class MailServerUpdateSchema(Schema):
@@ -277,14 +317,17 @@ class MailboxCreateSchema(Schema):
                     "name": "John Doe",
                     "replyTo": "noreply@example.com",
                     "isDefault": True,
-                    "signatures": {"default": "Best regards,\nJohn Doe", "professional": "Sincerely,\nJohn Doe"}
+                    "signatures": [
+                        {"name": "default", "content": "Best regards,\nJohn Doe", "isDefault": True},
+                        {"name": "professional", "content": "Sincerely,\nJohn Doe", "isDefault": False}
+                    ]
                 },
                 {
                     "mail": "user2@example.com",
                     "name": "John Doe",
                     "replyTo": "noreply@example.com",
                     "isDefault": False,
-                    "signatures": {}
+                    "signatures": []
                 }
             ],
             "certificates": {},
@@ -342,7 +385,7 @@ class MailboxUpdateSchema(Schema):
                     "name": "Jane Doe",
                     "replyTo": "noreply@example.com",
                     "isDefault": True,
-                    "signatures": {"default": "Kind regards,\nJane"}
+                    "signatures": [{"name": "default", "content": "Kind regards,\nJane", "isDefault": True}]
                 }
             ],
             "certificates": {},
@@ -392,7 +435,7 @@ class MailboxResponseSchema(ApiBaseResponse):
                         "name": "John Doe",
                         "replyTo": "noreply@example.com",
                         "isDefault": True,
-                        "signatures": {"default": "Best regards,\nJohn Doe"}
+                        "signatures": [{"name": "default", "content": "Best regards,\nJohn Doe", "isDefault": True}]
                     }
                 },
                 "certificates": {},
@@ -483,12 +526,23 @@ class MailboxListResponseSchema(ApiBaseResponse):
         }
 
 
+class MailboxTagSchema(Schema):
+    """
+    Schema for a single mail tag of the mailbox
+    """
+    name = fields.String(required=True)
+    color = fields.String(required=True, allow_none=True, metadata={"description": "Tag color, null for a tag only found on the IMAP server"})
+    is_default = fields.Boolean(required=True)
+
+
 class MailboxTagsResponseSchema(ApiBaseResponse):
     """
-    Schema for response when listing all mail tags of the mailbox
-    The 'data' field contains a sorted list of tag names
+    Schema for response when listing all mail tags of the mailbox.
+
+    The 'data' field merges the mail categories from the user preferences
+    (USER_MAIL_CATEGORY_SETTINGS.SOGO_U_MAIL_CATEGORIES) with the tags found on the IMAP server.
     """
-    data = fields.List(fields.String(), required=False, allow_none=True)
+    data = fields.List(fields.Nested(MailboxTagSchema), required=False, allow_none=True)
 
     @classmethod
     def example(cls) -> dict:
@@ -501,9 +555,9 @@ class MailboxTagsResponseSchema(ApiBaseResponse):
             "error_code": 0,
             "error_msg": "",
             "data": [
-                "Facture",
-                "Projet-X",
-                "Urgent"
+                {"name": "Facture", "color": "#22c55e", "is_default": False},
+                {"name": "Urgent", "color": "#ef4444", "is_default": True},
+                {"name": "Projet-X", "color": None, "is_default": False}
             ]
         }
 

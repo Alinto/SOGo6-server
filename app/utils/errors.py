@@ -45,6 +45,7 @@ ERROR_TABLE_SYSTEM_NOT_UNIQUE = E("S000007", "Sogo Table For System Settings Is 
 
 #General Error
 ERROR_CONFIG_ERROR = E("S000020", "A configuration Problem prevent SOGo to work properly", HTTPStatus.INTERNAL_SERVER_ERROR)
+ERROR_MODULE_DISABLED = E("S000021", "This Module Is Disabled For This Domain Or User. See SOGO_D_MODULE_ACCESS And US_MODULE_ACCESS", HTTPStatus.FORBIDDEN)
 
 #FILE (generic inline file storage)
 ERROR_FILE_TOO_LARGE        = E("S000040", "File Exceeds The Maximum Allowed Size", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
@@ -80,7 +81,27 @@ ERROR_SSO_STATE_STORAGE_UNREACHABLE = E("S000214", "SSO Login Failed: Cache Serv
 ERROR_SSO_REDIRECT_NOT_ALLOWED = E("S000215", "SSO Redirect Url Not Allowed. See SOGO_D_OPENID_ALLOW_REDIRECT", HTTPStatus.BAD_REQUEST)
 ERROR_PLAIN_LOGIN_NOT_ALLOWED  = E("S000216", "Login With Password Not Allowed: The Domain Uses A SSO. See SOGO_D_AUTH_TYPE", HTTPStatus.FORBIDDEN)
 ERROR_SSO_EMAIL_NOT_VERIFIED   = E("S000217", "SSO Login Failed: Email Not Verified By The Identity Provider. See SOGO_D_OPENID_REQUIRE_EMAIL_VERIFIED", HTTPStatus.UNAUTHORIZED)
-ERROR_LOGIN_ONBOARDING_RUNNING = E("S000218", "First Sign-In Still Running, Retry", HTTPStatus.SERVICE_UNAVAILABLE)
+ERROR_LOGIN_DOMAIN_NOT_LISTED  = E("S000232", "Login Domain Not In The List Of Login Domains. See SOGO_S_LOGIN_DOMAINS", HTTPStatus.BAD_REQUEST)
+ERROR_LOGIN_BLOCKED            = E("S000233", "Login Blocked: Too Many Failed Logins, Try Again Later. See SOGO_D_LOGIN_CHECK_MAX_ATTEMPT", HTTPStatus.TOO_MANY_REQUESTS)
+ERROR_LOGIN_ONBOARDING_RUNNING = E("S000234", "First Sign-In Still Running, Retry", HTTPStatus.SERVICE_UNAVAILABLE)
+
+#MFA
+ERROR_MFA_SESSION_INVALID       = E("S000218", "MFA Session Invalid Or Expired, Login Again", HTTPStatus.UNAUTHORIZED)
+ERROR_MFA_CODE_INVALID          = E("S000219", "MFA Code Invalid", HTTPStatus.BAD_REQUEST)  #Not 401: a wrong code does not mean the session is invalid
+ERROR_MFA_TOO_MANY_ATTEMPTS     = E("S000220", "Too Many MFA Attempts, Try Again Later", HTTPStatus.TOO_MANY_REQUESTS)
+ERROR_MFA_ENFORCED              = E("S000221", "MFA Is Enforced For Your Domain And Cannot Be Disabled", HTTPStatus.FORBIDDEN)
+ERROR_MFA_METHOD_NOT_ALLOWED    = E("S000222", "MFA Method Not Allowed For Your Domain", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_PROVIDER_REQUIRED     = E("S000223", "Several MFA Methods Are Allowed, 'provider' Must Be Given", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_NO_PENDING_ENROLLMENT = E("S000224", "No Pending MFA Enrollment Or Enrollment Expired", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_DISABLED              = E("S000225", "MFA Is Not Enabled For Your Domain", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_NOT_SET               = E("S000226", "No MFA Method Set For This User", HTTPStatus.NOT_FOUND)
+ERROR_MFA_CODE_REQUIRED         = E("S000227", "The Code Of The Current MFA Method Is Required To Replace It", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_SECRET_UNREADABLE     = E("S000228", "MFA Secret Cannot Be Decrypted (SOGO_P_MFA_KEY changed?). An Admin Must Reset The User MFA", HTTPStatus.INTERNAL_SERVER_ERROR)
+ERROR_MFA_PASSWORD_REQUIRED     = E("S000229", "The Password Is Required To Set Up The First MFA Method", HTTPStatus.BAD_REQUEST)
+ERROR_MFA_PASSWORD_INVALID      = E("S000230", "Password Invalid", HTTPStatus.BAD_REQUEST)  #Not 401: the session stays valid
+#The MFA session reached SOGO_D_LOGIN_MFA_MAX_ATTEMPTS and was deleted. Not ERROR_MFA_TOO_MANY_ATTEMPTS, which is also
+#returned by the per user/IP rate limits that keep the MFA session: the client must know it has to log in again.
+ERROR_MFA_SESSION_KILLED        = E("S000231", "Too Many Wrong MFA Codes, Login Again", HTTPStatus.UNAUTHORIZED)
 
 #API
 ERROR_VALIDATION_ERROR      = E("S000300", "Request Data Incorrect Format", HTTPStatus.BAD_REQUEST)
@@ -100,6 +121,7 @@ ERROR_FOLDER_SPECIAL_CANNOT_CHANGE_TYPE = E("S000383", "The Type Of A Special Fo
 ERROR_FOLDER_TYPE_NOT_ASSIGNABLE = E("S000384", "This Folder Type Cannot Be Assigned By The User", HTTPStatus.BAD_REQUEST)
 ERROR_FOLDER_TYPE_EXT_ACCOUNT = E("S000385", "Folder Types Can Only Be Changed On The Main Account", HTTPStatus.BAD_REQUEST)
 ERROR_FOLDER_CANNOT_EMPTY    = E("S000386", "Folder Cannot Be Emptied (only TRASH and JUNK folders can be emptied)", HTTPStatus.BAD_REQUEST)
+ERROR_FOLDER_EXPORT_DISABLED = E("S000387", "Mail Folder Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_INVALID_ACTION         = E("S000309", "Invalid Action Specified", HTTPStatus.BAD_REQUEST)
 ERROR_MISSING_ACTION_DATA    = E("S001306", "Missing Required Data For Action", HTTPStatus.BAD_REQUEST)
 
@@ -191,6 +213,7 @@ ERROR_SIEVE_PUSH_FAILED           = E("S001508", "Failed To Push Filters To Siev
 ERROR_SIEVE_CAPABILITY_NOT_FOUND  = E("S001509", "Sieve capability not found in server response", HTTPStatus.INTERNAL_SERVER_ERROR)
 ERROR_MAIL_FILTERING_DISABLED     = E("S001510", "Mail Filtering Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_MAIL_FILTER_FEATURE_DISABLED = E("S001511", "This Mail Filter Feature Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
+ERROR_MAIL_FILTER_ADDRESS_NOT_ALLOWED = E("S001512", "Forward Or Notify Address Not Allowed For This Domain", HTTPStatus.FORBIDDEN)
 
 #Search
 ERROR_MAIL_SEARCH_FAILED = E("S000338", "IMAP search command failed", HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -253,7 +276,7 @@ ERROR_CALENDAR_IMIP_REPLY_SENDER_MISMATCH    = E("S000628", "iMIP Sender Is Not 
 ERROR_CALENDAR_EVENT_REVISION_OBSOLETE       = E("S000629", "Event Has Been Revised Since It Was Read", HTTPStatus.CONFLICT)
 ERROR_CALENDAR_NOT_ATTENDEE                  = E("S000630", "Not An Attendee Of This Event", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_CANNOT_SUBSCRIBE_OWN          = E("S000631", "Cannot Subscribe To Your Own Calendar", HTTPStatus.BAD_REQUEST)
-ERROR_CALENDAR_EVENT_TYPE_CHANGED            = E("S000632", "An Event Cannot Be Replaced By A Task Or The Reverse", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_EVENT_TYPE_CHANGED            = E("S000644", "An Event Cannot Be Replaced By A Task Or The Reverse", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_ICS_EVENTS_INVALID            = E("S000633", "ICS Must Hold One Event With Its Occurrences Or One Task", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED     = E("S000634", "These Occurrences Of An Event Cannot Be Written", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_FREEBUSY_TOO_MANY_ATTENDEES   = E("S000635", "Too Many Attendees In The Free/Busy Request", HTTPStatus.BAD_REQUEST)
@@ -263,6 +286,7 @@ ERROR_CALENDAR_EVENT_FILE_GONE               = E("S000638", "Event File No Longe
 ERROR_CALENDAR_EVENT_FILE_UNKNOWN            = E("S000639", "Event File Cited Is Unknown", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_PROPOSAL_BY_ORGANIZER         = E("S000642", "The Organizer Cannot Propose A New Time", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_NO_PROPOSAL                   = E("S000643", "No New Time Proposed By This Attendee", HTTPStatus.NOT_FOUND)
+ERROR_CALENDAR_EXPORT_DISABLED               = E("S000632", "Calendar Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)
@@ -287,7 +311,8 @@ ERROR_CONTACT_IMPORT_PARSE_FAILED            = E("S000718", "Failed To Parse The
 ERROR_CONTACT_DISPLAY_NAME_REQUIRED          = E("S000719", "Contact Display Name Is Required", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CONTACT_SHARING_DISABLED               = E("S000720", "Address Book Sharing Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 ERROR_CONTACT_CANNOT_SUBSCRIBE_OWN           = E("S000721", "Cannot Subscribe To Your Own Address Book", HTTPStatus.BAD_REQUEST)
-ERROR_CONTACT_FIELD_TOO_LONG                 = E("S000722", "Contact Field Longer Than It Can Be Stored", HTTPStatus.UNPROCESSABLE_ENTITY)
+ERROR_CONTACT_FIELD_TOO_LONG                 = E("S000723", "Contact Field Longer Than It Can Be Stored", HTTPStatus.UNPROCESSABLE_ENTITY)
+ERROR_CONTACT_EXPORT_DISABLED                = E("S000722", "Address Book Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 
 #AGENT / TASK
 ERROR_JOB_NOT_FOUND        = E("S000800", "Job Not Found", HTTPStatus.NOT_FOUND)

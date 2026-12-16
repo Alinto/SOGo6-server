@@ -50,7 +50,7 @@ def test_find_named_part_returns_the_inline_bytes():
 
 
 def test_parse_mail_lists_inline_images_with_content_id():
-    module = ModuleMail(MagicMock(), MagicMock())
+    module = ModuleMail(MagicMock(), MagicMock(), MagicMock())
     parsed = module._parse_mail({
         "uid": "42",
         "mail": _quarantine_message(),

@@ -22,6 +22,7 @@ USER_DOMAIN = {
 }
 OPENID_DOMAIN = {AuthSettings.subparent: {"SOGO_D_AUTH_TYPE": "openid"}}
 CACHE = SimpleNamespace()
+AES_KEY = "process-aes-key"
 SYSTEM = {SystemSettings.subparent: {}}
 
 
@@ -96,7 +97,7 @@ def env():
 
 
 def _authenticator(require_secure=True):
-    return DavAuthenticator(SimpleNamespace(), require_secure=require_secure)
+    return DavAuthenticator(SimpleNamespace(SOGO_AES_ENC_KEY=AES_KEY), require_secure=require_secure)
 
 
 def _request(credentials="alice@example.org:secret", secure=True, root="/dav/"):
@@ -469,3 +470,13 @@ def test_public_context_address_refused_not_found(env, address):
             _authenticator().public_context(request=_request(credentials=None), address=address, cache=CACHE)
     assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
     settings.assert_not_called()
+
+
+# ========== Tests for the encryption key ==========
+
+
+def test_login_cache_and_limiter_given_the_encryption_key(env):
+    with patch("app.dav.DavAuthenticator.DavLoginCache", return_value=env.login_cache) as login_cache_class:
+        _authenticator().authenticate(_request(), CACHE)
+    assert env.limiter_class.call_args.kwargs["aes_key"] == AES_KEY
+    assert login_cache_class.call_args.kwargs["aes_key"] == AES_KEY

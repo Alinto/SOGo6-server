@@ -34,7 +34,7 @@ class FakeAuthSettings:
     def __init__(self, fetch_user_profile=True, token_check_interval=0, require_email_verified=True, endsession_enabled=False):
         self.SOGO_D_AUTH_TYPE = "openid"
         self.SOGO_D_OPENID_CONFIG_URL = "http://idp/.well-known/openid-configuration"
-        self.SOGO_D_OPENID_CLIENT_NAME = "myClient"
+        self.SOGO_D_OPENID_CLIENT_ID = "myClient"
         self.SOGO_D_OPENID_CLIENT_SECRET = "secret"
         self.SOGO_D_OPENID_SCOPE = "openid profile email"
         self.SOGO_D_OPENID_EMAIL = "email"

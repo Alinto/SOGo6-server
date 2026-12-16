@@ -9,7 +9,8 @@ from flask_smorest import Blueprint
 from app.config.settings.DomainSettings import MailSettings
 from app.interface.mail.InterfaceApiMailFilter import InterfaceApiMailFilter
 from app.utils.api.ApiBaseResponse import create_api_base_response
-from app.utils.errors import ERROR_MAIL_FILTERING_DISABLED, ERROR_MAIL_FILTER_FEATURE_DISABLED
+from app.utils.api.module_access import is_module_disabled
+from app.utils.errors import ERROR_MAIL_FILTERING_DISABLED, ERROR_MAIL_FILTER_FEATURE_DISABLED, ERROR_MODULE_DISABLED
 from app.utils.logger.logger import logger_api
 from .schemas.filter import (
     FiltersPayloadSchema,
@@ -34,6 +35,8 @@ blp = Blueprint("Mail Filters", __name__, url_prefix="/mailboxes/<string:account
 def init_filter_config() -> ResponseReturnValue | None:
     """Initialize the filter interface for the request."""
     logger_api.debug("Calling before_request for ApiMailFilter")
+    if is_module_disabled("mail"):
+        return create_api_base_response(None, ERROR_MODULE_DISABLED)
     process: ProcessSetting = g.process_settings
     user_domain_settings: dict = g.user_domain_settings
     user: User = g.user
@@ -64,6 +67,7 @@ def init_filter_config() -> ResponseReturnValue | None:
         user_domain_settings=user_domain_settings,
         user=user,
     )
+    return None
 
 
 @blp.route("/filters")

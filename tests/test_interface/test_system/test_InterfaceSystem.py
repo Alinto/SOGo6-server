@@ -11,6 +11,7 @@ class FakeSystemSettingsObj:
         self.settings = settings
         # Default values
         self.SOGO_S_DIRECT_LOGIN = settings.get("SOGO_S_DIRECT_LOGIN", False)
+        self.SOGO_S_LOGIN_DOMAINS = settings.get("SOGO_S_LOGIN_DOMAINS", [])
 
 def patch_settings_objects(monkeypatch, fake_system_class,):
     """Patch SystemSettingsObj in InterfaceSystem module."""
@@ -110,3 +111,13 @@ def test_init_creates_system_objects(monkeypatch):
 
     assert hasattr(interface, "system")
     assert interface.system.SOGO_S_DIRECT_LOGIN is True
+
+
+def test_get_ui_system_param_login_domains(monkeypatch):
+    """The login page needs the domains the user can pick (SOGO_S_LOGIN_DOMAINS)"""
+    patch_settings_objects(monkeypatch, FakeSystemSettingsObj)
+
+    interface = InterfaceSystem(system_settings={"SYSTEM_SETTINGS": {"SOGO_S_LOGIN_DOMAINS": ["acme.com", "coyote.com"]}})
+    result, _ = interface.get_ui_system_param()
+
+    assert result["data"]["system"]["SOGO_S_LOGIN_DOMAINS"] == ["acme.com", "coyote.com"]

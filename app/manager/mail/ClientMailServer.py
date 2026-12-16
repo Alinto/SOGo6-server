@@ -289,12 +289,13 @@ class ClientMailServer(metaclass=ABCMeta):
 
     @abstractmethod
     def fetch_all_mails_with_content(self, folder_path: str, number_of_mails: int, offset: int, deleted: bool = False,
-                                     sort_by: str | None = None, sort_order: str | None = None) -> Iterator[dict]:
+                                     sort_by: str | None = None, sort_order: str | None = None,
+                                     search_params: dict | None = None) -> Iterator[dict]:
         """
         https://datatracker.ietf.org/doc/html/rfc9051#name-fetch-response
         Fetch a specific number of mails from a mailbox with full details.
 
-        First yield the total number of mails matching the ``deleted`` filter:
+        First yield the total number of mails matching the ``deleted`` and ``search_params`` filters:
         {"nb_mails": 500}
         If not 0, yield a dict for each mail, in the requested sort order (default: from most recent to oldest)
         {
@@ -319,6 +320,9 @@ class ClientMailServer(metaclass=ABCMeta):
         :type sort_by: str | None
         :param sort_order: "asc" or "desc" (default "desc"), only used with ``sort_by``.
         :type sort_order: str | None
+        :param search_params: Generic search parameters (see ``build_search_criteria``, e.g. {"is_read": False}),
+            applied as a search criterion before pagination like ``deleted``. None means no extra criterion.
+        :type search_params: dict | None
         :raises RequestException: If fetching mails fails
         :return: A tuple of (list of mail dicts with full details, total count)
         :rtype: tuple[list[dict[str, Any]], int]
@@ -326,7 +330,8 @@ class ClientMailServer(metaclass=ABCMeta):
 
     @abstractmethod
     def fetch_all_mails_without_content(self, folder_path: str, number_of_mails: int, offset: int, deleted: bool = False,
-                                        sort_by: str | None = None, sort_order: str | None = None) -> Iterator[dict]:
+                                        sort_by: str | None = None, sort_order: str | None = None,
+                                        search_params: dict | None = None) -> Iterator[dict]:
         """
         https://datatracker.ietf.org/doc/html/rfc9051#name-fetch-response
         Fetch a specific number of mails from a mailbox with full details.
@@ -339,7 +344,7 @@ class ClientMailServer(metaclass=ABCMeta):
             "has_attachment": bool
         }
 
-        Always yield the total number of mails matching the ``deleted`` filter
+        Always yield the total number of mails matching the ``deleted`` and ``search_params`` filters
         Then yield mail by mail, in the requested sort order (default: from the most recent to the oldest)
 
         :param mailbox: The mailbox to fetch mails from.
@@ -357,6 +362,9 @@ class ClientMailServer(metaclass=ABCMeta):
         :type sort_by: str | None
         :param sort_order: "asc" or "desc" (default "desc"), only used with ``sort_by``.
         :type sort_order: str | None
+        :param search_params: Generic search parameters (see ``build_search_criteria``, e.g. {"is_read": False}),
+            applied as a search criterion before pagination like ``deleted``. None means no extra criterion.
+        :type search_params: dict | None
         :raises RequestException: If fetching mails fails
         :return: A tuple of (list of mail dicts with full details, total count)
         :rtype: tuple[list[dict[str, Any]], int]
@@ -463,6 +471,24 @@ class ClientMailServer(metaclass=ABCMeta):
         :type dest_folder_path: str
         :param create_dest: True if the folder needs to be created (or ensure that it's already exist)
         :param type: bool, default to False
+        :raises RequestException: If the operation fails.
+        """
+
+    @abstractmethod
+    def move_mail_to_mailbox(self, folder_path: str, mail_uid: str|list[str], dest_folder_path: str, create_dest: bool = False) -> None:
+        """Move a mail (or list of mails) from one mailbox to another using UID.
+
+        Implementations must use an atomic move when the server supports it, rather than
+        copy + delete (see ClientImap.move_mail_to_mailbox).
+
+        :param folder_path: The source folder_path.
+        :type folder_path: str
+        :param mail_uid: The UID or list of UIDs of the mail(s) to move.
+        :type mail_uid: str|list[str]
+        :param dest_folder_path: The destination folder_path.
+        :type dest_folder_path: str
+        :param create_dest: True if the folder needs to be created (or ensure that it's already exist)
+        :type create_dest: bool
         :raises RequestException: If the operation fails.
         """
 

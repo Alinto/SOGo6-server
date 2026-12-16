@@ -1,13 +1,14 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Iterator, cast
 
+from datetime import datetime, timezone
 import email as email_existing
 import email.mime.text
 import email.policy
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.message import Message
-from email.utils import parseaddr, getaddresses, make_msgid, formatdate
+from email.utils import parseaddr, getaddresses, make_msgid, formatdate, parsedate_to_datetime
 from hashlib import sha256
 from io import BytesIO
 from re import search as reg_search
@@ -29,7 +30,7 @@ from app.utils.exceptions import RequestException, BugException
 from app.utils.maths.crypto_utils import decrypt_password
 from app.utils.module.importManager import import_and_instantiate_manager
 from app.utils.logger.logger import logger_mail_server
-from app.utils.strings import get_imap_config_from_url, get_domain_from_mail, get_domain_from_contact, encode_imap_tag, decode_imap_tag
+from app.utils.strings import get_imap_config_from_url, get_domain_from_mail, get_domain_from_contact, encode_imap_tag, decode_imap_tag, get_invitation_filename
 from app.utils.constants import DELETE_MAIL_BEHAVIOR_MAP
 
 if TYPE_CHECKING:
@@ -50,21 +51,18 @@ class ModuleMail:
     Module to handle mail operations using different mail client implementations.
     """
 
-    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting | None = None):
+    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting):
         self.user = user
         self.mail_settings = mail_settings
         self.domain_mail_folder_name: dict = {}
-        self._process_setting: ProcessSetting | None = process_setting
+        self._process_setting: ProcessSetting = process_setting
         self._db: ClientSQL | None = None
 
     def _get_db(self) -> ClientSQL:
         """Return the DB client, lazily initialising it on first call.
 
-        :raises BugException: If the module was instantiated without a process_setting.
         :raises RequestException: If the DB connection fails.
         """
-        if self._process_setting is None:
-            raise BugException("ModuleMail was instantiated without a process_setting but a DB operation was requested")
         if self._db is None:
             self._db = get_sogo6_database(self._process_setting)
             self._db.connect()
@@ -107,13 +105,17 @@ class ModuleMail:
                 raise RequestException(err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND.m, error=err.ERROR_EXTERNAL_ACCOUNT_NOT_FOUND)
             ext_account_config: dict = self.user.profile.external_accounts[account_id]["mail_server"]
             user_mail_conf["username"] = ext_account_config["username"]
-            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], account_id=account_id)
+            user_mail_conf["password"] = decrypt_password(ext_account_config["password"], self._process_setting.SOGO_AES_ENC_KEY, account_id=account_id)
             user_mail_conf["type"] = ext_account_config["type"]
             user_mail_conf["args"] = {
                 "server": ext_account_config["server"],
                 "port": ext_account_config["port"],
                 "encryption": ext_account_config["encryption"],
-                "auth_mech": ext_account_config["auth_mech"]
+                "auth_mech": ext_account_config["auth_mech"],
+                # External server chosen by the user: always verified against the system CAs
+                "check_cert": cs.CERT_TRUSTED,
+                "ca_path": "",
+                "timeout": self.mail_settings.SOGO_D_IMAP_TIMEOUT,
             }
             #TODO How to handle folder type for external account ?? By name?
             user_mail_conf["args"]["folders_map"] = self.mail_settings.get_mail_server_settings_for_type("imap")["folders_map"]
@@ -169,6 +171,8 @@ class ModuleMail:
     def get_all_mail_tags(self, account_id:str) -> list[str]:
         """Retrieve the sorted list of all distinct tags used across every mail of every folder.
 
+        Tags encoded with :func:`encode_imap_tag` are decoded back to their original value.
+
         :param account_id: The account identifier ("0" for main, hash for external)
         :type account_id: str
         :return: Sorted list of tag names.
@@ -177,7 +181,7 @@ class ModuleMail:
         """
         client = self._open_client_for(account_id)
 
-        return sorted(client.get_all_tags())
+        return sorted({decode_imap_tag(tag) for tag in client.get_all_tags()})
 
     def get_one_folder(self, account_id:str, folder_path: str) -> dict[str, Any]:
         """Retrieve details of a specific mail folder.
@@ -419,16 +423,21 @@ class ModuleMail:
 
         The "<default>" pseudo to_user (cs.ANYONE_TO_USER, the SOGo convention used by the API
         layer) maps to the real IMAP special identifier "anyone" (RFC 4314); any other to_user
-        is used as-is.
+        is used as-is: the caller gives the IMAP login of the target (its login_mail_server), not its SOGo uid.
         """
         return cs.USER_CLASS_ANY if to_user == cs.ANYONE_TO_USER else to_user
+
+    def _is_owner_identifier(self, identifier: str) -> bool:
+        """True if an IMAP ACL identifier is the folder owner: its IMAP login (login_mail_server), or its SOGo uid."""
+        lowered = identifier.lower()
+        return lowered == (self.user.login_mail_server or "").lower() or lowered == self.user.uid.lower()
 
     def _check_not_self_share(self, users: list[dict]) -> None:
         """Reject any share entry targeting the folder owner itself.
 
-        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target uid is the owner itself
+        :raises RequestException: ERROR_SHARE_CANNOT_SHARE_WITH_SELF if a target is the owner itself
         """
-        if any(entry["uid"] == self.user.uid for entry in users):
+        if any(self._is_owner_identifier(entry["uid"]) for entry in users):
             raise RequestException(error=err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF)
 
     def get_folder_share(self, account_id: str, folder_path: str) -> list[AclEntry]:
@@ -450,7 +459,7 @@ class ModuleMail:
         entries: list[AclEntry] = []
         for identifier, imap_rights in client.get_acl_raw(folder_path):
             to_user = cs.ANYONE_TO_USER if identifier == cs.USER_CLASS_ANY else identifier
-            if to_user == self.user.uid:
+            if self._is_owner_identifier(identifier):
                 continue
             entries.append(AclEntry(
                 resource_type=FOLDER_RESOURCE_TYPE, key=folder_path, owner=self.user.uid, to_user=to_user,
@@ -497,9 +506,9 @@ class ModuleMail:
         """
         self._check_not_self_share(users)
         client = self._open_client_for(account_id)
-        new_uids = {entry["uid"] for entry in users}
+        new_uids = {entry["uid"].lower() for entry in users}
         for existing in self._read_folder_share(client, folder_path):
-            if existing.to_user not in new_uids:
+            if existing.to_user.lower() not in new_uids:
                 client.delete_acl(folder_path, self._imap_identifier(existing.to_user))
         for entry in users:
             client.set_acl_raw(folder_path, self._imap_identifier(entry["uid"]), rights_to_imap_permissions(entry["rights"]))
@@ -633,7 +642,7 @@ class ModuleMail:
 
         # Parse content, attachments, and encryption info
         contents = []
-        attachments = []
+        attachments: list[dict[str, Any]] = []
         named_parts = {
             id(part): (filename, content_id)
             for part, filename, content_id in iter_named_parts(email_msg)
@@ -643,6 +652,7 @@ class ModuleMail:
         mail_type = []
         mail_type_data: list[dict[str, Any]] = []
         has_walked = False
+        calendar_part: Message | None = None
 
         for part in email_msg.walk():
             #The first part will be the full email, skip it
@@ -705,8 +715,9 @@ class ModuleMail:
                 continue
 
             # Check for calendar events (ICS)
-            if content_type in ("text/calendar", "application/ics"):
+            if content_type in cs.MAIL_ICS_CONTENT_TYPES:
                 mail_type.append("event")
+                calendar_part = calendar_part or part
                 try:
                     payload = part.get_payload(decode=True)
                     if payload and isinstance(payload, bytes):
@@ -730,6 +741,17 @@ class ModuleMail:
                     logger_mail_server.warning("Error parsing vCard content for UID %s: %s", uid, e)
                 continue
 
+        # An invitation's calendar part is exposed as a downloadable .ics, unless the mail already attaches one by name
+        if calendar_part is not None and not any(
+                att["contentType"] in cs.MAIL_ICS_CONTENT_TYPES or att["extension"].lower() == "ics" for att in attachments):
+            calendar_payload: bytes = calendar_part.get_payload(decode=True) or b""  # type: ignore [assignment]
+            attachments.append({
+                "filename": get_invitation_filename(calendar_payload),
+                "contentType": calendar_part.get_content_type(),
+                "size": len(calendar_payload),
+                "extension": "ics"
+            })
+
         # Check if mail has extra info
         has_attachment = len(attachments) > 0
         if not has_walked:
@@ -737,6 +759,7 @@ class ModuleMail:
             is_signed = mail_dict["is_signed"] if mail_dict.get("is_signed", None) is not None else is_signed
             if mail_dict.get("has_event", False):
                 mail_type.append("event")
+                has_attachment = True
             if mail_dict.get("has_contact", False):
                 mail_type.append("contact")
 
@@ -769,7 +792,8 @@ class ModuleMail:
             "mail_type_data": mail_type_data
         }
 
-    def get_folder_mails(self, account_id: str, folder_name: str, collection_param: CollectionPaginateArgs, deleted: bool = False) -> tuple[list[dict[str, Any]], int]:
+    def get_folder_mails(self, account_id: str, folder_name: str, collection_param: CollectionPaginateArgs, deleted: bool = False,
+                         filters: list[str] | None = None) -> tuple[list[dict[str, Any]], int]:
         """Retrieve a list of mails in a specific folder with full details.
 
         Each mail holds ``rights``: the user's rights on the folder (only the granted ones,
@@ -786,6 +810,10 @@ class ModuleMail:
             deleted flag). Applied as an IMAP search criterion before pagination, so
             the returned page is never short because of it.
         :type deleted: bool
+        :param filters: Filters (keys of MAIL_LIST_FILTER_TO_SEARCH_PARAM, e.g. "unread", "attachments")
+            every returned mail must match. Like ``deleted``, applied as a mail-server search criterion
+            before pagination, so the returned page and the total count only hold matching mails.
+        :type filters: list[str] | None
         :raises RequestException: If fetching mails fails
         :return: A tuple of (list of mail dicts with full details, total mail count)
         :rtype: tuple[list[dict[str, Any]], int]
@@ -798,12 +826,17 @@ class ModuleMail:
         fields_params = client.parse_fields_param(collection_param.fields, collection_param.fields_action)
         without_content = not fields_params["with_content"]
 
+        # Same generic search_params as the advanced search, so the client turns them into server search criteria
+        search_params: dict[str, Any] = dict(cs.MAIL_LIST_FILTER_TO_SEARCH_PARAM[mail_filter] for mail_filter in filters or [])
+
         if without_content:
             mail_iter = client.fetch_all_mails_without_content(folder_name, number_of_mails=nb_mails, offset=offset, deleted=deleted,
-                                                               sort_by=collection_param.sort_by, sort_order=collection_param.sort_order)
+                                                               sort_by=collection_param.sort_by, sort_order=collection_param.sort_order,
+                                                               search_params=search_params)
         else:
             mail_iter = client.fetch_all_mails_with_content(folder_name, number_of_mails=nb_mails, offset=offset, deleted=deleted,
-                                                            sort_by=collection_param.sort_by, sort_order=collection_param.sort_order)
+                                                            sort_by=collection_param.sort_by, sort_order=collection_param.sort_order,
+                                                            search_params=search_params)
         total_count = next(mail_iter)["nb_mails"]
         mails = []
 
@@ -828,7 +861,8 @@ class ModuleMail:
         The behaviour is driven by the user preference ``SOGO_U_MAIL_DELETE_BEHAVIOR``
         stored in the user's mail general settings:
 
-        * ``MOVE_TO_TRASH_AND_EXPUNGE`` (default): copy to Trash + flag Deleted + expunge.
+        * ``MOVE_TO_TRASH_AND_EXPUNGE`` (default): move to Trash (IMAP MOVE if supported,
+          otherwise copy to Trash + flag Deleted + expunge).
         * ``FLAG_DELETED_ONLY``: flag Deleted only (mail appears struck-through/greyed in UI).
         * ``EXPUNGE_ONLY``: flag Deleted + expunge, no copy to Trash.
         * ``MOVE_TO_TRASH_ONLY``: copy to Trash + flag Deleted, no expunge.
@@ -868,6 +902,52 @@ class ModuleMail:
             if children:
                 paths.extend(ModuleMail._flatten_selectable_folder_paths(children))
         return paths
+
+    @staticmethod
+    def _parse_mail_date(date_header: Any) -> datetime | None:
+        """Parse a mail ``Date`` header (RFC 2822) into an aware datetime.
+
+        A date without timezone is considered UTC so that every parsed date can be compared.
+
+        :param date_header: The raw ``Date`` header value (str or email Header), may be empty.
+        :type date_header: Any
+        :return: The aware datetime, or None if the header is missing or cannot be parsed.
+        :rtype: datetime | None
+        """
+        if not date_header:
+            return None
+        try:
+            parsed = parsedate_to_datetime(str(date_header))
+        except (TypeError, ValueError, IndexError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
+    @classmethod
+    def _sort_mails_by_date(cls, mails: list[dict[str, Any]], reverse: bool) -> list[dict[str, Any]]:
+        """Sort parsed mails by their real ``Date`` header value.
+
+        The raw header string cannot be sorted directly (it starts with the weekday name).
+        Mails whose date is missing or invalid are always placed last, whatever the order.
+
+        :param mails: Parsed mails (as returned by ``_parse_mail``).
+        :type mails: list[dict[str, Any]]
+        :param reverse: True for descending order (most recent first).
+        :type reverse: bool
+        :return: A new sorted list.
+        :rtype: list[dict[str, Any]]
+        """
+        dated: list[tuple[datetime, dict[str, Any]]] = []
+        undated: list[dict[str, Any]] = []
+        for mail in mails:
+            parsed = cls._parse_mail_date(mail.get("date"))
+            if parsed is None:
+                undated.append(mail)
+            else:
+                dated.append((parsed, mail))
+        dated.sort(key=lambda item: item[0], reverse=reverse)
+        return [mail for _, mail in dated] + undated
 
     def search_mails(self, account_id: str, search_params: dict, collection_param: CollectionPaginateArgs, deleted: bool = False) -> tuple[list[dict[str, Any]], int]:
         """Execute an advanced search across one or multiple folders.
@@ -963,14 +1043,15 @@ class ModuleMail:
         reverse = sort_order == "desc"
 
         sort_key_map: dict[str, Any] = {
-            "date":      lambda m: m.get("date", ""),
             "sender":    lambda m: m.get("from", {}).get("email", ""),
             "subject":   lambda m: m.get("subject", ""),
             "size":      lambda m: m.get("size", 0),
-            "relevance": lambda m: m.get("date", ""),  # fallback: by date TODO: what??
         }
-        key_fn = sort_key_map.get(sort_by, sort_key_map["date"])
-        all_mails.sort(key=key_fn, reverse=reverse)
+        if sort_by in sort_key_map:
+            all_mails.sort(key=sort_key_map[sort_by], reverse=reverse)
+        else:
+            # "date", "relevance" (no relevance score yet: falls back to date) and unknown values
+            all_mails = self._sort_mails_by_date(all_mails, reverse)
 
         # --- Paginate ---
         total = len(all_mails)
@@ -986,7 +1067,8 @@ class ModuleMail:
         The deletion behaviour is driven by the user preference
         ``SOGO_U_MAIL_DELETE_BEHAVIOR`` stored in the user's mail general settings:
 
-        * ``MOVE_TO_TRASH_AND_EXPUNGE`` (default): copy to Trash + flag Deleted + expunge.
+        * ``MOVE_TO_TRASH_AND_EXPUNGE`` (default): move to Trash (IMAP MOVE if supported,
+          otherwise copy to Trash + flag Deleted + expunge).
         * ``FLAG_DELETED_ONLY``: flag Deleted only (mail appears struck-through/greyed in UI).
         * ``EXPUNGE_ONLY``: flag Deleted + expunge, no copy to Trash.
         * ``MOVE_TO_TRASH_ONLY``: copy to Trash + flag Deleted, no expunge.
@@ -1993,8 +2075,7 @@ class ModuleMail:
         if not destination or not isinstance(destination, str):
             raise RequestException("Missing or invalid destination folder for move action", err.ERROR_MISSING_ACTION_DATA)
 
-        client.copy_mail_to_mailbox(folder_name, mail_uid, destination)
-        self._flag_deleted_and_expunge(client, folder_name, mail_uid)
+        client.move_mail_to_mailbox(folder_name, mail_uid, destination)
 
         return {"action": "move", "mail_uid": mail_uid, "from_folder": folder_name, "to_folder": destination}
 
@@ -2010,8 +2091,7 @@ class ModuleMail:
         :raises RequestException: If operation fails
         """
         junk_folder = self.domain_mail_folder_name.get(cs.MAIL_FOLDER_JUNK, "Junk")
-        client.copy_mail_to_mailbox(folder_name, mail_uid, junk_folder, create_dest=True)
-        self._flag_deleted_and_expunge(client, folder_name, mail_uid)
+        client.move_mail_to_mailbox(folder_name, mail_uid, junk_folder, create_dest=True)
         return {"action": "spam", "mail_uid": mail_uid, "moved_to": junk_folder}
 
     def _action_ham(self, client: ClientMailServer, folder_name: str, mail_uid: str|list[str]) -> dict[str, Any]:
@@ -2031,14 +2111,13 @@ class ModuleMail:
             raise RequestException(f"Action 'ham' is only allowed on the Junk folder ('{junk_folder}'), not on '{folder_name}'", err.ERROR_INVALID_ACTION)
 
         inbox_folder = self.domain_mail_folder_name.get(cs.MAIL_FOLDER_INBOX, "INBOX")
-        client.copy_mail_to_mailbox(folder_name, mail_uid, inbox_folder)
-        self._flag_deleted_and_expunge(client, folder_name, mail_uid)
+        client.move_mail_to_mailbox(folder_name, mail_uid, inbox_folder)
 
         return {"action": "ham", "mail_uid": mail_uid, "moved_to": inbox_folder}
 
     def _action_illegal(self, client: ClientMailServer, folder_name: str, mail_uid: str|list[str]) -> dict[str, Any]:
-        """Report a mail or a list of mails as illegal content, copy them to the Junk folder
-        and permanently remove them (no Trash copy) from their source folder.
+        """Report a mail or a list of mails as illegal content and move them to the Junk folder
+        (no Trash copy).
 
         :param folder_name: The name of the folder
         :type folder_name: str
@@ -2049,13 +2128,12 @@ class ModuleMail:
         :raises RequestException: If operation fails
         """
         junk_folder = self.domain_mail_folder_name.get(cs.MAIL_FOLDER_JUNK, "Junk")
-        client.copy_mail_to_mailbox(folder_name, mail_uid, junk_folder, create_dest=True)
-        client.delete_mails_by_uid(folder_name, mail_uid, move_to_trash=False, permanently=True)
+        client.move_mail_to_mailbox(folder_name, mail_uid, junk_folder, create_dest=True)
         return {"action": "illegal", "mail_uid": mail_uid, "moved_to": junk_folder}
 
     def _action_phishing(self, client: ClientMailServer, folder_name: str, mail_uid: str|list[str]) -> dict[str, Any]:
-        """Report a mail or a list of mails as phishing, copy them to the Junk folder
-        and permanently remove them (no Trash copy) from their source folder.
+        """Report a mail or a list of mails as phishing and move them to the Junk folder
+        (no Trash copy).
 
         :param folder_name: The name of the folder
         :type folder_name: str
@@ -2066,8 +2144,7 @@ class ModuleMail:
         :raises RequestException: If operation fails
         """
         junk_folder = self.domain_mail_folder_name.get(cs.MAIL_FOLDER_JUNK, "Junk")
-        client.copy_mail_to_mailbox(folder_name, mail_uid, junk_folder, create_dest=True)
-        client.delete_mails_by_uid(folder_name, mail_uid, move_to_trash=False, permanently=True)
+        client.move_mail_to_mailbox(folder_name, mail_uid, junk_folder, create_dest=True)
         return {"action": "phishing", "mail_uid": mail_uid, "moved_to": junk_folder}
 
     def _action_copy(self, client: ClientMailServer, folder_name: str, mail_uid: str|list[str], destination: Any) -> dict[str, Any]:
@@ -2089,18 +2166,6 @@ class ModuleMail:
         client.copy_mail_to_mailbox(folder_name, mail_uid, destination)
 
         return {"action": "copy", "mail_uid": mail_uid, "from_folder": folder_name, "to_folder": destination}
-
-    def _flag_deleted_and_expunge(
-        self, client: ClientMailServer, folder_name: str, mail_uid: str|list[str]
-    ) -> None:
-        """Flag mails as deleted then expunge the source folder.
-
-        IMAP COPY + ``\\Deleted`` is not a move until EXPUNGE: without it the
-        original stays visible in the source folder (and a later move copies it
-        again, producing duplicates).
-        """
-        client.add_flags_to_mail(folder_name, mail_uid, ['\\Deleted'])
-        client.expunge_folder(folder_name, do_children=False)
 
     def _action_delete(self, client: ClientMailServer, folder_name: str, mail_uid: str|list[str], account_id: str) -> dict[str, Any]:
         """Delete a mail or a list of mails, honoring the user's ``SOGO_U_MAIL_DELETE_BEHAVIOR`` preference.

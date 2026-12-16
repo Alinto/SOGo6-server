@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import ldap
 import pytest
@@ -20,6 +20,7 @@ import pytest
 import app.manager.ldap.ClientLdap as mod
 from app.manager.ldap.ClientLdap import (
     ClientLdap,
+    build_ldap_uri,
     condition_to_filter,
     ldap_escape,
     parse_python_ldap_record,
@@ -231,7 +232,29 @@ class TestInit:
 # connect
 # --------------------------------------------------------------------------- #
 
+class TestBuildLdapUri:
+    @pytest.mark.parametrize("hosts, enc, expected", [
+        ("ldap1", "None", "ldap://ldap1:389"),
+        ("ldap1", cs.SOCKET_ENC_EXPLICIT_TLS, "ldap://ldap1:389"),
+        ("ldap1", cs.SOCKET_ENC_IMPLICIT_TLS, "ldaps://ldap1:389"),
+        ("ldap1 ldap2", "None", "ldap://ldap1:389 ldap://ldap2:389"),
+        ("ldap1,ldap2", cs.SOCKET_ENC_IMPLICIT_TLS, "ldaps://ldap1:389 ldaps://ldap2:389"),
+        (" ldap1 , ldap2,,  ldap3 ", "None", "ldap://ldap1:389 ldap://ldap2:389 ldap://ldap3:389"),
+    ])
+    def test_build(self, hosts, enc, expected):
+        """One or several hosts, separated by spaces and/or commas, order kept (failover order)"""
+        assert build_ldap_uri(hosts, 389, enc) == expected
+
+
 class TestConnect:
+    def test_several_hosts_give_a_uri_list(self, monkeypatch):
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_host="ldap1.example.org, ldap2.example.org", ldap_port=636,
+                        ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS)
+        c.connect()
+        assert init.call_args.args[0] == "ldaps://ldap1.example.org:636 ldaps://ldap2.example.org:636"
+
     def test_plain_connection(self, monkeypatch):
         init = MagicMock()
         monkeypatch.setattr(mod.ldap, "initialize", init)
@@ -251,34 +274,62 @@ class TestConnect:
         c.connect()
         assert init.call_args.args[0] == "ldaps://ldap.example.org:636"
 
-    def test_implicit_tls_trusted_cert_and_ca(self, monkeypatch):
-        monkeypatch.setattr(mod.ldap, "initialize", MagicMock())
-        set_option = MagicMock()
-        monkeypatch.setattr(mod.ldap, "set_option", set_option)
-        c = make_client(
-            ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS,
-            ldap_check_cert=cs.CERT_TRUSTED,
-            ldap_ca_path="/tmp/ca.pem",
-        )
+    @pytest.mark.parametrize("enc", [cs.SOCKET_ENC_IMPLICIT_TLS, cs.SOCKET_ENC_EXPLICIT_TLS])
+    def test_tls_trusted_cert_and_ca(self, monkeypatch, enc):
+        """Options are set on the connection (not globally), for ldaps and StartTLS, NEWCTX last"""
+        init = MagicMock()
+        global_set_option = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        monkeypatch.setattr(mod.ldap, "set_option", global_set_option)
+        c = make_client(ldap_enc=enc, ldap_check_cert=cs.CERT_TRUSTED, ldap_ca_path="/tmp/ca.pem")
         c.connect()
-        set_option.assert_any_call(ldap.OPT_X_TLS_CACERTFILE, "/tmp/ca.pem")
-        set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
+        conn_set_option = init.return_value.set_option
+        conn_set_option.assert_any_call(ldap.OPT_X_TLS_CACERTFILE, "/tmp/ca.pem")
+        conn_set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
+        assert conn_set_option.call_args_list[-1] == call(ldap.OPT_X_TLS_NEWCTX, 0)
+        global_set_option.assert_not_called()
+
+    def test_tls_options_set_before_start_tls(self, monkeypatch):
+        """With StartTLS, the TLS context must be ready before start_tls_s"""
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_enc=cs.SOCKET_ENC_EXPLICIT_TLS, ldap_check_cert=cs.CERT_TRUSTED)
+        c.connect()
+        names = [name for name, _args, _kwargs in init.return_value.mock_calls]
+        assert names.index("start_tls_s") > max(i for i, n in enumerate(names) if n == "set_option")
 
     def test_implicit_tls_no_cert_check(self, monkeypatch):
-        monkeypatch.setattr(mod.ldap, "initialize", MagicMock())
-        set_option = MagicMock()
-        monkeypatch.setattr(mod.ldap, "set_option", set_option)
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
         c = make_client(ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS, ldap_check_cert=cs.CERT_NONE)
         c.connect()
-        set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
+        init.return_value.set_option.assert_any_call(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_NEVER)
 
     def test_implicit_tls_legacy_does_not_touch_cert_option(self, monkeypatch):
-        monkeypatch.setattr(mod.ldap, "initialize", MagicMock())
-        set_option = MagicMock()
-        monkeypatch.setattr(mod.ldap, "set_option", set_option)
+        init = MagicMock()
+        global_set_option = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        monkeypatch.setattr(mod.ldap, "set_option", global_set_option)
         c = make_client(ldap_enc=cs.SOCKET_ENC_IMPLICIT_TLS, ldap_check_cert=cs.CERT_LEGACY)
         c.connect()
-        set_option.assert_not_called()
+        init.return_value.set_option.assert_not_called()
+        global_set_option.assert_not_called()
+
+    def test_plain_does_not_touch_cert_option(self, monkeypatch):
+        init = MagicMock()
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_enc="None", ldap_check_cert=cs.CERT_TRUSTED, ldap_ca_path="/tmp/ca.pem")
+        c.connect()
+        init.return_value.set_option.assert_not_called()
+
+    def test_start_tls_error_raises_request_exception(self, monkeypatch):
+        init = MagicMock()
+        init.return_value.start_tls_s.side_effect = ldap.CONNECT_ERROR("certificate verify failed")
+        monkeypatch.setattr(mod.ldap, "initialize", init)
+        c = make_client(ldap_enc=cs.SOCKET_ENC_EXPLICIT_TLS)
+        with pytest.raises(exc.RequestException):
+            c.connect()
+        assert c.connected is not True
 
     def test_explicit_tls_calls_start_tls(self, monkeypatch):
         init = MagicMock()
@@ -408,11 +459,42 @@ class TestCheckLogin:
              patch.object(client, "_search_small", return_value=[self.RECORD]) as search:
             ok, extra, contact = client.check_login("john", "pwd", "example.org")
         assert ok is True
-        assert extra == {}
+        assert extra == {"dn": self.USER_DN}
         assert contact == {"uid": ["john"], "cn": ["John"], "dn": [self.USER_DN]}
         # user bind, then rebind as admin
         assert bind.call_count == 2
         search.assert_called_once_with(self.USER_DN, client.filter)
+
+    def test_known_dn_skips_the_dn_search_with_bind_fields(self, client):
+        client.bind_fields = ["mail"]
+        with patch.object(client, "_get_dn_for_user") as get_dn, \
+             patch.object(client, "_bind", return_value=(True, {})) as bind, \
+             patch.object(client, "_search_small", return_value=[self.RECORD]):
+            ok, extra, _ = client.check_login("john@example.org", "pwd", "example.org", known_dn=self.USER_DN)
+        assert ok is True
+        assert extra == {"dn": self.USER_DN}
+        get_dn.assert_not_called()
+        assert bind.call_args_list[0].args[:2] == (self.USER_DN, "pwd")
+
+    def test_known_dn_that_fails_is_searched_again(self, client):
+        """Entry moved or renamed: the bind with the old DN fails, the DN is searched again"""
+        client.bind_fields = ["mail"]
+        new_dn = "uid=john,ou=moved,dc=example,dc=org"
+        with patch.object(client, "_get_dn_for_user", return_value=new_dn) as get_dn, \
+             patch.object(client, "_bind", side_effect=[(False, {}), (True, {}), (True, {})]), \
+             patch.object(client, "_search_small", return_value=[(new_dn, {"uid": [b"john"]})]):
+            ok, extra, _ = client.check_login("john@example.org", "pwd", "example.org", known_dn=self.USER_DN)
+        assert ok is True
+        assert extra == {"dn": new_dn}
+        get_dn.assert_called_once()
+
+    def test_known_dn_ignored_without_bind_fields(self, client):
+        """Without bind fields the DN is built from the login, no search to save"""
+        with patch.object(client, "_get_dn_for_user", return_value=self.USER_DN) as get_dn, \
+             patch.object(client, "_bind", return_value=(True, {})), \
+             patch.object(client, "_search_small", return_value=[self.RECORD]):
+            client.check_login("john", "pwd", "example.org", known_dn="uid=other,dc=example,dc=org")
+        get_dn.assert_called_once()
 
     def test_bind_as_user_does_not_rebind_as_admin(self, client):
         client.bind_as_user = True

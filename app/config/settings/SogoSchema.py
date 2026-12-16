@@ -1,5 +1,5 @@
 from typing import Any, Callable, Type
-from marshmallow import Schema, validates_schema, ValidationError, EXCLUDE
+from marshmallow import Schema, validate, validates_schema, pre_load, ValidationError, EXCLUDE
 
 class SogoSchema(Schema):
     """
@@ -28,6 +28,11 @@ class SogoSchema(Schema):
 
     :param is_needed_by_ui: Tell that this param should be return to UI for /system and /domain/<domain_name>
     :type data: set
+
+    :param case_insensitive: String settings validated by validate.OneOf whose value is matched
+                             ignoring case, then stored with the spelling of the choice.
+                             E.g. "PLAIN" or "Plain" is stored as "plain", "none" as "None".
+    :type data: set[str]
     """
     subparent = ""
     dependencies: dict[str, tuple[str, Any]] = {}
@@ -36,6 +41,27 @@ class SogoSchema(Schema):
     is_duplicable: bool = False
     is_uid: str = ""
     is_needed_by_ui: set = set()
+    case_insensitive: set[str] = set()
+
+    @pre_load
+    def normalize_case_insensitive_choices(self, data: Any, **kwargs: Any) -> Any:
+        """
+        Replace the value of the case_insensitive settings by the OneOf choice it matches ignoring case.
+        A value matching no choice is left as is: the OneOf validator then rejects it.
+        """
+        if not self.case_insensitive or not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        for field_name in self.case_insensitive:
+            value = normalized.get(field_name)
+            field = self.fields.get(field_name)
+            if not isinstance(value, str) or field is None or not isinstance(field.validate, validate.OneOf):
+                continue
+            for choice in field.validate.choices:
+                if isinstance(choice, str) and choice.lower() == value.lower():
+                    normalized[field_name] = choice
+                    break
+        return normalized
 
     @validates_schema
     def validate_required_whith_dependency(self, data: dict, **kwargs: dict) -> None:

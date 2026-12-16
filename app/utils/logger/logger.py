@@ -60,10 +60,11 @@ logger_contact = getLogger("sogolog.contact")
 logger_ldap = getLogger("sogolog.ldap")
 logger_dav = getLogger("sogolog.dav")
 logger_clientconfig = getLogger("sogolog.clientconfig")
+logger_mfa = getLogger("sogolog.mfa") #Audit log of MFA events. Never log a code, a secret or a password
 
 logger_imap.setLevel(WARNING)
 # logger_cache.setLevel(DEBUG)
-logger_sql.setLevel(WARNING)
+logger_sql.setLevel(DEBUG)
 # logger_sql.setLevel(ERROR)
 logger_cache.setLevel(WARNING)
 logger_api.setLevel(WARNING)

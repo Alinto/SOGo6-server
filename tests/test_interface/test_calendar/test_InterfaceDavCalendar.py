@@ -286,7 +286,9 @@ def _built(monkeypatch, interface_class=InterfaceDavCalendar):
     """Return an interface of the class of a vendor, on the fakes of the modules."""
     module = FakeModuleCalendar([DEFAULT, ICS])
     monkeypatch.setattr(interface_module, "ModuleCalendar", lambda process_setting, cache: module)
-    monkeypatch.setattr(interface_module, "ModuleMailOutgoing", lambda user, settings: FakeMailOutgoing())
+    monkeypatch.setattr(
+        interface_module, "ModuleMailOutgoing", lambda user, settings, process_setting: FakeMailOutgoing()
+    )
     monkeypatch.setattr(interface_module, "ModuleUserProfile", lambda process_setting, settings: FakeUserProfile())
     return interface_class(
         process_setting=None,

@@ -50,7 +50,7 @@ class DavPublicHandler:
             )
         address: str = segments[1]
         try:
-            # Never closed: the client of sogo_cache() is shared by every request of the worker
+            # Not closed: a client of sogo_cache() gives its connection back to the worker pool after each command
             context: DavContext = self._authenticator.public_context(
                 request=request, address=address, cache=sogo_cache()
             )
