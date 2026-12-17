@@ -330,7 +330,7 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         if date_start is None:
             date_start, all_day, tzid = _EMPTY_START, False, None
 
-        timezone_str = tzid or self._default_timezone or "UTC"
+        timezone_str = self._timezone(component=vevent, tzid=tzid)
 
         date_end, _, _ = self._parse_dt_prop(vevent, "dtend")
         if date_end is None:
@@ -360,7 +360,19 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         if date_due is None and duration_prop is not None:
             date_due = date_start + duration_prop.dt
 
-        return date_start, date_due, all_day, tzid or self._default_timezone or "UTC"
+        return date_start, date_due, all_day, self._timezone(component=vtodo, tzid=tzid)
+
+    def _timezone(self, component: Any, tzid: str | None) -> str:
+        """Return the time zone of a component, the one of the TZID of its start. Without TZID, UTC for a series
+        starting at a UTC time, which is computed in UTC (RFC 5545 section 3.3.10), else the default time zone, in which
+        its floating dates are read and its dates shown."""
+        if tzid is not None:
+            return tzid
+        dtstart: Any = component.get("dtstart")
+        utc_start: bool = dtstart is not None and isinstance(dtstart.dt, datetime) and dtstart.dt.tzinfo is not None
+        if utc_start and (component.get("rrule") is not None or component.get("rdate") is not None):
+            return "UTC"
+        return self._default_timezone or "UTC"
 
     def _extract_status_fields(
         self,

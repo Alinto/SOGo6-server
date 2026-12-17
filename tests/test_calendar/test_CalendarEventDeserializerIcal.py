@@ -675,6 +675,17 @@ def test_default_timezone_utc_properties():
     )
 
 
+@pytest.mark.parametrize("component", ["VEVENT", "VTODO"])
+@pytest.mark.parametrize("recurrence", ["RRULE:FREQ=WEEKLY", "RDATE:20261217T100000Z"])
+def test_utc_series_computed_in_utc(component, recurrence):
+    """A series starting at a UTC time is computed in UTC (RFC 5545 section 3.3.10), not in the default time zone,
+    which is the one of the floating dates: at 10:00Z the whole year."""
+    event = CalEventDeserializerIcal(default_timezone="Europe/Paris").deserialize(
+        _component_ics(component, "DTSTART:20261210T100000Z", recurrence)
+    )
+    assert (event.date_start, event.timezone) == (_utc(2026, 12, 10, 10), "UTC")
+
+
 # ========== Tests for the Windows time zones ==========
 
 # As Outlook writes Europe/Paris, under its Windows name
