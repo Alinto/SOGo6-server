@@ -29,6 +29,7 @@ class ContactKeyImportSchema(Schema):
     """multipart/form-data of a correspondent key import. Only the file is read by the schema, ``email`` is a form field."""
     file = fields.Raw(required=True, metadata={"type": "string", "format": "binary", "description": ".cer/.pem/.asc file (64 KiB max)"})
     email = fields.String(required=False, metadata={"description": "Form field: address to file the key under, default to the first one of the key"})
+    dry_run = fields.Boolean(required=False, metadata={"description": "Form field: true to only read and describe the key (plus already_known), without saving it"})
 
 
 class PgpKeySchema(Schema):

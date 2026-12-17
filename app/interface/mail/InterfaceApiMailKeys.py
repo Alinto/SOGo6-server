@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
+from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.mail.crypto.ModuleMailCrypto import ModuleMailCrypto
 from app.module.mail.crypto.ModuleMailKeys import PROTOCOL_PGP, PROTOCOL_SMIME
 from app.utils.api.ApiBaseResponse import create_api_base_response
@@ -11,6 +12,25 @@ from app.utils.logger.logger import logger_api
 if TYPE_CHECKING:
     from app.auth.User import User
     from app.config.settings.ProcessSetting import ProcessSetting
+
+
+def email_visibility_check(user: User, user_domain: dict) -> Callable[[str], bool]:
+    """
+    Tell if an address is the one of a user *user* can see (address book user sources, hidden users,
+    unit and domain partition rules), as SOGO_D_FORWARD_SCOPE = "domain". The user sources are only
+    loaded on the first call.
+
+    :param user: the user asking
+    :param user_domain: domain settings of the user
+    :return: check(address) -> bool
+    """
+    user_sources: list[ModuleUserSource] = []
+
+    def check(address: str) -> bool:
+        if not user_sources:
+            user_sources.append(ModuleUserSource.init_from_domain_settings(user_domain))
+        return user_sources[0].is_email_known(user, address, visible_only=True)
+    return check
 
 
 class InterfaceApiMailKeys:
@@ -25,7 +45,8 @@ class InterfaceApiMailKeys:
     def __init__(self, process_setting: ProcessSetting, user: User, user_domain: dict) -> None:
         self.user = user
         self.mail_settings = MailSettingsObj(user_domain[MailSettings.subparent])
-        self.crypto = ModuleMailCrypto(user, self.mail_settings, process_setting)
+        self.crypto = ModuleMailCrypto(user, self.mail_settings, process_setting,
+                                       is_email_visible=email_visibility_check(user, user_domain))
 
     def _call(self, action: str, func: Callable[[], Any]) -> tuple[dict, int]:
         try:
@@ -82,11 +103,13 @@ class InterfaceApiMailKeys:
         """List the public keys of the correspondents."""
         return self._call("list_contact_keys", lambda: self.crypto.keys.list_contact_keys(protocol))
 
-    def import_contact_key(self, data: bytes, email_addr: str | None) -> tuple[dict, int]:
-        """Import the public key (.cer/.pem/.asc) of a correspondent."""
+    def import_contact_key(self, data: bytes, email_addr: str | None, dry_run: bool = False) -> tuple[dict, int]:
+        """Import the public key (.cer/.pem/.asc) of a correspondent; with *dry_run*, only read it to show it first."""
         def run() -> Any:
             protocol = PROTOCOL_PGP if b"-----BEGIN PGP" in data else PROTOCOL_SMIME
             self.crypto.check_enabled(protocol)
+            if dry_run:
+                return self.crypto.keys.preview_contact_key(data, email_addr)
             return self.crypto.keys.import_contact_key(data, email_addr)
         return self._call("import_contact_key", run)
 

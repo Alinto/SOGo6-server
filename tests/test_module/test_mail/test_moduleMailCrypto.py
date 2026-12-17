@@ -17,11 +17,11 @@ from app.module.mail.ModuleMail import ModuleMail
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
 from app.module.mail.crypto.MailCryptoProvider import SIG_PARTIAL, SIG_VALID
 from app.module.mail.crypto.ModuleMailCrypto import MissingRecipientKeysException, ModuleMailCrypto
-from app.module.mail.crypto.ModuleMailKeys import ModuleMailKeys, PROTOCOL_PGP, PROTOCOL_SMIME
+from app.module.mail.crypto.ModuleMailKeys import PROVIDERS, ModuleMailKeys, PROTOCOL_PGP, PROTOCOL_SMIME
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
-from tests.test_module.test_mail.crypto_fixtures import get_test_ca, pgp_key
+from tests.test_module.test_mail.crypto_fixtures import Ca, get_test_ca, pgp_key
 from tests.test_module.test_mail.test_moduleMailKeys import AES_KEY, FakeSQL, make_user
 
 
@@ -32,21 +32,23 @@ def make_settings(**kwargs):
     return MailSettingsObj(values)
 
 
-def make_crypto(db, user, settings=None):
+def make_crypto(db, user, settings=None, is_email_visible=lambda _email: True):
     crypto = ModuleMailCrypto(user, settings or make_settings(), process_setting=None)
-    crypto._keys = ModuleMailKeys(db, user, AES_KEY)  # pylint: disable=protected-access
+    crypto._keys = ModuleMailKeys(db, user, AES_KEY, is_email_visible)  # pylint: disable=protected-access
     return crypto
 
 
 class FakeOutgoingClient:
     def __init__(self):
         self.sent = []
+        self.envelopes = []
 
-    def send_mail(self, message):
+    def send_mail(self, message, to_addrs=None):
         # Serialize like smtplib.send_message does
         buffer = io.BytesIO()
         BytesGenerator(buffer, policy=message.policy.clone(linesep="\r\n")).flatten(message)
         self.sent.append(buffer.getvalue())
+        self.envelopes.append(to_addrs)
 
 
 def make_outgoing(monkeypatch, user):
@@ -103,9 +105,17 @@ def test_send_signed_and_encrypted_then_read_by_recipient_and_sender(monkeypatch
     assert shown["Subject"] == "Secret" and "alice@example.org" in shown["From"]
     assert "the code is 1234" in shown.get_body(("plain",)).get_content()
 
-    # Alice reads the copy saved in Sent (same message object)
+    # One copy, for Bob only
+    assert client.envelopes == [["bob@example.org"]]
+    _, info = make_crypto(db, alice).open_message(raw)
+    assert info["decrypted"] is False
+
+    # Alice reads the copy saved in Sent, encrypted for her only
     _, info = make_crypto(db, alice).open_message(message.as_bytes())
     assert info["decrypted"] is True
+    assert info["signed"] and info["signature"]["status"] == SIG_VALID
+    _, info = make_crypto(db, bob).open_message(message.as_bytes())
+    assert info["decrypted"] is False
 
 
 @pytest.mark.parametrize("protocol", [PROTOCOL_SMIME, PROTOCOL_PGP])
@@ -141,15 +151,18 @@ def test_send_refusals(monkeypatch, setup):
     outgoing, client = make_outgoing(monkeypatch, alice)
     crypto = make_crypto(db, alice)
 
-    with pytest.raises(RequestException) as exc:
-        outgoing.send_mail("0", mail_data(crypto={"protocol": "smime", "encrypt": True}, bcc=["eve@example.org"]), crypto=crypto)
-    assert exc.value.error is err.ERROR_CRYPTO_BCC_UNSUPPORTED
-
     with pytest.raises(MissingRecipientKeysException) as missing:
         outgoing.send_mail("0", mail_data(crypto={"protocol": "smime", "encrypt": True},
-                                          to=["bob@example.org", "x@external.net"], cc=["y@external.net"]), crypto=crypto)
-    assert missing.value.emails == ["x@external.net", "y@external.net"]
+                                          to=["bob@example.org", "x@external.net"], cc=["y@external.net"],
+                                          bcc=["z@external.net"]), crypto=crypto)
+    assert missing.value.emails == ["x@external.net", "y@external.net", "z@external.net"]
     assert missing.value.error.h == 422
+
+    # Bob exists but Alice can not see him: his key is not used
+    with pytest.raises(MissingRecipientKeysException) as missing:
+        outgoing.send_mail("0", mail_data(crypto={"protocol": "smime", "encrypt": True}),
+                           crypto=make_crypto(db, alice, is_email_visible=lambda _email: False))
+    assert missing.value.emails == ["bob@example.org"]
 
     with pytest.raises(RequestException) as exc:
         outgoing.send_mail("0", mail_data(from_addr="alias@example.org", crypto={"protocol": "smime", "sign": True}), crypto=crypto)
@@ -175,6 +188,59 @@ def test_encrypt_to_external_contact_key(monkeypatch, setup):
     outgoing, client = make_outgoing(monkeypatch, alice)
     outgoing.send_mail("0", mail_data(to=["carol@external.net"], crypto={"protocol": "smime", "encrypt": True}), crypto=make_crypto(db, alice))
     assert b"enveloped-data" in client.sent[0]
+
+
+@pytest.mark.parametrize("protocol", [PROTOCOL_SMIME, PROTOCOL_PGP])
+def test_encrypted_mail_one_copy_per_recipient_with_bcc(monkeypatch, setup, protocol):
+    """As SOGo 5: one copy per recipient, encrypted for it only, so Bcc works and stays hidden."""
+    db, alice, bob = setup
+    carol = make_user(uid="carol", mail="carol@example.org")
+    keys = ModuleMailKeys(db, carol, AES_KEY)
+    keys.import_own_key("0", PROTOCOL_SMIME, get_test_ca().p12(carol.mail), "secret")
+    keys._insert(pgp_key(carol.mail, carol.mail), "own", "import", "0", carol.mail)  # pylint: disable=protected-access
+    outgoing, client = make_outgoing(monkeypatch, alice)
+    sent_copy = outgoing.send_mail("0", mail_data(crypto={"protocol": protocol, "sign": True, "encrypt": True},
+                                                  bcc=["Carol <carol@example.org>"]), crypto=make_crypto(db, alice))
+
+    assert client.envelopes == [["bob@example.org"], ["carol@example.org"]]
+    copies = [message_from_bytes(raw, policy=policy.default) for raw in client.sent]
+    assert all(copy["Bcc"] is None for copy in copies)
+    assert len({copy["Message-ID"] for copy in copies} | {sent_copy["Message-ID"]}) == 1
+    assert sent_copy["Bcc"] == "Carol <carol@example.org>"
+
+    # Each recipient reads its own copy only
+    for reader, own_copy, other_copy in ((bob, client.sent[0], client.sent[1]), (carol, client.sent[1], client.sent[0])):
+        _, info = make_crypto(db, reader).open_message(own_copy)
+        assert info["decrypted"] is True and info["signature"]["status"] == SIG_VALID
+        _, info = make_crypto(db, reader).open_message(other_copy)
+        assert info["decrypted"] is False
+
+
+def test_smime_signed_once_for_every_recipient(monkeypatch, setup):
+    """S/MIME: the signed entity is built once, then encrypted for each recipient."""
+    db, alice, _ = setup
+    carol = make_user(uid="carol", mail="carol@example.org")
+    ModuleMailKeys(db, carol, AES_KEY).import_own_key("0", PROTOCOL_SMIME, get_test_ca().p12(carol.mail), "secret")
+    crypto = make_crypto(db, alice)
+    signatures = []
+    provider = PROVIDERS[PROTOCOL_SMIME]
+    original_sign = provider.sign
+    monkeypatch.setattr(provider, "sign", lambda *a, **kw: signatures.append(1) or original_sign(*a, **kw))
+    outgoing, client = make_outgoing(monkeypatch, alice)
+    outgoing.send_mail("0", mail_data(cc=["carol@example.org"], crypto={"protocol": "smime", "sign": True, "encrypt": True}),
+                       crypto=crypto)
+    assert len(client.sent) == 2 and len(signatures) == 1
+
+
+def test_signed_only_mail_is_sent_once(monkeypatch, setup):
+    db, alice, _ = setup
+    outgoing, client = make_outgoing(monkeypatch, alice)
+    sent_copy = outgoing.send_mail("0", mail_data(cc=["carol@external.net"], bcc=["dave@external.net"],
+                                                  crypto={"protocol": "smime", "sign": True}), crypto=make_crypto(db, alice))
+    # One message, recipients taken from its headers (smtplib drops the Bcc header when sending)
+    assert client.envelopes == [None]
+    assert sent_copy["Bcc"] == "dave@external.net"
+    assert sent_copy.get_all("Subject") == ["Secret"]
 
 
 ###########
@@ -318,6 +384,53 @@ def test_mail_detail_of_signed_mail_has_certificates(monkeypatch, setup):
     assert detail["certificates"][0]["email"] == "alice@example.org"
     # The signature part is not shown as an attachment
     assert [a["filename"] for a in detail["attachments"]] == ["plan.pdf"]
+
+
+def _signed_by(email_addr: str, ca=None, from_addr: str | None = None) -> bytes:
+    """A mail signed by an external correspondent, as received."""
+    key = PROVIDERS[PROTOCOL_SMIME].load_own_key((ca or get_test_ca()).p12(email_addr), "secret")
+    body = EmailMessage()
+    body.set_content("Hello Bob", cte="quoted-printable")
+    signed = message_from_bytes(PROVIDERS[PROTOCOL_SMIME].sign(body.as_bytes(policy=policy.SMTP), key), policy=policy.default)
+    signed["From"] = from_addr or email_addr
+    signed["To"] = "bob@example.org"
+    signed["Subject"] = "Signed"
+    return signed.as_bytes(policy=policy.SMTP)
+
+
+def test_reading_valid_smime_mail_collects_the_certificate(monkeypatch, setup):
+    db, _, bob = setup
+    module = make_mail_module(monkeypatch, db, bob, _signed_by("carol@external.net"))
+    assert module.get_mail_detail("0", "INBOX", "1")["crypto"]["signature"]["status"] == SIG_VALID
+    keys = ModuleMailKeys(db, bob, AES_KEY)
+    assert [(k["email"], k["source"]) for k in keys.list_contact_keys()] == [("carol@external.net", "collected")]
+    assert keys.lookup(PROTOCOL_SMIME, ["carol@external.net"]) == {"carol@external.net": True}
+    # Read again: not saved twice
+    module.get_mail_detail("0", "INBOX", "1")
+    assert len(keys.list_contact_keys()) == 1
+
+
+@pytest.mark.parametrize("raw_builder, settings", [
+    # Signer not the From address: sender_mismatch
+    (lambda: _signed_by("carol@external.net", from_addr="dave@external.net"), {}),
+    # Unknown CA: untrusted, a forged key would be used for the next mails
+    (lambda: _signed_by("carol@external.net", ca=Ca("Unknown CA")), {}),
+    # S/MIME disabled for the domain
+    (lambda: _signed_by("carol@external.net"), {"SOGO_D_MAIL_SMIME_ENABLED": False}),
+])
+def test_certificate_not_collected(monkeypatch, setup, raw_builder, settings):
+    db, _, bob = setup
+    module = make_mail_module(monkeypatch, db, bob, raw_builder())
+    module.crypto = make_crypto(db, bob, make_settings(**settings))
+    module.get_mail_detail("0", "INBOX", "1")
+    assert not ModuleMailKeys(db, bob, AES_KEY).list_contact_keys()
+
+
+def test_certificate_not_collected_outside_the_mail_detail(monkeypatch, setup):
+    db, _, bob = setup
+    module = make_mail_module(monkeypatch, db, bob, _signed_by("carol@external.net"))
+    module.get_mail_signer("0", "INBOX", "1")
+    assert not ModuleMailKeys(db, bob, AES_KEY).list_contact_keys()
 
 
 ##########

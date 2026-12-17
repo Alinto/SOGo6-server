@@ -343,14 +343,13 @@ ERROR_CRYPTO_KEY_EXPIRED           = E("S001604", "The Key Or Certificate Is Exp
 ERROR_CRYPTO_KEY_UNSUPPORTED       = E("S001605", "The Key Or Certificate Is Not Supported", HTTPStatus.BAD_REQUEST)
 ERROR_CRYPTO_NO_OWN_KEY            = E("S001606", "No Usable Key For The Sender Address", HTTPStatus.BAD_REQUEST)
 ERROR_CRYPTO_MISSING_RECIPIENT_KEYS = E("S001607", "Some Recipients Have No Usable Key", HTTPStatus.UNPROCESSABLE_ENTITY)
-ERROR_CRYPTO_BCC_UNSUPPORTED       = E("S001608", "Bcc Recipients Are Not Allowed In An Encrypted Mail", HTTPStatus.BAD_REQUEST)
 ERROR_CRYPTO_KEY_NOT_FOUND         = E("S001609", "Key Not Found", HTTPStatus.NOT_FOUND)
 ERROR_CRYPTO_MESSAGE_TOO_LARGE     = E("S001610", "Message Too Large To Be Signed Or Encrypted", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
 ERROR_CRYPTO_KEY_LIMIT             = E("S001611", "Maximum Number Of Keys Reached", HTTPStatus.BAD_REQUEST)
 ERROR_CRYPTO_CONFIRM_REQUIRED      = E("S001612", "Deleting Your Own Key Makes The Mails Encrypted For It Unreadable: Confirmation Required", HTTPStatus.BAD_REQUEST)
 ERROR_CRYPTO_KEY_ALREADY_EXISTS    = E("S001613", "This Key Already Exists", HTTPStatus.CONFLICT)
 ERROR_CRYPTO_OPERATION_FAILED      = E("S001614", "Mail Signature Or Encryption Failed", HTTPStatus.INTERNAL_SERVER_ERROR)
-ERROR_CRYPTO_PROTOCOL_CONFLICT     = E("S001615", "This Account Already Uses The Other Protocol: Delete Its Keys First", HTTPStatus.CONFLICT)
+ERROR_CRYPTO_PROTOCOL_CONFLICT     = E("S001615", "This Account Already Uses The Other Protocol: Delete Its Keys First", HTTPStatus.FORBIDDEN)
 ERROR_CRYPTO_NO_SIGNER             = E("S001616", "This Mail Has No Signer Certificate Or Known Key", HTTPStatus.NOT_FOUND)
 
 #the bugs

@@ -161,10 +161,12 @@ class ApiMailContactKeys(MethodView):
         """Import the certificate (.cer/.pem) or OpenPGP public key (.asc) of a correspondent.
 
         multipart/form-data fields: ``file`` and, optionally, ``email`` (address to file the key under,
-        it must be in the key; default to the first address of the key).
+        it must be in the key; default to the first address of the key) and ``dry_run`` (``true``: the key
+        is only read and described, plus ``already_known``, not saved; to show its fingerprint first).
         """
         interface: InterfaceApiMailKeys = g.inter
-        return interface.import_contact_key(_read_upload(files), request.form.get("email") or None)
+        return interface.import_contact_key(_read_upload(files), request.form.get("email") or None,
+                                            dry_run=request.form.get("dry_run", "").lower() in ("1", "true"))
 
 
 @blp_contacts.route("/contacts/<string:key_hash>")

@@ -4,19 +4,24 @@ Storage of the S/MIME certificates and OpenPGP keys (table sogo6_mail_keys).
 Two kinds of rows:
 * ``own``: key of the user for one of its mail accounts, with its private part encrypted at rest
   (encrypt_bytes, AES-256-GCM, associated data = owner + hash + protocol);
-* ``contact``: public key of a correspondent, imported by the user.
+* ``contact``: public key of a correspondent, imported by the user or collected from a valid
+  S/MIME signature.
 
 The private part never leaves this module except as a KeyMaterial, in memory, for one request.
+
+The own key of another user is only used when it is filed under one of that user's addresses in the
+user sources (``directory`` metadata, set at import): an identity or an external account can carry any
+address, so its key proves nothing to the other users.
 """
 from __future__ import annotations
 
 import secrets
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.db.tables import (
-    COL_HASH, COL_MK_ACCOUNT_ID, COL_MK_CREATED_AT, COL_MK_DOMAIN, COL_MK_EMAIL, COL_MK_EXPIRES_AT,
+    COL_HASH, COL_MK_ACCOUNT_ID, COL_MK_CREATED_AT, COL_MK_EMAIL, COL_MK_EXPIRES_AT,
     COL_MK_FINGERPRINT, COL_MK_METADATA, COL_MK_OWNER, COL_MK_PRIVATE_DATA, COL_MK_PROTOCOL,
     COL_MK_PUBLIC_DATA, COL_MK_SCOPE, COL_MK_SOURCE, COL_MK_UPDATED_AT, TABLE_MAIL_KEYS,
 )
@@ -27,7 +32,7 @@ from app.module.mail.crypto.mimeUtils import normalize_email
 from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.db.Condition import AndCondition, Condition, EqualCondition, OrCondition
-from app.utils.exceptions import RequestException
+from app.utils.exceptions import RequestException, SogoException
 from app.utils.logger.logger import logger_user_profile
 from app.utils.maths.crypto_utils import decrypt_bytes, encrypt_bytes
 
@@ -81,15 +86,20 @@ class ModuleMailKeys:
     CRUD on the mail keys of a user, and lookup of the keys needed to sign / encrypt / read a mail.
     """
 
-    def __init__(self, db: ClientSQL, user: User, aes_key: str) -> None:
+    def __init__(self, db: ClientSQL, user: User, aes_key: str,
+                 is_email_visible: Callable[[str], bool] | None = None) -> None:
         """
         :param db: connected client of the SOGo database
         :param user: owner of the keys
         :param aes_key: SOGO_AES_ENC_KEY of the process settings, encrypts the private parts at rest
+        :param is_email_visible: tells if an address is the one of a user this user can see (user
+            source visibility rules). Needed to encrypt for other SOGo users: without it, their keys
+            are not used to encrypt.
         """
         self._db = db
         self.user = user
         self._aes_key = aes_key
+        self._is_email_visible = is_email_visible
 
     ###########
     # HELPERS #
@@ -121,6 +131,10 @@ class ModuleMailKeys:
             identities = external_accounts[account_id].get("identities", []) or []
         emails += [identity.get("mail", "") for identity in identities if isinstance(identity, dict)]
         return list(dict.fromkeys(e for e in (normalize_email(x) for x in emails) if e))
+
+    def _directory_emails(self) -> set[str]:
+        """Addresses of the user in the user sources (not the identities, which can carry any address)."""
+        return {e for e in (normalize_email(x) for x in [self.user.mail, *self.user.extra_mail]) if e}
 
     @staticmethod
     def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
@@ -188,17 +202,19 @@ class ModuleMailKeys:
         metadata = {**material.metadata, "emails": material.emails, "can_encrypt": material.can_encrypt}
         if private_data is not None:
             metadata["protection"] = "server"
+        if scope == SCOPE_OWN:
+            metadata["directory"] = account_id == cs.DEFAULT_IDENTITY_KEY_VALUE and email_addr in self._directory_emails()
         if material.not_before is not None:
             metadata["not_before"] = int(material.not_before.timestamp())
         now = int(time.time())
         expires_at = int(material.not_after.timestamp()) if material.not_after else None
         inserted = self._db.insert_in_table(
             TABLE_MAIL_KEYS.name,
-            (COL_HASH.name, COL_MK_OWNER.name, COL_MK_DOMAIN.name, COL_MK_SCOPE.name, COL_MK_SOURCE.name,
+            (COL_HASH.name, COL_MK_OWNER.name, COL_MK_SCOPE.name, COL_MK_SOURCE.name,
              COL_MK_PROTOCOL.name, COL_MK_ACCOUNT_ID.name, COL_MK_EMAIL.name, COL_MK_FINGERPRINT.name,
              COL_MK_PUBLIC_DATA.name, COL_MK_PRIVATE_DATA.name, COL_MK_METADATA.name, COL_MK_EXPIRES_AT.name,
              COL_MK_CREATED_AT.name, COL_MK_UPDATED_AT.name),
-            [[key_hash, self.user.uid, self.user.domain or "", scope, source, material.protocol, account_id,
+            [[key_hash, self.user.uid, scope, source, material.protocol, account_id,
               email_addr, material.fingerprint, material.public_data, private_data, metadata, expires_at, now, now]],
         )
         if inserted != 1:
@@ -245,7 +261,9 @@ class ModuleMailKeys:
             raise RequestException(err.ERROR_CRYPTO_PROTOCOL_CONFLICT.m, error=err.ERROR_CRYPTO_PROTOCOL_CONFLICT)
         if self._count(SCOPE_OWN) >= MAX_OWN_KEYS:
             raise RequestException(err.ERROR_CRYPTO_KEY_LIMIT.m, error=err.ERROR_CRYPTO_KEY_LIMIT)
-        return matching[0]
+        # Prefer an address of the user sources: the key is then usable by the other users
+        directory = self._directory_emails()
+        return next((e for e in matching if e in directory), matching[0])
 
     def import_own_key(self, account_id: str, protocol: str, data: bytes, password: str) -> dict[str, Any]:
         """
@@ -344,6 +362,38 @@ class ModuleMailKeys:
 
         :param email_addr: address to file the key under, default to the first address of the key
         """
+        material, wanted = self._read_contact_key(data, email_addr)
+        if self._count(SCOPE_CONTACT) >= MAX_CONTACT_KEYS:
+            raise RequestException(err.ERROR_CRYPTO_KEY_LIMIT.m, error=err.ERROR_CRYPTO_KEY_LIMIT)
+        return self._insert(material, SCOPE_CONTACT, "manual", None, wanted)
+
+    def preview_contact_key(self, data: bytes, email_addr: str | None = None) -> dict[str, Any]:
+        """
+        Read the public key of a correspondent without saving it, so the user checks it first
+        (fingerprint, addresses), e.g. a key attached to a mail.
+
+        :return: the key as import_contact_key would save it (without ``hash``), plus ``already_known``
+        """
+        material, wanted = self._read_contact_key(data, email_addr)
+        known = self._db.count_row_in_table(TABLE_MAIL_KEYS.name, AndCondition(
+            EqualCondition(COL_MK_OWNER.name, self.user.uid),
+            EqualCondition(COL_MK_SCOPE.name, SCOPE_CONTACT),
+            EqualCondition(COL_MK_FINGERPRINT.name, material.fingerprint)))
+        return {
+            "protocol": material.protocol, "email": wanted, "emails": material.emails,
+            "fingerprint": material.fingerprint,
+            "expires_at": int(material.not_after.timestamp()) if material.not_after else None,
+            "can_encrypt": material.can_encrypt,
+            "metadata": {k: v for k, v in material.metadata.items() if k != "emails"},
+            "already_known": bool(known),
+        }
+
+    @staticmethod
+    def _read_contact_key(data: bytes, email_addr: str | None) -> tuple[KeyMaterial, str]:
+        """
+        :return: the key, the address to file it under (*email_addr*, default the first one of the key)
+        :raises RequestException: too large, unreadable, address not in the key
+        """
         if len(data) > MAX_KEY_FILE_SIZE:
             raise RequestException(err.ERROR_FILE_TOO_LARGE.m, error=err.ERROR_FILE_TOO_LARGE)
         protocol = PROTOCOL_PGP if b"-----BEGIN PGP" in data else PROTOCOL_SMIME
@@ -354,9 +404,47 @@ class ModuleMailKeys:
         wanted = normalize_email(email_addr) if email_addr else (material.emails[0] if material.emails else "")
         if not wanted or wanted not in material.emails:
             raise RequestException(err.ERROR_CRYPTO_KEY_EMAIL_MISMATCH.m, error=err.ERROR_CRYPTO_KEY_EMAIL_MISMATCH)
-        if self._count(SCOPE_CONTACT) >= MAX_CONTACT_KEYS:
-            raise RequestException(err.ERROR_CRYPTO_KEY_LIMIT.m, error=err.ERROR_CRYPTO_KEY_LIMIT)
-        return self._insert(material, SCOPE_CONTACT, "manual", None, wanted)
+        return material, wanted
+
+    def collect_smime_certificate(self, pem: bytes, from_email: str) -> bool:
+        """
+        Save the certificate of a valid S/MIME signature as a correspondent key (``source = collected``),
+        to encrypt the next mails to its sender. The caller has checked the signature is valid: trusted
+        chain, certificate issued for the From address. Never raises: reading a mail must not fail on it.
+
+        Skipped: own addresses, SOGo users with their own key (it is used instead), certificate already known,
+        expired or not able to encrypt, key limit reached.
+
+        :param pem: signer certificate (PEM)
+        :param from_email: From address of the mail
+        :return: True if the certificate was saved
+        """
+        email_addr = normalize_email(from_email)
+        if not email_addr or email_addr in self.get_account_emails(cs.DEFAULT_IDENTITY_KEY_VALUE):
+            return False
+        try:
+            material = PROVIDERS[PROTOCOL_SMIME].load_public_key(pem)
+        except CryptoError as e:
+            logger_user_profile.warning("Signer certificate not collected for uid=%s: %s", self.user.uid, e)
+            return False
+        if (email_addr not in material.emails or not material.can_encrypt
+                or not material.is_valid_at(datetime.now(timezone.utc))):
+            return False
+        if self._usable_own_rows(self._select_by_emails(PROTOCOL_SMIME, [email_addr]), for_encryption=False):
+            return False
+        known = self._db.count_row_in_table(TABLE_MAIL_KEYS.name, AndCondition(
+            EqualCondition(COL_MK_OWNER.name, self.user.uid),
+            EqualCondition(COL_MK_SCOPE.name, SCOPE_CONTACT),
+            EqualCondition(COL_MK_FINGERPRINT.name, material.fingerprint)))
+        if known or self._count(SCOPE_CONTACT) >= MAX_CONTACT_KEYS:
+            return False
+        try:
+            self._insert(material, SCOPE_CONTACT, "collected", None, email_addr)
+        except SogoException as e:
+            # e.g. inserted meanwhile by another request reading the same mail (unique index)
+            logger_user_profile.info("Signer certificate not collected for uid=%s: %s", self.user.uid, e)
+            return False
+        return True
 
     def delete_contact_key(self, key_hash: str) -> None:
         """Delete a correspondent key."""
@@ -373,38 +461,67 @@ class ModuleMailKeys:
 
     def _select_by_emails(self, protocol: str, emails: list[str]) -> list[tuple[Any, ...]]:
         """
-        Every key of *protocol* for *emails* usable by this user, in one query: own keys of the users of
-        the same domain, and the contact keys of this user.
+        Every key of *protocol* for *emails* this user may use, in one query: own keys of the main accounts
+        (the user's own keys of every account), and the contact keys of this user.
         """
         if not emails:
             return []
         email_conditions: list[Condition] = [EqualCondition(COL_MK_EMAIL.name, e) for e in emails]
         email_condition = email_conditions[0] if len(email_conditions) == 1 else OrCondition(*email_conditions)
         visibility = OrCondition(
-            AndCondition(EqualCondition(COL_MK_SCOPE.name, SCOPE_OWN), EqualCondition(COL_MK_DOMAIN.name, self.user.domain or "")),
+            AndCondition(EqualCondition(COL_MK_SCOPE.name, SCOPE_OWN), OrCondition(
+                EqualCondition(COL_MK_ACCOUNT_ID.name, cs.DEFAULT_IDENTITY_KEY_VALUE),
+                EqualCondition(COL_MK_OWNER.name, self.user.uid))),
             AndCondition(EqualCondition(COL_MK_SCOPE.name, SCOPE_CONTACT), EqualCondition(COL_MK_OWNER.name, self.user.uid)),
         )
         return self._select(AndCondition(EqualCondition(COL_MK_PROTOCOL.name, protocol), visibility, email_condition))
+
+    def _usable_own_rows(self, rows: list[tuple[Any, ...]], for_encryption: bool) -> list[tuple[Any, ...]]:
+        """
+        Own keys this user may use: its own ones, and those of the other users filed under one of their
+        addresses in the user sources. To encrypt, the other user must also be visible to this user;
+        each address is checked once, and only when a key exists for it.
+        """
+        visible: dict[str, bool] = {}
+        usable = []
+        for row in rows:
+            if row[2] != SCOPE_OWN:
+                continue
+            if row[1] != self.user.uid:
+                email_addr = row[6]
+                if not (row[9] or {}).get("directory"):
+                    continue
+                if for_encryption:
+                    if email_addr not in visible:
+                        visible[email_addr] = self._is_email_visible is not None and self._is_email_visible(email_addr)
+                    if not visible[email_addr]:
+                        continue
+            usable.append(row)
+        return usable
 
     def get_public_keys_for(self, protocol: str, emails: list[str], for_encryption: bool = True) -> dict[str, list[KeyMaterial]]:
         """
         Public keys usable for each address, best first.
 
-        Rules: the own key of an internal user is authoritative (a contact key for an internal address
-        is ignored, it could hijack internal mails); then the contact keys of this user, newest first.
-        Expired keys and, for encryption, keys that can't encrypt are dropped.
+        Rules: the own key of a SOGo user is authoritative (a contact key for that address is ignored,
+        it could hijack mails between colleagues); then the contact keys of this user, newest first.
+        To encrypt, "SOGo user" means a user this user can see (user source visibility rules); expired
+        keys and keys that can't encrypt are dropped.
 
+        :param for_encryption: False to verify a signature: no visibility check, expired keys kept
         :return: {email: [keys]} for every requested address (empty list if none)
         """
         emails = [normalize_email(e) for e in emails]
         result: dict[str, list[KeyMaterial]] = {e: [] for e in emails}
-        rows = self._select_by_emails(protocol, emails)
-        now = datetime.now(timezone.utc)
-        internal = {r[6] for r in rows if r[2] == SCOPE_OWN}
+        selected = self._select_by_emails(protocol, emails)
+        own_rows = self._usable_own_rows(selected, for_encryption)
+        internal = {r[6] for r in own_rows}
+        rows = own_rows + [r for r in selected if r[2] == SCOPE_CONTACT and r[6] not in internal]
         rows.sort(key=lambda r: (r[2] != SCOPE_OWN, -(r[11] or 0)))
+        now = datetime.now(timezone.utc)
         for row in rows:
-            email_addr, scope = row[6], row[2]
-            if email_addr not in result or (scope == SCOPE_CONTACT and email_addr in internal):
+            email_addr = row[6]
+            if email_addr not in result:
                 continue
             material = self._row_to_material(row, with_private=False)
             if for_encryption and (not material.can_encrypt or not material.is_valid_at(now)):
