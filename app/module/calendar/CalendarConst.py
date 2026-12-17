@@ -24,7 +24,7 @@ MAX_FREEBUSY_ATTENDEES: int = 100
 DEFAULT_REMINDER_MINUTES: int = 15
 
 # Maximum duration in hours for a single event.
-MAX_EVENT_DURATION_HOURS: int = 24
+MAX_EVENT_DURATION_HOURS: int = 14 * 24
 MAX_EVENT_ALL_DAY_DURATION_HOURS: int = 14 * 24
 
 # Maximum length for event text fields (title, location, description).

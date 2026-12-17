@@ -98,15 +98,9 @@ def test_validate_all_day_exceeds_max_duration():
         event.validate()
 
 
-def test_validate_all_day_exceeds_uses_all_day_cap_not_default():
-    # Duration > MAX_EVENT_DURATION_HOURS but < MAX_EVENT_ALL_DAY_DURATION_HOURS:
-    # passes only because the all_day branch applies a higher cap.
-    assert MAX_EVENT_ALL_DAY_DURATION_HOURS > MAX_EVENT_DURATION_HOURS
-    event = _make_event(
-        all_day=True,
-        date_start=_dt(2026, 6, 1),
-        date_end=_dt(2026, 6, 1) + timedelta(hours=MAX_EVENT_DURATION_HOURS + 1),
-    )
+def test_validate_timed_event_over_several_days():
+    """A seminar from Monday 9:00 to Wednesday 17:00 is a valid event."""
+    event = _make_event(date_start=_dt(2026, 6, 1, 9), date_end=_dt(2026, 6, 3, 17))
     event.validate()
 
 

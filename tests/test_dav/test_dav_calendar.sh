@@ -861,8 +861,8 @@ CODE=$(multiget "$CAL_PATH" '<C:expand start="20370602T000000Z" end="20370601T00
 check_code "REPORT with an expand ending before its start" "$CODE" "400"
 
 CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
-    -d '{"title": "Too long", "date_start": "2037-06-15T08:00:00Z", "date_end": "2037-06-16T08:00:01Z"}')
-check_code "POST /events of more than 24 hours" "$CODE" "400"
+    -d '{"title": "Too long", "date_start": "2037-06-15T08:00:00Z", "date_end": "2037-06-29T08:00:01Z"}')
+check_code "POST /events of more than 14 days" "$CODE" "400"
 CODE=$(req -X POST "$BASE/calendars/$CAL_KEY/events" -H "$H_JSON" -H "$H_AUTH" \
     -d '{"title": "Too long day", "date_start": "2037-06-01T00:00:00Z", "date_end": "2037-06-16T00:00:00Z", "all_day": true}')
 check_code "POST /events, all-day, of more than 14 days" "$CODE" "400"
@@ -1265,7 +1265,7 @@ CODE=$(put "${CAL_PATH}new.ics" "${REVERSED/20370622T110000/20370622T090000}")
 check_code "PUT of an end before the start" "$CODE" "403"
 check_contains "condition" "$(body)" "valid-calendar-data"
 LONG="${WRITTEN/written-/long-}"
-CODE=$(put "${CAL_PATH}new.ics" "${LONG/20370622T110000/20370624T110000}")
+CODE=$(put "${CAL_PATH}new.ics" "${LONG/20370622T110000/20370707T110000}")
 check_code "PUT of an event longer than the limit of the calendar module" "$CODE" "403"
 check_contains "condition" "$(body)" "valid-calendar-data"
 CODE=$(put "${HOME_PATH}unknown/new.ics" "$WRITTEN")

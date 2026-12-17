@@ -359,7 +359,8 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         Returns (status, visibility, show_as).
         """
         status = _STATUS_MAP.get(self._get_str(vevent, "status", "").upper(), default_status)
-        visibility = _CLASS_MAP.get(self._get_str(vevent, "class", "PUBLIC").upper(), EventVisibility.PUBLIC)
+        # RFC 5545 section 3.8.1.3: a class not recognized is treated as PRIVATE, none as PUBLIC
+        visibility = _CLASS_MAP.get(self._get_str(vevent, "class", "PUBLIC").upper(), EventVisibility.PRIVATE)
 
         show_as = ShowAs.BUSY
         if self._get_str(vevent, "transp", "").upper() == "TRANSPARENT":

@@ -187,6 +187,16 @@ def test_example2_visibility_and_created(deserializer):
     assert event.created_at == datetime(1998, 3, 9, 13, 0, 0, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize(
+    "line, visibility",
+    [("", EventVisibility.PUBLIC), ("CLASS:X-SECRET\r\n", EventVisibility.PRIVATE)],
+)
+def test_class_unknown_is_private(deserializer, line, visibility):
+    """A CLASS the server does not know is read as PRIVATE, an absent one as PUBLIC (RFC 5545 section 3.8.1.3)."""
+    event = deserializer.deserialize(ICAL_ALLDAY.replace("SUMMARY:", line + "SUMMARY:"))
+    assert event.visibility == visibility
+
+
 def test_example2_categories(deserializer):
     event = deserializer.deserialize(ICAL_EXAMPLE_2)
     assert event.categories == ["MEETING"]
