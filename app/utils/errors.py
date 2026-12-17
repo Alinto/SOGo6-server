@@ -279,6 +279,8 @@ ERROR_CALENDAR_EXPORT_DISABLED               = E("S000632", "Calendar Export Is 
 ERROR_CALENDAR_RESOURCE_ACCESS_DENIED        = E("S000633", "Cannot Access Resource", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_RESOURCE_BUSY                 = E("S000634", "Resource Is Already Booked", HTTPStatus.CONFLICT)
 ERROR_CALENDAR_RESOURCE_MAX_BOOKINGS         = E("S000635", "Maximum Number Of Simultaneous Bookings Reached For Resource", HTTPStatus.CONFLICT)
+ERROR_CALENDAR_INVALID_DATE_RANGE            = E("S000636", "End Must Be After Start", HTTPStatus.BAD_REQUEST)
+ERROR_CALENDAR_RESOURCE_NOT_FOUND            = E("S000637", "Resource Not Found", HTTPStatus.NOT_FOUND)
 
 #the contacts
 ERROR_CONTACT_JSON_PARSE_FAILED              = E("S000700", "Failed To Parse Contact JSON Content", HTTPStatus.UNPROCESSABLE_ENTITY)

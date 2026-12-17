@@ -180,6 +180,34 @@ class SharedAddressBookUserListResponseSchema(ApiBaseResponse):
     data = fields.Nested(SharedAddressBookUserListDataSchema, allow_none=True)
 
 
+class ResourceSchema(Schema):
+    """A resource (room, equipment...) that can be invited to an event."""
+
+    us_uid       = fields.String(dump_only=True, metadata={"description": "User source holding the resource.", "example": "ldap_ex"})
+    uid          = fields.String(dump_only=True, metadata={"description": "Uid of the resource.", "example": "room-a"})
+    name         = fields.String(dump_only=True, metadata={"description": "Name of the resource (US_FIELD_CN).", "example": "Room A"})
+    email        = fields.String(dump_only=True, metadata={"description": "Address to invite.", "example": "room-a@example.com"})
+    description  = fields.String(dump_only=True, metadata={
+        "description": "Extra information of the user source field US_RESOURCE_EXTRA_INFO, empty if not set.",
+        "example": "2nd floor, 12 seats"})
+    kind         = fields.String(dump_only=True, metadata={"description": "Kind of the resource (US_FIELD_KIND), empty if not set.",
+                                                          "example": "location"})
+    max_bookings = fields.Integer(dump_only=True, metadata={
+        "description": "Simultaneous bookings allowed: 0 no limit, N at most N, -1 one but it can be forced.", "example": 1})
+
+
+class ResourceListDataSchema(Schema):
+    """Data payload for the resource search. The total count is in the X-Pagination header."""
+
+    resources = fields.List(fields.Nested(ResourceSchema))
+
+
+class ResourceListResponseSchema(ApiBaseResponse):
+    """Response schema for GET /shared-addressbooks/resources."""
+
+    data = fields.Nested(ResourceListDataSchema, allow_none=True)
+
+
 class SharedAddressBookResponseSchema(ApiBaseResponse):
     """Response schema for a subscription change on a shared address book."""
 

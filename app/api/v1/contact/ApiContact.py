@@ -40,6 +40,7 @@ from .schemas.addressbook import (
     SharedAddressBookResponseSchema,
     SharedAddressBookSubscribeSchema,
     SharedAddressBookUserListResponseSchema,
+    ResourceListResponseSchema,
 )
 from .schemas.contact import (
     ContactCreateSchema,
@@ -232,6 +233,34 @@ class ApiSharedAddressBookUserList(MethodView):
         logger_api.debug("GET /shared-addressbooks/users user=%s args=%s params=%s", g.user.uid, query_args, collection_param)
         interface: InterfaceApiContactContact = g.inter
         return interface.get_shared_addressbook_users(collection_param, search=query_args.get("search"))
+
+
+@blp.route("/shared-addressbooks/resources")
+class ApiResourceSearch(MethodView):
+    """API to search the resources (rooms, equipment...) that can be invited to an event."""
+
+    @blp.response(200, ResourceListResponseSchema)
+    @blp.arguments(SharedAddressBookQueryArgsSchema, location="query", arg_name="query_args")
+    @collection_paginate(blp, can_sort=False, can_filter=False)
+    def get(self, query_args: dict, collection_param: CollectionPaginateArgs) -> CustomPaginateResponse:
+        """Search the resources of the user sources of the domain (US_HAS_RESOURCE), never the users.
+
+        The address book search (GET /contacts/autocomplete...) is unchanged; this one feeds the resource
+        field of the event form, shown when ``ui.HAS_RESOURCES`` of GET /profile is true. The fields searched
+        are the user source's US_RESOURCE_SEARCH (uid, name and address when not set). Each resource carries
+        ``name``, ``email`` (to invite), ``description`` (US_RESOURCE_EXTRA_INFO), ``kind`` and ``max_bookings``.
+
+        Query parameters:
+        - ``search``: optional, case-insensitive substring (minimum 2 non-whitespace characters, otherwise 422).
+          Omit it to list every resource.
+        - ``page`` (default 1) / ``page_size`` (default 20, max 100): pagination.
+
+        Resources are ordered by ``name``, then ``email``. The total number of matching resources is
+        returned in the ``X-Pagination`` response header, not in the body.
+        """
+        logger_api.debug("GET /shared-addressbooks/resources user=%s args=%s params=%s", g.user.uid, query_args, collection_param)
+        interface: InterfaceApiContactContact = g.inter
+        return interface.search_resources(collection_param, search=query_args.get("search"))
 
 
 @blp.route("/shared-addressbooks/<string:key>")

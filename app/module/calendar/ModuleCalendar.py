@@ -686,10 +686,13 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
     #
     def set_attendance_status(
         self, calendar_user: CalendarUser, event_key: str, status: AttendeeStatus, sequence: int,
-        recurrence_id: datetime | None = None,
+        recurrence_id: datetime | None = None, resources: list[CalResource] | None = None, force: bool = False,
     ) -> CalEvent:
         """Update the current user's attendance status (PARTSTAT) for an event.
 
+        Accepting (or tentatively accepting) an invitation is the consent that books the resources
+        invited with it and not booked yet: an invitation from outside SOGo never books a resource
+        by itself. If a resource cannot be booked, the response is refused (see _book_resources_on_consent).
         When recurrence_id is provided, the status applies to a single occurrence only.
         A detached occurrence is created if it does not already exist.
         Does not increment SEQUENCE - PARTSTAT is not a content change (RFC 5545 §3.8.7.4).
@@ -710,6 +713,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         self._acl.check_permission(
             self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND, event=event,
         )
+        if resources and status in (AttendeeStatus.ACCEPTED, AttendeeStatus.TENTATIVE):
+            self._book_resources_on_consent(calendar_user.owner.uid, source, event, resources, force)
         try:
             applied: CalEvent | None = AttendanceProcessor.apply_response(
                 source=source,
@@ -731,26 +736,112 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             logger_calendar.exception("Unexpected error updating attendance for event %s", event_key)
             raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
 
+    def _book_resources_on_consent(self, owner_uid: str, source: CalendarSource, event: CalEvent,
+                                   resources: list[CalResource], force: bool) -> None:
+        """Book the resources of an invitation the owner accepts, when they hold no copy of it yet.
+
+        An invitation coming from outside SOGo is never booked by itself: the local user who accepts
+        it consents, and the resources are booked at that moment with the usual checks (_book_resources,
+        the owner must be able to see the resource calendar). A resource already holding the event
+        (booked by a local organizer, or by another attendee's consent) is left as is.
+        On success the resources are ACCEPTED in the owner's copy and get their own copy of the event;
+        otherwise the booking error is raised and nothing is saved.
+        """
+        if not ResourceBookingEngine.books_resource(event):
+            return
+        invited: set[str] = {attendee.email.lower() for attendee in event.attendees}
+        pending: list[tuple[CalResource, CalCalendar]] = []
+        for resource in resources:
+            if resource.email_key not in invited:
+                continue
+            calendar, _ = self.ensure_resource_calendar(resource)
+            if self._sources.get(calendar).get_master_event_by_uid(event.require_uid) is None:
+                pending.append((resource, calendar))
+        if not pending:
+            return
+        self._book_resources(owner_uid, event, [resource for resource, _ in pending], force)
+        source.update_event_or_fail(event, "booking the resources of an accepted invitation")
+        for resource, calendar in pending:
+            copy: CalEvent = replace(event, key=None, db_id=None, calendar_key=calendar.key, reminders=[])
+            self._sources.get(calendar).insert_event(copy)
+            logger_calendar.info("Resource %s booked for event uid=%s accepted by %s", resource.uid, event.uid, owner_uid)
 
     #
     # iMIP - thin wrappers delegating to ImipProcessor
     #
-    def process_imip(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:
+    @staticmethod
+    def get_imip_attendee_emails(ical_bytes: bytes) -> list[str]:
+        """Addresses of the attendees of an iMIP payload, empty if it cannot be read.
+
+        Lets the caller find the resources of an incoming invitation before processing it.
+        """
+        try:
+            return [attendee.email for attendee in ImipParser.parse_calendar(ical_bytes).event.attendees]
+        except Exception:  # pylint: disable=broad-exception-caught
+            return []
+
+    def process_imip(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str,
+                     resources: list[CalResource] | None = None) -> CalEvent | None:
         """Process an incoming iMIP message, dispatching on its iTIP method.
 
         Reads METHOD from the iCalendar payload and routes to the matching handler: REQUEST adds or
         updates the event, REPLY records an attendee's response, CANCEL removes it. Returns the
         affected event for REQUEST and REPLY, None for CANCEL or when the payload is not a recognized
         iMIP message (so the caller can safely hand any opened mail's calendar part here).
+
+        resources are the resources among the attendees of the payload: a resource already holding the
+        event (booked when a local attendee accepted it) follows the organizer's updates and
+        cancellations, so a cancelled event frees it. A REQUEST never books a resource by itself.
         """
         method: ImipMethod | None = ImipParser.detect_method(ical_bytes)
         if method == ImipMethod.REQUEST:
-            return self.process_imip_request(calendar_user, ical_bytes, from_email)
+            event: CalEvent = self.process_imip_request(calendar_user, ical_bytes, from_email)
+            if resources:
+                self._update_resource_copies(calendar_user, event, ical_bytes, from_email, resources)
+            return event
         if method == ImipMethod.REPLY:
             return self.process_imip_reply(calendar_user, ical_bytes, from_email)
         if method == ImipMethod.CANCEL:
             self.process_imip_cancel(calendar_user, ical_bytes, from_email)
+            for resource in resources or []:
+                try:
+                    self._imip.process_cancel(User(resource.uid), ical_bytes, from_email)
+                except RequestException as ex:
+                    logger_calendar.warning("Could not cancel the booking of resource %s: %s", resource.uid, ex)
         return None
+
+    def _update_resource_copies(self, calendar_user: CalendarUser, event: CalEvent, ical_bytes: bytes,
+                                from_email: str, resources: list[CalResource]) -> None:
+        """Apply an organizer's iMIP update to the copies of the resources that hold the event.
+
+        The organizer's payload lists the resources as it knows them (often NEEDS-ACTION): a resource
+        holding the event stays ACCEPTED in its copy and in the owner's copy. An update from outside
+        cannot be refused, so a resource over-booked by it is only logged.
+        """
+        uid: str = event.require_uid
+        for resource in resources:
+            if self._sources.find_by_uid(resource.uid, uid) is None:
+                continue
+            try:
+                self._imip.process_request(User(resource.uid), ical_bytes, from_email)
+            except RequestException as ex:
+                logger_calendar.warning("Could not update the booking of resource %s: %s", resource.uid, ex)
+                continue
+            # The master rows of the resource and of the owner carry the attendee list of the series
+            for owner_uid in (resource.uid, calendar_user.owner.uid):
+                found: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner_uid, uid)
+                if found is not None and self._mark_resource_accepted(found[1], resource):
+                    found[0].update_event_or_fail(found[1], "keeping a resource booking accepted")
+
+    @staticmethod
+    def _mark_resource_accepted(event: CalEvent, resource: CalResource) -> bool:
+        """Set the resource ACCEPTED in the event's attendee list. Return True if something changed."""
+        for attendee in event.attendees:
+            if attendee.email.lower() == resource.email_key and attendee.status != AttendeeStatus.ACCEPTED:
+                attendee.status = AttendeeStatus.ACCEPTED
+                attendee.rsvp = False
+                return True
+        return False
 
     def process_imip_reply(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:
         """Process an incoming iMIP REPLY. Delegates to ImipProcessor (acts on the calendar owner)."""
@@ -1259,6 +1350,93 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         return total
 
     #
+    # Administration - the caller is a SOGo administrator: no ACL check, every row is shown in full
+    #
+    def admin_list_calendars(self, owner_uid: str) -> list[CalCalendar]:
+        """Calendars owned by owner_uid (not the ones shared with them)."""
+        return [source.calendar for source in self._sources.get_owned(owner_uid)]
+
+    def _admin_require_calendar(self, owner_uid: str, calendar_key: str) -> CalendarSource:
+        """The source of a calendar owned by owner_uid, or ERROR_CALENDAR_NOT_FOUND."""
+        for source in self._sources.get_owned(owner_uid):
+            if source.calendar.key == calendar_key:
+                return source
+        raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+
+    def admin_list_events(self, owner_uid: str, calendar_key: str, start: datetime, end: datetime,
+                          include_deleted: bool = False) -> list[tuple[CalEvent, bool]]:
+        """Stored rows of a calendar overlapping [start, end] with their deleted flag, never masked.
+
+        Rows are not expanded (a series is its master plus its detached occurrences): this is the
+        history of a calendar, e.g. who booked a resource, cancelled and deleted bookings included.
+        """
+        if end <= start:
+            raise RequestException(error=err.ERROR_CALENDAR_INVALID_DATE_RANGE)
+        source: CalendarSource = self._admin_require_calendar(owner_uid, calendar_key)
+        return RepositoryEvent(self._db).find_rows_for_admin(source.calendar.require_key, start, end, include_deleted)
+
+    def admin_delete_event(self, owner_uid: str, calendar_key: str, event_key: str) -> CalEvent:
+        """Soft-delete an event (the whole series, its detached occurrences included) from one calendar.
+
+        Only this calendar's copy is removed: on a resource calendar it frees the slot, the copies of the
+        organizer and of the attendees are left as they are (see admin_remove_resource to also update them).
+        """
+        source: CalendarSource = self._admin_require_calendar(owner_uid, calendar_key)
+        event: CalEvent | None = source.get_event(event_key)
+        if event is None:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+        source.delete_event(event.require_uid)
+        logger_calendar.info("Administrator deleted event uid=%s from calendar %s of %s", event.uid, calendar_key, owner_uid)
+        return event
+
+    def admin_clean(self, owner_uid: str, calendar_key: str | None = None) -> int:
+        """Purge the soft-deleted rows of one calendar of owner_uid, or of all their calendars."""
+        if calendar_key is not None:
+            self._admin_require_calendar(owner_uid, calendar_key)
+            return self.clean(calendar_key=calendar_key)
+        return self.clean(user_uid=owner_uid)
+
+    def admin_remove_resource(self, resource: CalResource, event_key: str) -> tuple[CalEvent, str | None]:
+        """Take a resource off an event: its booking is deleted and it leaves the attendee list of every
+        local copy (organizer and attendees), whose SEQUENCE is increased as for an organizer change.
+
+        event_key is the key of the event in the resource calendar.
+        Returns the event without the resource (the organizer's copy when local) and the uid owning that
+        copy (None when the organizer is not local), so the caller can send the update to the attendees.
+        """
+        calendar, _ = self.ensure_resource_calendar(resource)
+        resource_source: CalendarSource = self._sources.get(calendar)
+        booked: CalEvent | None = resource_source.get_event(event_key)
+        if booked is None:
+            raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+        uid: str = booked.require_uid
+        resource_source.delete_event(uid)
+
+        emails: list[str] = [attendee.email for attendee in booked.attendees if attendee.email.lower() != resource.email_key]
+        organizer_email: str | None = booked.organizer.email if booked.organizer else None
+        result: CalEvent = replace(booked)
+        organizer_uid: str | None = None
+        for email in ([organizer_email] if organizer_email else []) + emails:
+            source: CalendarSource | None = self._sources._resolve_attendee_source(email)  # pylint: disable=protected-access
+            if source is None:
+                continue
+            copy: CalEvent | None = source.get_master_event_by_uid(uid)
+            if copy is None:
+                continue
+            rows: list[CalEvent] = [copy] + RepositoryEvent(self._db).find_detached_occurrences(source.calendar.require_key, uid)
+            for row in rows:
+                row.attendees = [a for a in row.attendees if a.email.lower() != resource.email_key]
+                row.sequence = (row.sequence or 0) + 1
+                source.update_event_or_fail(row, "removing a resource from an event")
+            if email == organizer_email:
+                result, organizer_uid = copy, source.calendar.user_uid
+        if organizer_uid is None:
+            result.attendees = [a for a in result.attendees if a.email.lower() != resource.email_key]
+            result.sequence = (result.sequence or 0) + 1
+        logger_calendar.info("Administrator removed resource %s from event uid=%s", resource.uid, uid)
+        return result, organizer_uid
+
+    #
     # FreeBusy
     #
     def get_freebusy(
@@ -1267,10 +1445,14 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         start: datetime,
         end: datetime,
         prefs: FreeBusyPrefs,
+        resource: CalResource | None = None,
     ) -> list[CalFreeBusyPeriod]:
         """Return merged free/busy periods for target_uid in [start, end].
 
         prefs must be provided by the caller (loaded from user settings).
+        When target_uid is a resource (resource given), its busy periods follow its maximum
+        simultaneous bookings instead (FreeBusyEngine.compute_resource): always free with no limit,
+        busy once the limit is reached.
 
         IMPORTANT - timezone: the off-hours computation (when prefs.busy_off_hours is True)
         uses prefs.timezone, which must be the target user's IANA timezone (SOGO_U_TIMEZONE).
@@ -1281,6 +1463,11 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         if (end - start) > timedelta(days=MAX_FREEBUSY_DAYS):
             raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE)
         try:
+            if resource is not None:
+                if resource.max_bookings == 0:
+                    return []
+                resource_events: list[CalEvent] = self._sources.get_freebusy_events(resource.uid, start, end)
+                return FreeBusyEngine().compute_resource(resource_events, start, end, resource.max_bookings)
             events: list[CalEvent] = self._sources.get_freebusy_events(target_uid, start, end)
             return FreeBusyEngine().compute(events, start, end, prefs)
         except RequestException:

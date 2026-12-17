@@ -172,9 +172,15 @@ def _open_invitation(monkeypatch, is_folder_owned, account_id="0", folder_name="
         def __init__(self, _process_setting):
             pass
 
-        def process_imip(self, calendar_user, ical_bytes, from_email):
+        def process_imip(self, calendar_user, ical_bytes, from_email, resources=None):
             """Record the call."""
+            assert resources == []  # no user source with resources
             processed.append((calendar_user.owner.uid, ical_bytes, from_email))
+
+        @staticmethod
+        def get_imip_attendee_emails(_ical_bytes):
+            """No attendee."""
+            return []
 
     monkeypatch.setattr(interface_module, "ModuleCalendar", FakeModuleCalendar)
     fake_module = FakeModuleMail()
@@ -187,6 +193,7 @@ def _open_invitation(monkeypatch, is_folder_owned, account_id="0", folder_name="
     }
     interface = make_interface(fake_module)
     interface.process_setting = None
+    interface.user_domain_settings = {"USER_SOURCE": {}}
     interface.user = SimpleNamespace(uid="me")
     return interface.get_mail_detail(account_id, folder_name, "42"), processed
 

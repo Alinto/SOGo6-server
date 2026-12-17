@@ -138,3 +138,81 @@ def test_find_resources_skips_ambiguous_address():
     module = ModuleUserSource({"ldap": _us(US_FIELD_KIND="kind")})
     module._get_manager_for_user_source = MagicMock(return_value=client)  # pylint: disable=protected-access
     assert not module.find_resources_by_email(User("alice@acme.org"), ["room1@acme.org"])
+
+
+# ---------- Lookup by uid, listing and search ----------
+
+_ROOM = {"uid": ["room1"], "cn": ["Room 1"], "mail": ["room1@acme.org"], "kind": ["location"], "nb": ["2"],
+         "description": ["2nd floor"]}
+_BOB = {"uid": ["bob"], "cn": ["Bob"], "mail": ["bob@acme.org"]}
+
+
+def test_find_resources_by_uid():
+    module, client = _module_with_records({"room1": _ROOM, "bob": _BOB})
+
+    found = module.find_resources_by_uid(User("alice@acme.org"), ["room1", "bob", "nobody"])
+
+    assert list(found) == ["room1"]
+    assert (found["room1"].email, found["room1"].max_bookings) == ("room1@acme.org", 2)
+    condition = client.get_user_info.call_args_list[0].args[1]
+    assert (condition.param_name, condition.param_value) == ("uid", client.get_user_info.call_args_list[0].args[0])
+
+
+def test_find_resources_by_uid_without_resource_source():
+    module, client = _module_with_records({"room1": _ROOM}, US_HAS_RESOURCE=False)
+    assert not module.find_resources_by_uid(User("alice@acme.org"), ["room1"])
+    client.get_user_info.assert_not_called()
+
+
+def _searching_module(records: list[dict], **settings) -> tuple[ModuleUserSource, MagicMock]:
+    client = MagicMock()
+    client.search_user.side_effect = lambda *args, **kwargs: iter([{"total": None}, *records])
+    module = ModuleUserSource({"ldap": _us(**{"US_FIELD_KIND": "kind", "US_RESOURCE_MULTIBOOKING": "nb", **settings})})
+    module._get_manager_for_user_source = MagicMock(return_value=client)  # pylint: disable=protected-access
+    return module, client
+
+
+def test_list_all_resources_keeps_resources_only():
+    module, client = _searching_module([_BOB, _ROOM, {"uid": ["beamer"], "cn": ["beamer"], "mail": ["b@acme.org"],
+                                                      "kind": ["thing"]}])
+
+    resources = module.list_all_resources(User("", domain="acme.org"))
+
+    assert [r.uid for r in resources] == ["beamer", "room1"]          # sorted by name, Bob left out
+    condition = client.search_user.call_args.args[1]
+    assert {c.param_value for c in condition.conditions} == {"location", "thing", "resource", "calendarResource"}
+
+
+def test_list_all_resources_skips_source_that_cannot_tell_resources():
+    module, client = _searching_module([_ROOM], US_TYPE="db", US_FIELD_KIND="")
+    assert not module.list_all_resources(User("", domain="acme.org"))
+    client.search_user.assert_not_called()
+
+
+def test_search_resources():
+    module, client = _searching_module([_ROOM, _BOB], US_RESOURCE_SEARCH=["cn", "description"],
+                                       US_RESOURCE_EXTRA_INFO="Description")
+
+    found = module.search_resources("floor", User("alice@acme.org"), limit=10)
+
+    assert found == [{"us_uid": "ldap", "uid": "room1", "name": "Room 1", "email": "room1@acme.org",
+                      "description": "2nd floor", "kind": "location", "max_bookings": 2}]
+    text_condition = client.search_user.call_args.args[1].conditions[1]
+    assert [(c.param_name, c.pattern) for c in text_condition.conditions] == [("cn", "*floor*"), ("description", "*floor*")]
+
+
+def test_search_resources_without_search_fields_uses_uid_name_and_mail():
+    module, client = _searching_module([_ROOM], US_TYPE="db")
+    module.search_resources("roo", User("alice@acme.org"))
+    text_condition = client.search_user.call_args.args[1].conditions[1]
+    assert [(c.param_name, c.pattern) for c in text_condition.conditions] == [
+        ("uid", "%roo%"), ("cn", "%roo%"), ("mail", "%roo%")]
+
+
+def test_search_resources_respects_the_limit_and_skips_sources_without_resources():
+    module, client = _searching_module([_ROOM, _ROOM])
+    assert len(module.search_resources("", User("alice@acme.org"), limit=1)) == 1
+    module_off, client_off = _searching_module([_ROOM], US_HAS_RESOURCE=False)
+    assert not module_off.search_resources("", User("alice@acme.org"))
+    client_off.search_user.assert_not_called()
+    assert client.search_user.call_count == 1

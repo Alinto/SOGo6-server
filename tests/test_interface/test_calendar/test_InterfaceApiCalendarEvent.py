@@ -408,3 +408,84 @@ def test_domain_without_resources_queries_no_user_source():
     inter.create_event("cal-key", dict(_RESOURCE_BODY))
     inter._user_source_module.find_resources_by_email.assert_not_called()
     assert module.create_event.call_args.kwargs["resources"] == []
+
+
+def test_accepting_an_invitation_books_its_resources():
+    from app.module.calendar.model.CalAttendee import CalAttendee  # pylint: disable=import-outside-toplevel
+    module = MagicMock()
+    module.get_event.return_value = _make_event(attendees=[CalAttendee(email="Room1@example.com"),
+                                                           CalAttendee(email="user@example.com")])
+    module.set_attendance_status.return_value = _make_event()
+    inter = _resource_interface(module)
+    with patch.object(inter, "_send_imip"):
+        response, _ = inter.set_attendance_status("evt-key", {"status": "accepted", "sequence": 0, "force": True})
+
+    assert response["error_code"] == "S000000"
+    kwargs = module.set_attendance_status.call_args.kwargs
+    assert kwargs["force"] is True
+    assert [r.uid for r in kwargs["resources"]] == ["room1"]
+    inter._user_module.create_user_profile.assert_called_once()
+
+
+def test_declining_an_invitation_queries_no_resource():
+    module = MagicMock()
+    module.set_attendance_status.return_value = _make_event()
+    inter = _resource_interface(module)
+    with patch.object(inter, "_send_imip"):
+        inter.set_attendance_status("evt-key", {"status": "declined", "sequence": 0})
+    inter._user_source_module.find_resources_by_email.assert_not_called()
+    assert module.set_attendance_status.call_args.kwargs["resources"] == []
+
+
+def test_accepting_with_a_busy_resource_returns_conflicts_and_sends_no_reply():
+    from app.module.calendar.booking.ResourceBookingException import ResourceBookingException  # pylint: disable=import-outside-toplevel
+    module = MagicMock()
+    module.get_event.return_value = _make_event()
+    module.set_attendance_status.side_effect = ResourceBookingException(err.ERROR_CALENDAR_RESOURCE_BUSY, [])
+    inter = _resource_interface(module)
+    with patch.object(inter, "_send_imip") as send:
+        response, status = inter.set_attendance_status("evt-key", {"status": "accepted", "sequence": 0})
+    assert (response["error_code"], status) == ("S000634", 409)
+    assert response["conflicts"] == []
+    send.assert_not_called()
+
+
+def test_freebusy_of_a_resource_uses_its_bookings():
+    from app.module.auth.model.UserSourceResource import UserSourceResource  # pylint: disable=import-outside-toplevel
+    module = MagicMock()
+    module.get_freebusy.return_value = []
+    inter = _build_interface(module)
+    inter._user_source_module.has_resource_source.return_value = True
+    inter._user_source_module.find_resources_by_uid.return_value = {
+        "room1": UserSourceResource(uid="room1", email="room1@example.com", cn="Room 1", source_id="ldap", max_bookings=2)}
+    inter._load_freebusy_prefs = MagicMock()
+
+    inter._compute_freebusy(["room1", "bob"], _dt(2026, 3, 1, 0), _dt(2026, 3, 2, 0))
+
+    by_uid = {call.args[0]: call.kwargs.get("resource") for call in module.get_freebusy.call_args_list}
+    assert by_uid["room1"].max_bookings == 2
+    assert by_uid["bob"] is None
+    inter._load_freebusy_prefs.assert_called_once_with("bob")
+
+
+def test_freebusy_finds_a_resource_by_its_address():
+    """The event form asks for its attendees by address: a resource uid differing from it is still found."""
+    from app.module.auth.model.UserSourceResource import UserSourceResource  # pylint: disable=import-outside-toplevel
+    module = MagicMock()
+    module.get_freebusy.return_value = []
+    inter = _build_interface(module)
+    inter._user_source_module.has_resource_source.return_value = True
+    inter._user_source_module.find_resources_by_uid.return_value = {}
+    inter._user_source_module.find_resources_by_email.return_value = {
+        "room1@example.com": UserSourceResource(uid="room1", email="room1@example.com", cn="Room 1",
+                                                source_id="ldap", max_bookings=1)}
+    inter._load_freebusy_prefs = MagicMock()
+
+    periods = inter._compute_freebusy(["Room1@example.com", "bob@example.com"], _dt(2026, 3, 1, 0), _dt(2026, 3, 2, 0))
+
+    inter._user_source_module.find_resources_by_email.assert_called_once_with(
+        inter.user, ["Room1@example.com", "bob@example.com"])
+    by_target = {call.args[0]: call.kwargs.get("resource") for call in module.get_freebusy.call_args_list}
+    assert by_target["Room1@example.com"].uid == "room1"
+    assert by_target["bob@example.com"] is None
+    assert set(periods) == {"Room1@example.com", "bob@example.com"}

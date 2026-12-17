@@ -130,6 +130,50 @@ class FreeBusyEngine:
 
         return periods
 
+    def compute_resource(
+        self,
+        events: list[CalEvent],
+        start: datetime,
+        end: datetime,
+        max_bookings: int,
+    ) -> list[CalFreeBusyPeriod]:
+        """Return the busy periods of a resource, from its maximum simultaneous bookings (SOGo 5 rules).
+
+        - max_bookings = 0: no limit, the resource is always free;
+        - max_bookings > 0: busy only where max_bookings bookings overlap (it cannot take one more);
+        - max_bookings < 0: busy from the first booking.
+        Bookings counted are the ones holding a slot: cancelled and transparent events are left out.
+        Titles are never given: who booked a resource and for what is not shown.
+        """
+        if max_bookings == 0:
+            return []
+        threshold: int = 1 if max_bookings < 0 else max_bookings
+        points: list[tuple[datetime, int]] = []
+        for event in events:
+            if event.status == EventStatus.CANCELLED or event.show_as == ShowAs.FREE:
+                continue
+            clipped_start = max(event.require_date_start, start)
+            clipped_end = min(event.require_date_end, end)
+            if clipped_start >= clipped_end:
+                continue
+            points.append((clipped_start, 1))
+            points.append((clipped_end, -1))
+        # At the same instant a booking ending frees its place before the next one starts
+        points.sort(key=lambda point: (point[0], point[1]))
+
+        periods: list[CalFreeBusyPeriod] = []
+        current: int = 0
+        busy_since: datetime | None = None
+        for instant, delta in points:
+            current += delta
+            if current >= threshold and busy_since is None:
+                busy_since = instant
+            elif current < threshold and busy_since is not None:
+                if busy_since < instant:
+                    periods.append(CalFreeBusyPeriod(busy_since, instant, FreeBusyType.BUSY))
+                busy_since = None
+        return self._merge(periods)
+
     @staticmethod
     def _merge(periods: list[CalFreeBusyPeriod]) -> list[CalFreeBusyPeriod]:
         """Merge overlapping or adjacent periods of the same type, sort by date_start."""

@@ -51,6 +51,9 @@ if TYPE_CHECKING:
 
     from app.utils.api.paginate_sort_filter import CollectionPaginateArgs, CustomPaginateResponse
 
+#Most resources a resource search returns, all user sources together
+RESOURCE_SEARCH_MAX = 1000
+
 
 class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """Interface for all contact operations (address books and contacts)."""
@@ -196,6 +199,27 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             return len(users), *create_api_base_response({"users": page})
         except RequestException as ex:
             logger_api.error("get_shared_addressbook_users failed for user %s: %s", self.user.uid, ex)
+            return 0, *create_api_base_response(None, ex.error)
+
+    def search_resources(self, collection_param: CollectionPaginateArgs, search: str | None = None) -> CustomPaginateResponse:
+        """Search the resources (rooms, equipment...) the user can invite to an event.
+
+        Only the user sources of the domain with US_HAS_RESOURCE are searched, on their US_RESOURCE_SEARCH
+        fields; users are never returned (the address book search is unchanged). Each resource carries its
+        name, address and description (US_RESOURCE_EXTRA_INFO). Sorted by name, paginated: the total count
+        goes to the X-Pagination header.
+
+        :return: A tuple (total_count, API response dict, status code).
+        """
+        try:
+            # Every user source is read up to the cap, so the results can be sorted and counted together
+            resources: list[dict] = self._user_source_module.search_resources((search or "").strip(), self.user,
+                                                                              limit=RESOURCE_SEARCH_MAX)
+            resources.sort(key=lambda r: (str(r["name"]).casefold(), str(r["email"]).casefold()))
+            page: list[dict] = resources[collection_param.first_item:collection_param.last_item + 1]
+            return len(resources), *create_api_base_response({"resources": page})
+        except RequestException as ex:
+            logger_api.error("search_resources failed for user %s: %s", self.user.uid, ex)
             return 0, *create_api_base_response(None, ex.error)
 
     def get_shared_addressbooks_of(self, account_id: str) -> tuple[dict[str, Any], int]:

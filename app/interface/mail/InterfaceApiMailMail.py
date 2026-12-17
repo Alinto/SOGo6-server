@@ -8,6 +8,8 @@ from http import HTTPStatus
 
 from app.utils.exceptions import RequestException
 from app.module.mail.ModuleMail import ModuleMail
+from app.interface.calendar.calendarResources import find_calendar_resources
+from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
@@ -19,6 +21,7 @@ from app.utils import constants as cs
 if TYPE_CHECKING:
     from app.auth.User import User
     from app.config.settings.ProcessSetting import ProcessSetting
+    from app.module.calendar.model.CalResource import CalResource
     from app.utils.api.paginate_sort_filter import CollectionPaginateArgs
 
 
@@ -112,8 +115,14 @@ class InterfaceApiMailMail:
             if not self.mail_module.is_folder_owned(account_id, folder_name):
                 return
             calendar: ModuleCalendar = ModuleCalendar(self.process_setting)
+            user_sources: ModuleUserSource = ModuleUserSource.init_from_domain_settings(self.user_domain_settings)
             for ics in ics_payloads:
-                calendar.process_imip(calendar_user, ics.encode(), from_email)
+                ical_bytes: bytes = ics.encode()
+                # Resources holding the event follow the organizer's updates and cancellations
+                resources: list[CalResource] = find_calendar_resources(
+                    user_sources, self.user, ModuleCalendar.get_imip_attendee_emails(ical_bytes),
+                ) if user_sources.has_resource_source() else []
+                calendar.process_imip(calendar_user, ical_bytes, from_email, resources=resources)
         except Exception:  # pylint: disable=broad-exception-caught
             logger_api.exception("Inbound iMIP processing failed for an opened mail")
 
