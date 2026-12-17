@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from app.manager.dav.protocol.model.DavProps import DavProps
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
     from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
-    from app.module.calendar.EventLock import EventLock
+    from app.manager.cache.CacheLock import CacheLock
 
 
 class DavCalendarObjectResource(DavResource):
@@ -215,7 +215,7 @@ class DavCalendarObjectResource(DavResource):
     def has_content(self) -> bool:
         return True
 
-    def lock(self) -> EventLock:
+    def lock(self) -> CacheLock:
         """Return the lock of the event of the object (see InterfaceDavCalendar.lock_event)."""
         return self._calendar_interface.lock_event(calendar_name=self._calendar_name, object_name=self._object_name)
 

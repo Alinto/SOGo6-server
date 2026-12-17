@@ -11,6 +11,7 @@ from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavRequest import DavRequest
 from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.manager.dav.protocol.model.DavProps import DavProps
@@ -105,9 +106,9 @@ def test_check_conditions(headers, etag, met):
 # ========== Tests for the lock of a write ==========
 
 
-def test_write_lock_of_a_calendar_object():
-    """A calendar object is written under the lock of its event, whose copies the answers of its attendees write too;
-    another resource under none."""
+def test_write_lock():
+    """A calendar object is written under the lock of its event, whose copies the answers of its attendees write too,
+    an address object under the lock of its contact or list; another resource under none."""
     account = DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/")
     interface = SimpleNamespace(lock_event=lambda calendar_name, object_name: ("lock", calendar_name, object_name))
     calendar_object = DavCalendarObjectResource(
@@ -121,4 +122,15 @@ def test_write_lock_of_a_calendar_object():
         account=account, name="personal", properties=DavProps(values={}), calendar_interface=interface
     )
     assert DavHandler._write_lock(calendar_object) == ("lock", "personal", "e.ics")
+    contacts = SimpleNamespace(
+        lock_contact=lambda addressbook_name, object_name: ("lock", addressbook_name, object_name)
+    )
+    address_object = DavAddressObjectResource(
+        account=account,
+        addressbook_name="personal",
+        object_name="u1.vcf",
+        properties=DavProps(values={}),
+        contact_interface=contacts,
+    )
+    assert DavHandler._write_lock(address_object) == ("lock", "personal", "u1.vcf")
     assert DavHandler._write_lock(calendar) is None

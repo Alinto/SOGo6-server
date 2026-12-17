@@ -5,7 +5,8 @@ import dataclasses
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from app.module.calendar.EventLock import EventLock
+from app.manager.cache.CacheLock import CacheLock
+from app.module.calendar.CalendarConst import CALENDAR_EVENT_LOCK_PREFIX
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
@@ -35,8 +36,8 @@ class ImipProcessor:
     """
 
     def __init__(self, sources: CalendarSources, cache: ClientRedis | None = None) -> None:
-        """``cache`` holds the lock of an event (see EventLock), its copies written one message at a time: none
-        without cache."""
+        """``cache`` holds the lock of an event (see CALENDAR_EVENT_LOCK_PREFIX), its copies written one message at a
+        time: none without cache."""
         self._sources = sources
         self._cache: ClientRedis | None = cache
 
@@ -108,7 +109,7 @@ class ImipProcessor:
         process_reply), under the lock of the event: the answers of the other attendees are written into the same
         copies."""
         message: ImipMessage = self._parse_and_validate(ical_bytes, method)
-        with EventLock(self._cache, message.event.require_uid):
+        with CacheLock(self._cache, CALENDAR_EVENT_LOCK_PREFIX + message.event.require_uid):
             return self._apply_answer_to(owner=owner, message=message, from_email=from_email, method=method)
 
     def _apply_answer_to(
@@ -230,7 +231,7 @@ class ImipProcessor:
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.REQUEST)
         # The answers of the other attendees are written into the same copy
-        with EventLock(self._cache, message.event.require_uid):
+        with CacheLock(self._cache, CALENDAR_EVENT_LOCK_PREFIX + message.event.require_uid):
             event: CalEvent = self._apply_request(owner=owner, event=message.event, from_email=from_email)
             if event.accepts_revision(message.event.sequence):
                 for occurrence in message.occurrences:
@@ -354,7 +355,7 @@ class ImipProcessor:
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.DECLINECOUNTER)
         # The answer kept is written into the copies of the event, as the answers of the other attendees
-        with EventLock(self._cache, message.event.require_uid):
+        with CacheLock(self._cache, CALENDAR_EVENT_LOCK_PREFIX + message.event.require_uid):
             result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(
                 owner.uid, message.event.require_uid
             )

@@ -32,8 +32,7 @@ from app.manager.dav.protocol.model.DavScheduleRecipient import DavScheduleRecip
 from app.manager.dav.protocol.model.DavScheduleResponse import DavScheduleResponse
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.auth.ModuleUserSource import ModuleUserSource
-from app.module.calendar.CalendarConst import MAX_FREEBUSY_DAYS
-from app.module.calendar.EventLock import EventLock
+from app.module.calendar.CalendarConst import CALENDAR_EVENT_LOCK_PREFIX, MAX_FREEBUSY_DAYS
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
@@ -454,11 +453,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         path, or None for an unknown event (see get_all_events)."""
         return self.get_all_events(calendar_name=calendar_name, object_names=[object_name]).get(object_name)
 
-    def lock_event(self, calendar_name: str, object_name: str) -> EventLock:
-        """Return the lock of an event found in the request (see EventLock), held while a client reads it again,
-        checks its entity tag and writes it: the answers of its attendees write its copies too."""
+    def lock_event(self, calendar_name: str, object_name: str) -> CacheLock:
+        """Return the lock of an event found in the request, by its UID (see CALENDAR_EVENT_LOCK_PREFIX), held while a
+        client reads it again, checks its entity tag and writes it: the answers of its attendees write its copies
+        too."""
         events: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
-        return EventLock(self._cache, events[0].require_uid)
+        return CacheLock(self._cache, CALENDAR_EVENT_LOCK_PREFIX + events[0].require_uid)
 
     def get_event_ics(self, calendar_name: str, object_name: str, object_url: str | None = None) -> str:
         """Return an event found by get_all_events or get_event in the request, as a VCALENDAR holding its

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
-    from app.module.calendar.EventLock import EventLock
+    from app.manager.cache.CacheLock import CacheLock
 
 
 class DavDeleteHandler(DavHandler):
@@ -32,7 +32,7 @@ class DavDeleteHandler(DavHandler):
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
         if self.method not in resource.methods():
             return self._not_allowed(resource)
-        lock: EventLock | None = self._write_lock(resource)
+        lock: CacheLock | None = self._write_lock(resource)
         if lock is None:
             self._delete(request=request, resource=resource)
         else:

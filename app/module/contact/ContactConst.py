@@ -12,6 +12,9 @@ DEFAULT_ADDRESSBOOK_NAME: str = "Personal contacts"
 
 # Extension of the name of a contact or a list in its address book, after its UID when no client named it
 CONTACT_OBJECT_EXTENSION: str = ".vcf"
+# Prefix of the key of the lock of a contact or a list, followed by its key (see CacheLock): the writes of a DAV client
+# checking its entity tag hold it.
+CONTACT_LOCK_PREFIX: str = "contact_lock:"
 # Entries of a directory read at most when it is listed whole, and the number of seconds the revision given to a
 # directory lasts: a directory keeps none, its entries are read again once this time is over
 DIRECTORY_LISTING_LIMIT: int = 1000

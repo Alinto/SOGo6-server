@@ -6,12 +6,14 @@ from typing import TYPE_CHECKING
 
 from app.config.settings.DomainSettings import CalendarContactSettings, CalendarContactSettingsObj
 from app.factory.share.shareContact import RIGHT_VIEW
+from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.DavLayout import DavLayout
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import DAV_CURRENT_USER_PRIVILEGE_SET, DAV_DISPLAYNAME
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.contact.ContactConst import (
+    CONTACT_LOCK_PREFIX,
     CONTACT_OBJECT_EXTENSION,
     DIRECTORY_LISTING_LIMIT,
     DIRECTORY_REVISION_SECONDS,
@@ -82,6 +84,7 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
         """
         self.user: User = user
         self.module: ModuleContact = ModuleContact(process_setting, cache=cache)
+        self._cache: ClientRedis = cache
         self._serves: bool = CalendarContactSettingsObj(
             user_domain_settings[CalendarContactSettings.subparent]
         ).SOGO_D_CARDAV_ENABLED
@@ -282,6 +285,12 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
         written: CardContact | CardList = self._read_vcard(addressbook_name=addressbook_name, body=body)
         written.object_name = object_name
         self._write(book=book, written=written)
+
+    def lock_contact(self, addressbook_name: str, object_name: str) -> CacheLock:
+        """Return the lock of a contact or a list found in the request, by its key (see CONTACT_LOCK_PREFIX), held
+        while a client reads it again, checks its entity tag and writes it."""
+        found: CardContact | CardList = self._found_contact(addressbook_name=addressbook_name, object_name=object_name)
+        return CacheLock(self._cache, CONTACT_LOCK_PREFIX + found.require_key)
 
     def update_contact(self, addressbook_name: str, object_name: str, body: str) -> None:
         """

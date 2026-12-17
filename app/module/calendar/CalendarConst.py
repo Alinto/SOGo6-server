@@ -46,6 +46,10 @@ MAX_EVENT_ICS_BYTES: int = 1024 * 1024
 # Maximum number of modified occurrences in such a calendar object: each one is a write of the calendar module.
 MAX_EVENT_ICS_OCCURRENCES: int = 500
 
+# Prefix of the key of the lock of an event, followed by its UID (see CacheLock): the answers of its attendees, written
+# into its copies in every calendar, and the writes of a DAV client checking its entity tag hold it.
+CALENDAR_EVENT_LOCK_PREFIX: str = "calendar_event_lock:"
+
 # Maximum number of files stored for an event, its series included (DAV max-attachments-per-resource, RFC 8607).
 MAX_EVENT_FILES: int = 20
 

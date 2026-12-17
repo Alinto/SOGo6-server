@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from http import HTTPStatus
 
 from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.manager.dav.protocol.DavProtocolConst import CALDAV_SCHEDULE_TAG, DAV_GETETAG
 from app.manager.dav.protocol.model.DavText import DavText
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
-    from app.module.calendar.EventLock import EventLock
+    from app.manager.cache.CacheLock import CacheLock
 
 
 class DavHandler(ABC):
@@ -62,11 +63,12 @@ class DavHandler(ABC):
         )
 
     @staticmethod
-    def _write_lock(resource: DavResource) -> EventLock | None:
+    def _write_lock(resource: DavResource) -> CacheLock | None:
         """Return the lock held while a resource is read again, its conditions checked and it is written or deleted,
-        so that no write of another request comes between the check and this one: the lock of the event of a calendar
-        object, whose copies the answers of its attendees write too (see EventLock); None for another resource."""
-        if isinstance(resource, DavCalendarObjectResource):
+        so that no write of another request comes between the check and this one (see CacheLock): the lock of the
+        event of a calendar object, whose copies the answers of its attendees write too, or of the contact or the list
+        of an address object; None for another resource."""
+        if isinstance(resource, (DavCalendarObjectResource, DavAddressObjectResource)):
             return resource.lock()
         return None
 

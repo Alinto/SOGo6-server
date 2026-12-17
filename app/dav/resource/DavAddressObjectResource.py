@@ -31,6 +31,7 @@ from app.utils.exceptions import BugException, RequestException
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
     from app.interface.contact.InterfaceDavContact import InterfaceDavContact
+    from app.manager.cache.CacheLock import CacheLock
     from app.manager.dav.protocol.model.AddressDataRequest import AddressDataRequest
     from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
@@ -106,6 +107,12 @@ class DavAddressObjectResource(DavResource):
             raise DavPrivilegeException(
                 error=ex.error, href=DavHref(path=self.path), privilege=DAV_WRITE_CONTENT
             ) from ex
+
+    def lock(self) -> CacheLock:
+        """Return the lock of the contact or the list of the object (see InterfaceDavContact.lock_contact)."""
+        return self._contact_interface.lock_contact(
+            addressbook_name=self._addressbook_name, object_name=self._object_name
+        )
 
     def delete(self, reply: bool = True) -> None:
         """Delete the contact or the list (see InterfaceDavContact.delete_contact). ``reply`` concerns the invitations

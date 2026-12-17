@@ -4,10 +4,11 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
+from app.manager.cache.CacheLock import CacheLock
 from app.module.calendar.CalendarConst import (
     IMPORT_REMOVES_ATTENDEES, IMPORT_REWRITES_OWNERSHIP, MAX_EVENT_FETCH_DAYS, MAX_FREEBUSY_DAYS,
     MAX_IMPORT_ICS_BYTES, MAX_TASK_FETCH_DAYS, PUBLIC_SUBSCRIPTION_REFRESH, SHARE_TOKEN_LENGTH,
-    DEFAULT_CALENDAR_NAME
+    DEFAULT_CALENDAR_NAME, CALENDAR_EVENT_LOCK_PREFIX
 )
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
@@ -21,7 +22,6 @@ from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareCalendar import ShareCalendar
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
-from app.module.calendar.EventLock import EventLock
 from app.module.calendar.file.EventFileProcessor import EventFileProcessor
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
@@ -668,7 +668,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         _, answered = self._sources.require_event(calendar_user.owner.uid, event_key)
         # The answers to an event are written into its copies in every calendar: two written at once would lose one,
         # each copy is read again under the lock of the event
-        with EventLock(self._cache, answered.require_uid):
+        with CacheLock(self._cache, CALENDAR_EVENT_LOCK_PREFIX + answered.require_uid):
             source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
             self._acl.check_permission(
                 self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND, event=event

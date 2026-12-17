@@ -521,3 +521,35 @@ def test_apple_reads_and_writes_its_birthday_without_year(interface_class):
     generic.module.contacts.append(replace(written, key="ct-9"))
     generic.get_contact("personal", "new.vcf")
     assert "BDAY:--03-15" in generic.get_contact_vcard("personal", "new.vcf", "3.0")
+
+
+# ========== Tests for the lock of an object ==========
+
+
+class _FakeCache:
+    def __init__(self):
+        self.keys = {}
+
+    def set(self, key, value, ttl, nx=False):
+        if nx and key in self.keys:
+            return False
+        self.keys[key] = value
+        return True
+
+    def get(self, key, expected_type):
+        return self.keys.get(key)
+
+    def delete(self, *keys):
+        for key in keys:
+            self.keys.pop(key, None)
+
+
+@pytest.mark.parametrize("object_name, key", [("card-2.vcf", "ct-2"), ("l1.vcf", "lst-1")])
+def test_lock_of_a_contact_or_a_list_by_its_key(object_name, key):
+    """A contact or a list is locked by its key, the one the REST API writes it by, whatever its name in the path."""
+    interface = _interface()
+    interface._cache = _FakeCache()
+    interface.get_contact("personal", object_name)
+    with interface.lock_contact(addressbook_name="personal", object_name=object_name):
+        assert set(interface._cache.keys) == {"contact_lock:" + key}
+    assert not interface._cache.keys
