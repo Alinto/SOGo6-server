@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
 from icalendar import Calendar, Parameters, vDatetime
+from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
 
 from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
 from app.module.calendar.model.enums.ComponentType import ComponentType
@@ -37,7 +38,7 @@ from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalEventDeserializer import CalEventDeserializer
 from app.module.calendar.serializer.CalEventFileDeserializerIcal import CalEventFileDeserializerIcal
-from app.utils.datetime.DateTimeUtils import anchor_to_utc, to_utc
+from app.utils.datetime.DateTimeUtils import anchor_to_utc, iana_tz_names, to_utc
 from app.utils.errors import ERROR_CALENDAR_ICS_PARSE_FAILED
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
@@ -263,9 +264,19 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         if prop is None:
             return None, False, None
         dt = prop.dt
-        tzid: str | None = prop.params.get("TZID")
+        tzid: str | None = CalEventDeserializerIcal._iana_timezone(prop.params.get("TZID"))
         all_day = isinstance(dt, date) and not isinstance(dt, datetime)
         return anchor_to_utc(dt, self._floating_timezone(component)), all_day, tzid
+
+    @staticmethod
+    def _iana_timezone(tzid: str | None) -> str | None:
+        """Return the IANA name of the TZID of a date, in which its series is computed and its floating dates read: the
+        one of a Windows time zone, as Outlook and Exchange name them ("Romance Standard Time" for Europe/Paris), by the
+        table of the library (CLDR). Another TZID is kept, an IANA one included: UTC stays UTC, which Windows names
+        Etc/UTC."""
+        if tzid is None or tzid in iana_tz_names():
+            return tzid
+        return WINDOWS_TO_OLSON.get(tzid, tzid)
 
     @staticmethod
     def _parse_utc_prop(component: Any, name: str) -> datetime | None:
@@ -280,7 +291,9 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         if self._default_timezone is None:
             return None
         dtstart: Any = component.get("dtstart")
-        tzid: str | None = dtstart.params.get("TZID") if dtstart is not None else None
+        tzid: str | None = (
+            CalEventDeserializerIcal._iana_timezone(dtstart.params.get("TZID")) if dtstart is not None else None
+        )
         return tzid or self._default_timezone
 
     # Field extractors

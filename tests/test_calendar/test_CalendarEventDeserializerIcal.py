@@ -675,6 +675,48 @@ def test_default_timezone_utc_properties():
     )
 
 
+# ========== Tests for the Windows time zones ==========
+
+# As Outlook writes Europe/Paris, under its Windows name
+OUTLOOK_TIMEZONE = [
+    "BEGIN:VTIMEZONE", "TZID:Romance Standard Time",
+    "BEGIN:STANDARD", "DTSTART:16010101T030000", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100",
+    "RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10", "END:STANDARD",
+    "BEGIN:DAYLIGHT", "DTSTART:16010101T020000", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200",
+    "RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3", "END:DAYLIGHT",
+    "END:VTIMEZONE",
+]
+
+
+def _outlook_ics(*lines):
+    content = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:Microsoft Exchange Server 2010", *OUTLOOK_TIMEZONE,
+               "BEGIN:VEVENT", "UID:outlook@test.com", "DTSTAMP:20261201T080000Z", *lines, "END:VEVENT",
+               "END:VCALENDAR", ""]
+    return "\r\n".join(content)
+
+
+def test_windows_timezone_read_as_iana(deserializer):
+    """Outlook names its time zones as Windows does: the event takes the IANA one, in which its series is computed
+    (RFC 5545 section 3.3.10), instead of a name read as UTC."""
+    event = deserializer.deserialize(
+        _outlook_ics("DTSTART;TZID=Romance Standard Time:20261210T100000", "RRULE:FREQ=WEEKLY")
+    )
+    assert (event.date_start, event.timezone) == (_utc(2026, 12, 10, 9), "Europe/Paris")
+
+
+def test_windows_timezone_of_the_floating_dates():
+    event = CalEventDeserializerIcal(default_timezone="UTC").deserialize(
+        _outlook_ics("DTSTART;TZID=Romance Standard Time:20261210T100000", "RRULE:FREQ=DAILY;UNTIL=20261220T100000")
+    )
+    assert event.recurrence_rule.until == _utc(2026, 12, 20, 9)
+
+
+def test_iana_timezone_kept(deserializer):
+    """A TZID already IANA is kept, UTC included, which Windows names Etc/UTC."""
+    event = deserializer.deserialize(_component_ics("VEVENT", "DTSTART;TZID=UTC:20261210T100000"))
+    assert event.timezone == "UTC"
+
+
 # ========== Tests for the dates of a VTODO ==========
 
 @pytest.mark.parametrize(
