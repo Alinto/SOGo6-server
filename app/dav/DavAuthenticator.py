@@ -3,13 +3,15 @@ from typing import TYPE_CHECKING
 
 from base64 import b64decode
 
-from app.auth.User import User, UserAnonymous
+from app.auth.User import ModuleAccess, User, UserAnonymous
 from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
 from app.config.settings.DomainSettings import (
     AuthSettings,
     AuthSettingsObj,
     CalendarContactSettings,
     CalendarContactSettingsObj,
+    UserModuleSettings,
+    UserModuleSettingsObj,
 )
 from app.config.settings.SystemSettings import SystemSettings, SystemSettingsObj
 from app.dav.DavConst import DAV_LOGIN_FORBIDDEN_CHARS
@@ -128,7 +130,13 @@ class DavAuthenticator:
             process_settings=self._process_settings,
             system_settings=system_settings,
             user_domain_settings=user_domain_settings,
-            account=DavAccount(user=user_found, alias=account_alias, root=request.root, origin=request.origin),
+            account=DavAccount(
+                user=user_found,
+                alias=account_alias,
+                root=request.root,
+                origin=request.origin,
+                access=DavAuthenticator._access(user=user_found, user_domain_settings=user_domain_settings),
+            ),
             cache=cache,
             client=DavClient.from_user_agent(request.headers.get("user-agent", "")),
         )
@@ -234,6 +242,19 @@ class DavAuthenticator:
         raise these refusals without error code, a 500 that clients do not take for a wrong login."""
         if not system_settings.is_login_domain_allowed(login):
             raise RequestException(error=err.ERROR_LOGIN_FAILED)
+
+    @staticmethod
+    def _access(user: User, user_domain_settings: dict) -> ModuleAccess:
+        """Return the access of a user to the modules, as the REST API checks it: the modules its domain gives it
+        (SOGO_D_MODULE_ACCESS, named as the attributes of ModuleAccess) that its user source does not refuse it
+        (US_MODULE_ACCESS, read in user.access by the user source or kept by DavLoginCache)."""
+        allowed: list[str] = UserModuleSettingsObj(
+            user_domain_settings.get(UserModuleSettings.subparent, {})
+        ).SOGO_D_MODULE_ACCESS
+        access: ModuleAccess = ModuleAccess()
+        for module in list(vars(access)):
+            setattr(access, module, module in allowed and getattr(user.access, module, True))
+        return access
 
     @staticmethod
     def _password_login_allowed(auth_settings: AuthSettingsObj) -> bool:

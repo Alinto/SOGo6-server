@@ -1,10 +1,11 @@
 """Unit tests for the resources of the DAV tree: properties and members."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
-from app.auth.User import User
+from app.auth.User import ModuleAccess, User
 from app.dav.resource import DavCalendarObjectResource as object_resource_module
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContent import DavContent
@@ -218,6 +219,36 @@ def test_principal_without_scheduling_no_urls():
     properties = DavPrincipalResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface()).properties()
     assert DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-outbox-URL") not in properties
     assert DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-inbox-URL") not in properties
+
+
+def _access(calendar=True, contact=True):
+    access = ModuleAccess()
+    access.calendar, access.contact = calendar, contact
+    return access
+
+
+def test_principal_without_the_calendar_module():
+    """A user refused the calendar module (SOGO_D_MODULE_ACCESS, US_MODULE_ACCESS) is given neither the home of the
+    calendars nor the scheduling collections."""
+    interface = FakeCalendarInterface()
+    interface.scheduling = True
+    account = replace(ACCOUNT, access=_access(calendar=False))
+    principal = DavPrincipalResource(account=account, calendar_interface=interface)
+    properties = principal.properties()
+    assert not {
+        DavName(namespace="urn:ietf:params:xml:ns:caldav", name="calendar-home-set"),
+        DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-outbox-URL"),
+        DavName(namespace="urn:ietf:params:xml:ns:caldav", name="schedule-inbox-URL"),
+    } & set(properties)
+    assert properties[ADDRESSBOOK_HOME_SET] == DavHrefs(hrefs=(DavHref(path=PRINCIPAL + "Contacts/"),))
+    assert [child.path for child in principal.children()] == [PRINCIPAL + "Contacts/"]
+
+
+def test_principal_without_the_contact_module():
+    account = replace(ACCOUNT, access=_access(contact=False))
+    principal = DavPrincipalResource(account=account, calendar_interface=FakeCalendarInterface())
+    assert ADDRESSBOOK_HOME_SET not in principal.properties()
+    assert [child.path for child in principal.children()] == [PRINCIPAL + "Calendar/"]
 
 
 # ========== Tests for the scheduling collections ==========

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from app.auth.User import User, UserAnonymous
-from app.config.settings.DomainSettings import AuthSettings, CalendarContactSettings
+from app.config.settings.DomainSettings import AuthSettings, CalendarContactSettings, UserModuleSettings
 from app.config.settings.SystemSettings import SystemSettings
 from app.dav.DavAuthenticator import DavAuthenticator
 from app.dav.model.DavRequest import DavRequest
@@ -480,3 +480,28 @@ def test_login_cache_and_limiter_given_the_encryption_key(env):
         _authenticator().authenticate(_request(), CACHE)
     assert env.limiter_class.call_args.kwargs["aes_key"] == AES_KEY
     assert login_cache_class.call_args.kwargs["aes_key"] == AES_KEY
+
+
+# ========== Tests for the module access ==========
+
+
+def _access(account):
+    return (account.access.mail, account.access.calendar, account.access.contact)
+
+
+def test_account_modules_of_the_domain(env):
+    """The account reaches the modules its domain gives (SOGO_D_MODULE_ACCESS), as over the REST API: all of them by
+    default."""
+    assert _access(_authenticator().authenticate(_request(), CACHE).account) == (True, True, True)
+    domain = {**USER_DOMAIN, UserModuleSettings.subparent: {"SOGO_D_MODULE_ACCESS": ["mail", "contact"]}}
+    with patch("app.dav.DavAuthenticator.init_get_user_domain_settings", return_value=domain):
+        assert _access(_authenticator().authenticate(_request(), CACHE).account) == (True, False, True)
+
+
+def test_account_modules_refused_by_the_user_source(env):
+    """A module the user source refuses to the user (US_MODULE_ACCESS) is out of reach, the account being found by
+    the user source or by the login cache."""
+    user = _cached_account()
+    user.access.calendar = False
+    env.login_cache.users[("alice@example.org", "secret")] = user
+    assert _access(_authenticator().authenticate(_request(), CACHE).account) == (True, False, True)

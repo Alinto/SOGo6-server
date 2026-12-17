@@ -74,7 +74,9 @@ class DavResourceResolver:
         :type context: DavContext
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown path, or a path of another
             account (another user, or another alias), whose existence is not disclosed; the busy time of an address
-            (<address>/freebusy.ifb) being the only path out of the account
+            (<address>/freebusy.ifb) being the only path out of the account. Also for the calendars and the busy time
+            of an account without the calendar module, and the address books of an account without the contact module
+            (see DavAccount.access)
         :return: The resource
         :rtype: DavResource
         """
@@ -98,6 +100,7 @@ class DavResourceResolver:
         # The busy time of any address of the server, which is no path of the account (see DavFreeBusyResource)
         segments: list[str] = [segment for segment in path.split("/") if segment]
         if len(segments) == 2 and segments[1] == DAV_FREEBUSY_NAME:
+            DavResourceResolver._require_access(account.access.calendar)
             return DavFreeBusyResource(account=account, address=segments[0], calendar_interface=calendar_interface)
         calendar_home: str = DavPath.calendar_home(account)
         if normalized == account.root:
@@ -108,6 +111,8 @@ class DavResourceResolver:
                 calendar_interface=calendar_interface,
                 contact_interface=DavResourceResolver._contact_interface(context),
             )
+        if normalized.startswith(calendar_home):
+            DavResourceResolver._require_access(account.access.calendar)
         if normalized == calendar_home:
             return DavCalendarHomeResource(account=account, calendar_interface=calendar_interface)
         if normalized in (DavPath.schedule_outbox(account), DavPath.schedule_inbox(account)):
@@ -120,6 +125,7 @@ class DavResourceResolver:
             )
         addressbook_home: str = DavPath.addressbook_home(account)
         if normalized.startswith(addressbook_home):
+            DavResourceResolver._require_access(account.access.contact)
             contact_interface: InterfaceDavContact = DavResourceResolver._contact_interface(context)
             if not contact_interface.serves():
                 raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
@@ -139,6 +145,16 @@ class DavResourceResolver:
             if ex.error is not err.ERROR_DAV_RESOURCE_NOT_FOUND:
                 raise
             return None
+
+    @staticmethod
+    def _require_access(allowed: bool) -> None:
+        """Refuse a path of a module the domain or the user source of the user refuses it (see DavAccount.access), as
+        an unknown path.
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND when the access to the module is not allowed
+        """
+        if not allowed:
+            raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND)
 
     @staticmethod
     def _resolve_schedule_box(

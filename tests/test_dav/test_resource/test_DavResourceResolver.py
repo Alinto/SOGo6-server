@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.auth.User import User
+from app.auth.User import ModuleAccess, User
 from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavContext import DavContext
 from app.dav.resource.DavAddressBookHomeResource import DavAddressBookHomeResource
@@ -418,3 +418,43 @@ def test_address_books_not_found_without_carddav(path):
     with pytest.raises(RequestException) as exc_info:
         DavResourceResolver.resolve(path=path, context=CONTEXT)
     assert exc_info.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+# ========== Tests for the module access ==========
+
+
+def _context_with_modules(*modules):
+    access = ModuleAccess()
+    access.calendar, access.contact = "calendar" in modules, "contact" in modules
+    return replace(CONTEXT, account=replace(CONTEXT.account, access=access))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "alice@example.org/Calendar/",
+        "alice@example.org/Calendar/k-work",
+        "alice@example.org/Calendar/k-default/k-event.ics",
+        "alice@example.org/Calendar/outbox/",
+        "alice@example.org/Calendar/inbox/",
+        "bob@example.org/freebusy.ifb",
+    ],
+)
+def test_calendars_not_found_without_the_calendar_module(path):
+    """A user whose domain or user source refuses the calendar module (SOGO_D_MODULE_ACCESS, US_MODULE_ACCESS)
+    reaches no calendar, as over the REST API."""
+    with pytest.raises(RequestException) as exc_info:
+        DavResourceResolver.resolve(path=path, context=_context_with_modules("contact"))
+    assert exc_info.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+@pytest.mark.parametrize("path", ["alice@example.org/Contacts", "alice@example.org/Contacts/personal/u1.vcf"])
+def test_address_books_not_found_without_the_contact_module(path):
+    with pytest.raises(RequestException) as exc_info:
+        DavResourceResolver.resolve(path=path, context=_context_with_modules("calendar"))
+    assert exc_info.value.error == err.ERROR_DAV_RESOURCE_NOT_FOUND
+
+
+def test_principal_found_without_any_module():
+    resource = DavResourceResolver.resolve(path="alice@example.org/", context=_context_with_modules())
+    assert isinstance(resource, DavPrincipalResource)

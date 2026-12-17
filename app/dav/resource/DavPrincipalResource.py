@@ -50,27 +50,33 @@ class DavPrincipalResource(DavResource):
         return self._calendar_interface.schedules()
 
     def children(self) -> list[DavResource]:
-        """Return the home of the calendars and the home of the address books."""
-        return [
-            DavCalendarHomeResource(account=self._account, calendar_interface=self._calendar_interface),
-            DavAddressBookHomeResource(account=self._account),
-        ]
+        """Return the home of the calendars and the home of the address books, of the modules the account reaches (see
+        DavAccount.access)."""
+        homes: list[DavResource] = []
+        if self._account.access.calendar:
+            homes.append(DavCalendarHomeResource(account=self._account, calendar_interface=self._calendar_interface))
+        if self._account.access.contact:
+            homes.append(DavAddressBookHomeResource(account=self._account))
+        return homes
 
     def _own_properties(self) -> dict[DavName, DavPropValue]:
         """Return the paths of the principal and of its homes, the one of the address books when the domain serves
-        CardDAV, with the directory gateway when it has directories, then the properties of the user. The paths are the
-        ones of the account, with the alias of its login and the root of the request: a client following them stays on
-        that account."""
-        calendar_home: str = DavPath.calendar_home(self._account)
-        addressbook_home: str = DavPath.addressbook_home(self._account)
+        CardDAV, with the directory gateway when it has directories, then the properties of the user. A home, and the
+        scheduling collections of the calendars, only for a module the account reaches (see DavAccount.access). The
+        paths are the ones of the account, with the alias of its login and the root of the request: a client following
+        them stays on that account."""
+        calendars: bool = self._account.access.calendar
         properties: dict[DavName, DavPropValue] = {
             # One per root and alias, as every path of the tree, where RFC 3744 section 4.2 asks for a single one: it
             # identifies the principal in the ACL requests, which are not served
             DAV_PRINCIPAL_URL: DavHrefs(hrefs=(DavHref(path=self.path),)),
-            CALDAV_CALENDAR_HOME_SET: DavHrefs(hrefs=(DavHref(path=calendar_home),)),
-            CARDDAV_ADDRESSBOOK_HOME_SET: DavHrefs(hrefs=(DavHref(path=addressbook_home),)),
         }
-        if self.schedules():
+        if calendars:
+            properties[CALDAV_CALENDAR_HOME_SET] = DavHrefs(hrefs=(DavHref(path=DavPath.calendar_home(self._account)),))
+        properties[CARDDAV_ADDRESSBOOK_HOME_SET] = DavHrefs(
+            hrefs=(DavHref(path=DavPath.addressbook_home(self._account)),)
+        )
+        if calendars and self.schedules():
             # Only while the server sends the invitations of the user (see DavResourceResolver)
             properties[CALDAV_SCHEDULE_OUTBOX_URL] = DavHrefs(
                 hrefs=(DavHref(path=DavPath.schedule_outbox(self._account)),)
@@ -78,8 +84,10 @@ class DavPrincipalResource(DavResource):
             properties[CALDAV_SCHEDULE_INBOX_URL] = DavHrefs(
                 hrefs=(DavHref(path=DavPath.schedule_inbox(self._account)),)
             )
-        if self._contact_interface is not None and not self._contact_interface.serves():
-            # A domain that does not serve CardDAV
+        if not self._account.access.contact or (
+            self._contact_interface is not None and not self._contact_interface.serves()
+        ):
+            # A user without the contact module, or a domain that does not serve CardDAV
             del properties[CARDDAV_ADDRESSBOOK_HOME_SET]
         elif self._contact_interface is not None and self._contact_interface.get_all_directories():
             properties[CARDDAV_DIRECTORY_GATEWAY] = DavHrefs(
