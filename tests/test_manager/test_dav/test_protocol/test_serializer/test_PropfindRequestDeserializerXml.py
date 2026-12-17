@@ -61,7 +61,7 @@ def test_unknown_elements_ignored():
 def test_body_larger_than_a_chunk():
     body = b'<propfind xmlns="DAV:"><prop>' + b"<displayname/>" * 1000 + b"</prop></propfind>"
     assert _deserializer.deserialize(body) == PropfindRequest(
-        kind=PropfindKind.PROP, props=(DavName(namespace="DAV:", name="displayname"),) * 1000
+        kind=PropfindKind.PROP, props=(DavName(namespace="DAV:", name="displayname"),)
     )
 
 

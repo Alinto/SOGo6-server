@@ -27,6 +27,12 @@ NS_PREFIXES: dict[str, str] = {
     "IC": NS_APPLE_ICAL,
 }
 
+# Most hrefs of a multiget report and most properties of a prop or include element, beyond which a request is refused:
+# a response holds each href, and each property for each resource, a PROPFIND of Depth 1 for each member. Clients ask
+# a few dozens of each; the same href or property named twice is counted once.
+DAV_MAX_HREFS: int = 1000
+DAV_MAX_PROPERTIES: int = 200
+
 # Elements of a PROPFIND request (RFC 4918 section 14).
 DAV_PROPFIND: str = "{DAV:}propfind"
 DAV_ALLPROP: str = "{DAV:}allprop"

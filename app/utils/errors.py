@@ -60,6 +60,7 @@ ERROR_CACHE_REVOKE_FAILED  = E("S000104", "Cache Server Session Revocation Faile
 ERROR_CACHE_REVOKE_KEY_FAILED = E("S000105", "Cache Server Session Revocation By Key Failed", HTTPStatus.INTERNAL_SERVER_ERROR)
 ERROR_REVOKE_BODY_INVALID  = E("S000106", "Revoke Request Must Contain Exactly One Of 'uid' Or 'redis_key'", HTTPStatus.BAD_REQUEST)
 ERROR_CACHE_REVOKE_INACTIVE_FAILED = E("S000107", "Cache Server Inactive Session Revocation Failed", HTTPStatus.INTERNAL_SERVER_ERROR)
+ERROR_CACHE_LOCK_TIMEOUT   = E("S000108", "Object Being Written By Another Request, Try Again", HTTPStatus.SERVICE_UNAVAILABLE)
 
 
 #LOGIN
@@ -377,6 +378,7 @@ ERROR_DAV_ADDRESS_DATA_CONVERSION_NOT_SUPPORTED = E(
 ERROR_DAV_ADDRESS_DATA_NOT_SUPPORTED = E("S001228", "Address Object Is Not Sent As vCard", HTTPStatus.FORBIDDEN)
 ERROR_DAV_ADDRESS_DATA_INVALID    = E("S001229", "Address Object Is Not One Valid vCard", HTTPStatus.FORBIDDEN)
 ERROR_DAV_ADDRESS_OBJECT_TOO_LARGE = E("S001230", "Address Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
+ERROR_DAV_REQUEST_TOO_LARGE       = E("S001231", "Request Names Too Many Resources Or Properties", HTTPStatus.FORBIDDEN)
 
 #Client configuration
 ERROR_CLIENT_CONFIG_UNKNOWN_CLIENT = E("S001600", "Unknown Client To Configure", HTTPStatus.NOT_FOUND)

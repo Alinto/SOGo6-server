@@ -3,12 +3,11 @@ from typing import TYPE_CHECKING
 
 from xml.etree.ElementTree import Element
 
-from app.manager.dav.protocol.DavProtocolConst import DAV_HREF
 from app.manager.dav.protocol.model.CalendarMultigetRequest import CalendarMultigetRequest
 from app.manager.dav.protocol.serializer.CalendarDataRequestDeserializerElement import (
     CalendarDataRequestDeserializerElement,
 )
-from app.manager.dav.protocol.serializer.DavHrefDeserializerElement import DavHrefDeserializerElement
+from app.manager.dav.protocol.serializer.DavHrefsDeserializerElement import DavHrefsDeserializerElement
 from app.manager.dav.protocol.serializer.PropfindRequestDeserializerElement import PropfindRequestDeserializerElement
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -33,7 +32,7 @@ class CalendarMultigetRequestDeserializerElement(Deserializer[Element, CalendarM
         self._calendar_data_deserializer: CalendarDataRequestDeserializerElement = (
             CalendarDataRequestDeserializerElement()
         )
-        self._href_deserializer: DavHrefDeserializerElement = DavHrefDeserializerElement()
+        self._hrefs_deserializer: DavHrefsDeserializerElement = DavHrefsDeserializerElement()
 
     def deserialize(self, data: Element) -> CalendarMultigetRequest:
         """
@@ -42,13 +41,14 @@ class CalendarMultigetRequestDeserializerElement(Deserializer[Element, CalendarM
         :param data: The calendar-multiget element
         :type data: Element
         :raises RequestException: ERROR_DAV_XML_INVALID for a calendar-multiget without href or with an href that is
-            not a URI, or an expand without a valid time range
+            not a URI, or an expand without a valid time range, ERROR_DAV_REQUEST_TOO_LARGE for more than DAV_MAX_HREFS
+            paths or DAV_MAX_PROPERTIES properties (see DavHrefsDeserializerElement, PropfindRequestDeserializerElement)
         :return: The report asked
         :rtype: CalendarMultigetRequest
         """
         propfind: PropfindRequest = self._propfind_deserializer.deserialize(data)
         expand: DavTimeRange | None = self._calendar_data_deserializer.deserialize(data).expand
-        hrefs: list[DavHref] = [self._href_deserializer.deserialize(child) for child in data if child.tag == DAV_HREF]
+        hrefs: tuple[DavHref, ...] = self._hrefs_deserializer.deserialize(data).hrefs
         if not hrefs:
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
-        return CalendarMultigetRequest(propfind=propfind, hrefs=tuple(hrefs), expand=expand)
+        return CalendarMultigetRequest(propfind=propfind, hrefs=hrefs, expand=expand)
