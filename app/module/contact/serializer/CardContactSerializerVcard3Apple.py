@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from app.module.contact.format.ContentLine import ContentLine
 from app.module.contact.format.vcard import VcardAppleConst as apple
+from app.module.contact.model.enums.CardKind import CardKind
 from app.module.contact.serializer.CardContactSerializerVcard3 import CardContactSerializerVcard3
 
 if TYPE_CHECKING:
@@ -31,3 +32,9 @@ class CardContactSerializerVcard3Apple(CardContactSerializerVcard3):
         if impp.service is None:
             return line
         return replace(line, params={apple.PARAM_X_SERVICE_TYPE: [impp.service], **line.params})
+
+    def _kind_lines(self, kind: str) -> list[ContentLine]:
+        """Apple Contacts shows a company by its X-ABShowAs, vCard 3.0 having no KIND."""
+        if kind != CardKind.ORG.value:
+            return super()._kind_lines(kind)
+        return [ContentLine(name=apple.PROP_X_ABSHOWAS, value=apple.ABSHOWAS_COMPANY)]

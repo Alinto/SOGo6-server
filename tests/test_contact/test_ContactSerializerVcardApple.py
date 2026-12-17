@@ -3,6 +3,7 @@ from datetime import date
 
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardImpp import CardImpp
+from app.module.contact.model.enums.CardKind import CardKind
 from app.module.contact.serializer.AddressBookContentDeserializerVcardApple import (
     AddressBookContentDeserializerVcardApple,
 )
@@ -61,3 +62,15 @@ def test_other_clients_keep_their_reading():
 def test_vcf_of_apple_read_with_its_dates():
     content = AddressBookContentDeserializerVcardApple().deserialize(_CARD)
     assert content.contacts[0].birthday_yearless == "--03-15"
+
+
+def test_company_read_and_written():
+    """Apple Contacts marks a company with X-ABShowAs:COMPANY, vCard 3.0 having no KIND: read as the KIND org, it is
+    written back, and a company edited on an iPhone stays one."""
+    contact = CardContactDeserializerVcard3Apple().deserialize(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nFN:Acme\r\nORG:Acme;\r\nX-ABShowAs:COMPANY\r\nEND:VCARD\r\n"
+    )
+    assert (contact.kind, contact.extra_properties) == (CardKind.ORG, {})
+    assert "X-ABShowAs:COMPANY" in _lines(CardContactSerializerVcard3Apple().serialize(contact))
+    person = CardContactSerializerVcard3Apple().serialize(CardContact(display_name="A"))
+    assert "X-ABShowAs:COMPANY" not in _lines(person)
