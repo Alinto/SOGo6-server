@@ -2404,6 +2404,36 @@ class TestParseBodyStructureForAttachment:
         result = client._parse_body_structure_for_attachment(b'("text" "plain")')
         assert isinstance(result, dict)
 
+    SMIME_SIGNED = (b'(("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 236 10 NIL NIL NIL NIL)'
+                    b'("application" "pkcs7-signature" ("name" "smime.p7s") NIL NIL "base64" 2270 NIL '
+                    b'("attachment" ("filename" "smime.p7s")) NIL NIL) "signed" ("protocol" "application/pkcs7-signature" '
+                    b'"micalg" "sha-256" "boundary" "----95EC") NIL NIL NIL)')
+    SMIME_SIGNED_WITH_FILE = (b'((("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 20 1 NIL NIL NIL NIL)'
+                              b'("application" "pdf" ("name" "invoice.pdf") NIL NIL "base64" 5000 NIL '
+                              b'("attachment" ("filename" "invoice.pdf")) NIL NIL) "mixed" ("boundary" "in") NIL NIL NIL)'
+                              b'("application" "x-pkcs7-signature" ("name" "smime.p7s") NIL NIL "base64" 2270 NIL '
+                              b'("attachment" ("filename" "smime.p7s")) NIL NIL) "signed" ("boundary" "out") NIL NIL NIL)')
+    SMIME_ENCRYPTED = (b'("application" "pkcs7-mime" ("smime-type" "enveloped-data" "name" "smime.p7m") NIL NIL '
+                       b'"base64" 5196 NIL ("attachment" ("filename" "smime.p7m")) NIL NIL)')
+    PGP_SIGNED_WITH_KEY = (b'((("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 334 9 NIL NIL NIL NIL)'
+                           b'("application" "pgp-keys" ("name" "carol-public.asc") NIL NIL "7bit" 659 NIL '
+                           b'("attachment" ("filename" "carol-public.asc")) NIL NIL) "mixed" ("boundary" "in") NIL NIL NIL)'
+                           b'("application" "pgp-signature" ("name" "signature.asc") NIL "OpenPGP digital signature" "7bit" 257 NIL '
+                           b'("attachment" ("filename" "signature.asc")) NIL NIL) "signed" ("boundary" "out") NIL NIL NIL)')
+
+    @pytest.mark.parametrize("bodystructure, has_attachment, is_signed, is_encrypted", [
+        (SMIME_SIGNED, False, True, False),
+        (SMIME_SIGNED_WITH_FILE, True, True, False),
+        (SMIME_ENCRYPTED, False, False, True),
+        (PGP_SIGNED_WITH_KEY, True, True, False),
+    ], ids=["smime-signed-only", "smime-signed-with-file", "smime-encrypted", "pgp-signed-with-key"])
+    def test_signature_and_encrypted_parts_are_not_attachments(self, bodystructure, has_attachment, is_signed, is_encrypted):
+        """smime.p7s, signature.asc and smime.p7m are sent as attachments but are not files of the user."""
+        result = make_client()._parse_body_structure_for_attachment(bodystructure)
+        assert result["has_attachment"] is has_attachment
+        assert result["is_signed"] is is_signed
+        assert result["is_encrypted"] is is_encrypted
+
 
 # ===========================================================================
 # Tests: get_quota (additional)

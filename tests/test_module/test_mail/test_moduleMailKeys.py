@@ -12,7 +12,7 @@ from app.utils import errors as err
 from app.utils.db.Condition import AndCondition, EqualCondition, OrCondition
 from app.utils.exceptions import RequestException
 
-from tests.test_module.test_mail.crypto_fixtures import get_test_ca, pgp_armored
+from tests.test_module.test_mail.crypto_fixtures import get_test_ca, pgp_armored, pgp_key
 
 
 AES_KEY = "a-test-master-key-long-enough-0123456789"
@@ -217,11 +217,15 @@ def test_contact_key_email_must_be_in_the_key(db):
     assert exc.value.error is err.ERROR_CRYPTO_KEY_EMAIL_MISMATCH
 
 
+def visible_to_all(_email: str) -> bool:
+    return True
+
+
 def test_internal_user_key_is_authoritative(db):
     """A contact key for an internal address is ignored: the internal user's own key wins."""
     bob = ModuleMailKeys(db, make_user(uid="bob", mail="bob@example.org"), AES_KEY)
     bob.import_own_key("0", PROTOCOL_SMIME, get_test_ca().p12("bob@example.org"), "secret")
-    alice = ModuleMailKeys(db, make_user(), AES_KEY)
+    alice = ModuleMailKeys(db, make_user(), AES_KEY, visible_to_all)
     fake_cert, _ = get_test_ca().issue("bob@example.org")
     alice.import_contact_key(fake_cert.public_bytes(serialization.Encoding.PEM))
     found = alice.get_public_keys_for(PROTOCOL_SMIME, ["bob@example.org"])["bob@example.org"]
@@ -231,14 +235,92 @@ def test_internal_user_key_is_authoritative(db):
     assert found[0].private_data is None  # public part only
 
 
-def test_internal_lookup_limited_to_the_domain(db):
+def test_internal_key_only_for_visible_users(db):
+    """To encrypt, the key of another user is only used if the sender can see that user."""
     ModuleMailKeys(db, make_user(uid="bob", mail="bob@other.org", domain="other.org"), AES_KEY).import_own_key(
         "0", PROTOCOL_SMIME, get_test_ca().p12("bob@other.org"), "secret")
+    asked: list[str] = []
+    def hidden(email: str) -> bool:
+        asked.append(email)
+        return False
+    alice = ModuleMailKeys(db, make_user(), AES_KEY, hidden)
+    assert alice.lookup(PROTOCOL_SMIME, ["bob@other.org", "nobody@other.org"]) == {
+        "bob@other.org": False, "nobody@other.org": False}
+    assert asked == ["bob@other.org"]  # only checked for an address with a key
+    # Without a visibility check, the keys of the other users are never used to encrypt
+    assert ModuleMailKeys(db, make_user(), AES_KEY).lookup(PROTOCOL_SMIME, ["bob@other.org"]) == {"bob@other.org": False}
+    assert ModuleMailKeys(db, make_user(), AES_KEY, visible_to_all).lookup(PROTOCOL_SMIME, ["bob@other.org"]) == {
+        "bob@other.org": True}
+    # Visibility does not matter to verify a signature
+    found = ModuleMailKeys(db, make_user(), AES_KEY).get_public_keys_for(PROTOCOL_SMIME, ["bob@other.org"], for_encryption=False)
+    assert len(found["bob@other.org"]) == 1
+
+
+def test_identity_key_is_not_used_by_the_other_users(db):
+    """An identity can carry any address: its key must not stand for the user who really owns the address."""
+    mallory_user = make_user(uid="mallory", mail="mallory@example.org")
+    mallory_user.profile.main_account["identities"].append({"mail": "ceo@example.org", "name": "CEO"})
+    mallory = ModuleMailKeys(db, mallory_user, AES_KEY)
+    created = mallory.import_own_key("0", PROTOCOL_SMIME, get_test_ca().p12("ceo@example.org"), "secret")
+    assert created["metadata"]["directory"] is False
+    alice = ModuleMailKeys(db, make_user(), AES_KEY, visible_to_all)
+    assert alice.lookup(PROTOCOL_SMIME, ["ceo@example.org"]) == {"ceo@example.org": False}
+    assert alice.get_public_keys_for(PROTOCOL_SMIME, ["ceo@example.org"], for_encryption=False) == {"ceo@example.org": []}
+    # ... but the user can still use it (its own key)
+    assert mallory.get_public_keys_for(PROTOCOL_SMIME, ["ceo@example.org"])["ceo@example.org"]
+
+
+def test_external_account_key_is_not_used_by_the_other_users(db):
+    bob_user = make_user(uid="bob", mail="bob@example.org")
+    bob_user.profile.external_accounts = {"ext1": {"identities": [{"mail": "bob@example.org"}]}}
+    created = ModuleMailKeys(db, bob_user, AES_KEY).import_own_key("ext1", PROTOCOL_SMIME, get_test_ca().p12("bob@example.org"), "secret")
+    assert created["metadata"]["directory"] is False
+    assert ModuleMailKeys(db, make_user(), AES_KEY, visible_to_all).lookup(PROTOCOL_SMIME, ["bob@example.org"]) == {
+        "bob@example.org": False}
+
+
+def test_collect_smime_certificate(db):
     alice = ModuleMailKeys(db, make_user(), AES_KEY)
-    assert alice.lookup(PROTOCOL_SMIME, ["bob@other.org"]) == {"bob@other.org": False}
+    cert, _ = get_test_ca().issue("carol@external.net")
+    pem = cert.public_bytes(serialization.Encoding.PEM)
+    assert alice.collect_smime_certificate(pem, "Carol <Carol@External.net>") is True
+    collected = alice.list_contact_keys(PROTOCOL_SMIME)
+    assert [(k["email"], k["source"]) for k in collected] == [("carol@external.net", "collected")]
+    # Already known: not saved twice
+    assert alice.collect_smime_certificate(pem, "carol@external.net") is False
+    # Not issued for the From address, own address, unreadable: skipped, never raises
+    other, _ = get_test_ca().issue("dave@external.net")
+    assert alice.collect_smime_certificate(other.public_bytes(serialization.Encoding.PEM), "carol@external.net") is False
+    mine, _ = get_test_ca().issue("alice@example.org")
+    assert alice.collect_smime_certificate(mine.public_bytes(serialization.Encoding.PEM), "alice@example.org") is False
+    assert alice.collect_smime_certificate(b"not a certificate", "carol@external.net") is False
+    # A SOGo user with its own key: that key is used, nothing to collect
+    ModuleMailKeys(db, make_user(uid="bob", mail="bob@example.org"), AES_KEY).import_own_key(
+        "0", PROTOCOL_SMIME, get_test_ca().p12("bob@example.org"), "secret")
+    bob_cert, _ = get_test_ca().issue("bob@example.org")
+    assert alice.collect_smime_certificate(bob_cert.public_bytes(serialization.Encoding.PEM), "bob@example.org") is False
+    assert len(alice.list_contact_keys()) == 1
+    assert alice.lookup(PROTOCOL_SMIME, ["carol@external.net"]) == {"carol@external.net": True}
 
 
 def test_lookup_limit(db):
     keys = ModuleMailKeys(db, make_user(), AES_KEY)
     with pytest.raises(RequestException):
         keys.lookup(PROTOCOL_SMIME, [f"u{i}@example.org" for i in range(101)])
+
+
+def test_preview_contact_key_saves_nothing(db):
+    """A key attached to a mail is shown (fingerprint, addresses) before the user adds it."""
+    alice = ModuleMailKeys(db, make_user(), AES_KEY)
+    armored = pgp_key("Carol", "carol@external.net").public_data.encode("ascii")
+    preview = alice.preview_contact_key(armored)
+    assert preview["protocol"] == PROTOCOL_PGP and preview["email"] == "carol@external.net"
+    assert preview["emails"] == ["carol@external.net"] and preview["fingerprint"]
+    assert preview["already_known"] is False and "hash" not in preview
+    assert not db.rows
+    created = alice.import_contact_key(armored)
+    assert created["fingerprint"] == preview["fingerprint"]
+    assert alice.preview_contact_key(armored)["already_known"] is True
+    with pytest.raises(RequestException) as exc:
+        alice.preview_contact_key(armored, "other@external.net")
+    assert exc.value.error is err.ERROR_CRYPTO_KEY_EMAIL_MISMATCH

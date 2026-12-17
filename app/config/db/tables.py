@@ -603,19 +603,18 @@ Key queries:
 """
 # hash: opaque random id exposed by the API (not derived from the fingerprint)
 # owner: uid of the user owning this row (FK to sogo_user_profiles.uid)
-# domain: sogo domain of the owner, used to limit the lookup of other users' keys
 # scope: "own" (key of the user, with a private part) or "contact" (public key of a correspondent)
-# source: "import" for own keys, "manual" / "collected" for contact keys
+# source: "import" for own keys, "manual" (imported by the user) / "collected" (from a valid S/MIME signature) for contact keys
 # protocol: "smime" or "pgp"
 # account_id: "0" (main account) or hash of the external account, null for contact keys
 # email: main address of the key, lowercase
 # fingerprint: SHA-256 of the DER certificate (S/MIME) or OpenPGP fingerprint
 # public_data: PEM chain (certificate + intermediates) or ASCII-armored public key
 # private_data: own keys only, encrypted with encrypt_bytes (never returned by the API)
-# metadata: emails (all SAN / UID), subject, issuer, serial, algo, not_before, protection...
+# metadata: emails (all SAN / UID), subject, issuer, serial, algo, not_before, protection,
+#   directory (own key filed under an address of the owner in the user sources: usable by other users)...
 # expires_at: Unix timestamp, null if the key does not expire
 COL_MK_OWNER        = Column(name="owner",        data_type="str",  extra_args={"max_len": 512})
-COL_MK_DOMAIN       = Column(name="domain",       data_type="str",  extra_args={"max_len": 256})
 COL_MK_SCOPE        = Column(name="scope",        data_type="str",  extra_args={"max_len": 16})
 COL_MK_SOURCE       = Column(name="source",       data_type="str",  extra_args={"max_len": 16})
 COL_MK_PROTOCOL     = Column(name="protocol",     data_type="str",  extra_args={"max_len": 16})
@@ -632,7 +631,6 @@ COL_MK_UPDATED_AT   = Column(name="updated_at",   data_type="int")
 ALL_MAIL_KEYS_COL = [COL_ID,
                      COL_HASH,
                      COL_MK_OWNER,
-                     COL_MK_DOMAIN,
                      COL_MK_SCOPE,
                      COL_MK_SOURCE,
                      COL_MK_PROTOCOL,
@@ -652,10 +650,6 @@ IDX_MK_FPR   = Index(name="idx_mail_keys_fpr", columns=(COL_MK_OWNER.name, COL_M
 
 TABLE_MAIL_KEYS = Table(name=process_config.SOGO_P_TABLE_MAIL_KEYS, columns=ALL_MAIL_KEYS_COL, primary_keys=(COL_ID.name, COL_HASH.name),
                         indexes=[IDX_MK_OWNER, IDX_MK_EMAIL, IDX_MK_FPR])
-
-# Tables created at startup by the server if missing on an existing database. An update script (app/update)
-# would not do: it only runs when the minor version changes, and the databases without them are already in 6.0.
-TABLES_CREATED_IF_MISSING = [TABLE_MAIL_KEYS]
 
 ALL_TABLES = [TABLE_SETTINGS,
               TABLE_DOMAIN,

@@ -18,7 +18,8 @@ import time
 from datetime import datetime, timezone
 from email import message_from_bytes, policy
 from email.message import EmailMessage, Message
-from typing import TYPE_CHECKING, Any, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 from app.module.common_module import get_sogo6_database
 from app.module.mail.crypto.MailCryptoProvider import (
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
     from app.config.settings.DomainSettings import MailSettingsObj
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.db.ClientSQL import ClientSQL
-    from app.module.mail.crypto.MailCryptoProvider import MailCryptoProvider, SignatureResult
+    from app.module.mail.crypto.MailCryptoProvider import KeyMaterial, MailCryptoProvider, SignatureResult
 
 
 MAX_LAYERS = 3
@@ -53,6 +54,20 @@ class MissingRecipientKeysException(RequestException):
     def __init__(self, emails: list[str]) -> None:
         super().__init__(f"{err.ERROR_CRYPTO_MISSING_RECIPIENT_KEYS.m}: {', '.join(emails)}", error=err.ERROR_CRYPTO_MISSING_RECIPIENT_KEYS)
         self.emails = emails
+
+
+@dataclass
+class ProtectedMail:
+    """
+    A signed and/or encrypted mail, ready to get its RFC 5322 headers.
+
+    ``copies``: (message, envelope recipients) to send. One copy for every recipient when signed only
+    (empty recipient list: those of the headers); when encrypted, one copy per recipient, encrypted
+    for that recipient only, so the Bcc recipients stay hidden.
+    ``sent_copy``: the message to save in Sent (encrypted for the sender only when encrypted).
+    """
+    copies: list[tuple[EmailMessage, list[str]]]
+    sent_copy: EmailMessage
 
 
 def _parse(raw: bytes) -> EmailMessage:
@@ -82,10 +97,16 @@ class ModuleMailCrypto:
     Sign / encrypt outgoing mails, decrypt / verify received ones.
     """
 
-    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting | None) -> None:
+    def __init__(self, user: User, mail_settings: MailSettingsObj, process_setting: ProcessSetting | None,
+                 is_email_visible: Callable[[str], bool] | None = None) -> None:
+        """
+        :param is_email_visible: tells if an address is the one of a user this user can see, see ModuleMailKeys.
+            Needed by the paths that encrypt (sending, recipient lookup).
+        """
         self.user = user
         self.mail_settings = mail_settings
         self._process_setting = process_setting
+        self._is_email_visible = is_email_visible
         self._db: ClientSQL | None = None
         self._keys: ModuleMailKeys | None = None
 
@@ -97,7 +118,7 @@ class ModuleMailCrypto:
                 raise RequestException("No database for the mail keys", error=err.ERROR_CRYPTO_OPERATION_FAILED)
             self._db = get_sogo6_database(self._process_setting)
             self._db.connect()
-            self._keys = ModuleMailKeys(self._db, self.user, self._process_setting.SOGO_AES_ENC_KEY)
+            self._keys = ModuleMailKeys(self._db, self.user, self._process_setting.SOGO_AES_ENC_KEY, self._is_email_visible)
         return self._keys
 
     def is_enabled(self, protocol: str) -> bool:
@@ -150,14 +171,17 @@ class ModuleMailCrypto:
             return None
         return options
 
-    def protect(self, account_id: str, mail_data: dict, body: EmailMessage) -> EmailMessage | None:
+    def protect(self, account_id: str, mail_data: dict, body: EmailMessage) -> ProtectedMail | None:
         """
-        Sign and/or encrypt the body of an outgoing mail. The mail is encrypted for every To/Cc
-        recipient and for the sender (so the copy in Sent stays readable).
+        Sign and/or encrypt the body of an outgoing mail.
+
+        Encrypted mail (as SOGo 5): one copy per recipient (To, Cc and Bcc), encrypted for that recipient
+        only, so no recipient sees the keys of the others (Bcc stay hidden); the copy saved in Sent is
+        encrypted for the sender only. Every copy is built before anything is sent.
 
         :param body: MIME body (contents + attachments), without the RFC 5322 headers
-        :return: the new body to send, or None if the mail is neither signed nor encrypted
-        :raises RequestException: protocol disabled, Bcc with encryption, too large, no own key
+        :return: the messages to send and to save, or None if the mail is neither signed nor encrypted
+        :raises RequestException: protocol disabled, too large, no own key (or one that can't encrypt)
         :raises MissingRecipientKeysException: some recipients have no key (nothing is sent)
         """
         options = self.resolve_options(account_id, mail_data)
@@ -166,8 +190,6 @@ class ModuleMailCrypto:
         protocol: str = options.get("protocol") or PROTOCOL_SMIME
         do_sign, do_encrypt = bool(options.get("sign")), bool(options.get("encrypt"))
         self.check_enabled(protocol)
-        if do_encrypt and mail_data.get("bcc"):
-            raise RequestException(err.ERROR_CRYPTO_BCC_UNSUPPORTED.m, error=err.ERROR_CRYPTO_BCC_UNSUPPORTED)
 
         # Serialize once in canonical form (CRLF): these exact bytes are signed / encrypted
         inner = body.as_bytes(policy=policy.SMTP)
@@ -179,28 +201,51 @@ class ModuleMailCrypto:
         if own_key is None:
             raise RequestException(err.ERROR_CRYPTO_NO_OWN_KEY.m, error=err.ERROR_CRYPTO_NO_OWN_KEY)
 
+        if do_encrypt and not own_key.can_encrypt:
+            # The copy in Sent is encrypted for the sender: its key must allow it
+            raise RequestException(f"{err.ERROR_CRYPTO_KEY_UNSUPPORTED.m}: own key can't encrypt", error=err.ERROR_CRYPTO_KEY_UNSUPPORTED)
+
         provider = PROVIDERS[protocol]
         start = time.monotonic()
         try:
-            if do_encrypt:
-                recipients = get_all_emails(list(mail_data.get("to") or []) + list(mail_data.get("cc") or []))
-                found = self.keys.get_public_keys_for(protocol, recipients)
-                missing = [e for e, keys in found.items() if not keys]
-                if missing:
-                    raise MissingRecipientKeysException(missing)
-                recipient_keys = [keys[0] for keys in found.values()]
-                if own_key.can_encrypt:
-                    recipient_keys.append(own_key)
-                result = provider.encrypt(inner, recipient_keys, signer=own_key if do_sign else None)
+            if not do_encrypt:
+                signed = _parse(provider.sign(inner, own_key))
+                protected = ProtectedMail(copies=[(signed, [])], sent_copy=signed)
             else:
-                result = provider.sign(inner, own_key)
+                protected = self._encrypt_per_recipient(provider, mail_data, inner, own_key, do_sign)
         except CryptoError as e:
             logger_mail_server.error("Mail crypto failed: uid=%s protocol=%s reason=%s", self.user.uid, protocol, e)
             error = err.ERROR_CRYPTO_KEY_UNSUPPORTED if e.reason == "unsupported" else err.ERROR_CRYPTO_OPERATION_FAILED
             raise RequestException(f"{error.m}: {e}", error=error) from e
-        logger_mail_server.info("Mail crypto: uid=%s protocol=%s sign=%s encrypt=%s size=%d duration_ms=%d",
-                                self.user.uid, protocol, do_sign, do_encrypt, len(inner), (time.monotonic() - start) * 1000)
-        return _parse(result)
+        logger_mail_server.info("Mail crypto: uid=%s protocol=%s sign=%s encrypt=%s copies=%d size=%d duration_ms=%d",
+                                self.user.uid, protocol, do_sign, do_encrypt, len(protected.copies), len(inner),
+                                (time.monotonic() - start) * 1000)
+        return protected
+
+    def _encrypt_per_recipient(self, provider: MailCryptoProvider, mail_data: dict, inner: bytes,
+                               own_key: KeyMaterial, do_sign: bool) -> ProtectedMail:
+        """
+        One copy per recipient, encrypted for it only, and the Sent copy encrypted for the sender.
+
+        :raises MissingRecipientKeysException: some recipients have no key
+        :raises CryptoError: a key can't be used
+        """
+        recipients = get_all_emails(list(mail_data.get("to") or []) + list(mail_data.get("cc") or [])
+                                    + list(mail_data.get("bcc") or []))
+        found = self.keys.get_public_keys_for(provider.protocol, recipients)
+        missing = [e for e, keys in found.items() if not keys]
+        if missing:
+            raise MissingRecipientKeysException(missing)
+
+        if do_sign and provider.protocol == PROTOCOL_SMIME:
+            # S/MIME has no combined format: sign once, then encrypt the signed entity for each recipient
+            payload, signer = provider.sign(inner, own_key), None
+        else:
+            # OpenPGP: the signature goes inside each encrypted message (RFC 3156 §6.2)
+            payload, signer = inner, (own_key if do_sign else None)
+        copies = [(_parse(provider.encrypt(payload, [keys[0]], signer=signer)), [email_addr])
+                  for email_addr, keys in found.items()]
+        return ProtectedMail(copies=copies, sent_copy=_parse(provider.encrypt(payload, [own_key], signer=signer)))
 
     ###########
     # READING #
@@ -256,16 +301,26 @@ class ModuleMailCrypto:
         return any(part.get_content_type() in _NESTED_SIGNATURE_CT | _NESTED_ENCRYPTED_CT | {"multipart/signed"}
                    for part in msg.walk())
 
-    def open_message(self, raw: bytes, internal_date: datetime | None = None) -> tuple[EmailMessage, dict[str, Any] | None]:
+    def open_message(self, raw: bytes, internal_date: datetime | None = None,
+                     collect: bool = False) -> tuple[EmailMessage, dict[str, Any] | None]:
         """
         Decrypt and verify a received message.
 
         :param raw: the message as stored on the mail server
         :param internal_date: reception date given by the mail server (reference to check the signer
             validity, never the date given by the sender), default now
+        :param collect: save the certificate of a valid S/MIME signature as a correspondent key (SOGo 5
+            rule: valid means a trusted chain and a certificate issued for the From address). Only when
+            the user reads the mail, not for the other paths (reply, attachment...).
         :return: (message to display, crypto block or None if the mail is neither signed nor encrypted)
         """
-        message, info, _ = self._open(raw, internal_date)
+        message, info, result = self._open(raw, internal_date)
+        # The status of info, not of result: a nested signature lowers it to partial
+        if (collect and info is not None and info["protocol"] == PROTOCOL_SMIME and result is not None
+                and (info.get("signature") or {}).get("status") == SIG_VALID and result.certificate is not None
+                and self.is_enabled(PROTOCOL_SMIME)):
+            self.keys.collect_smime_certificate(ssl.DER_cert_to_PEM_cert(result.certificate).encode("ascii"),
+                                                get_from_email(message))
         return message, info
 
     def describe_signer(self, raw: bytes, internal_date: datetime | None = None) -> dict[str, Any] | None:

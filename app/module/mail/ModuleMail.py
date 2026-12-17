@@ -704,8 +704,12 @@ class ModuleMail:
                 continue
 
             # Check for encrypted content (decrypted beforehand by ModuleMailCrypto.open_message if possible)
-            if content_type in ("application/pkcs7-mime", "application/x-pkcs7-mime") and "smime-type=enveloped-data" in str(part):
-                is_encrypted = True
+            # (smime.p7m is not a file of the user: never listed as an attachment)
+            if content_type in ("application/pkcs7-mime", "application/x-pkcs7-mime"):
+                if str(part.get_param("smime-type", "") or "").lower() == "signed-data":
+                    is_signed = True
+                else:
+                    is_encrypted = True
                 continue
             if content_type == "application/pgp-encrypted":
                 is_encrypted = True
@@ -1139,11 +1143,13 @@ class ModuleMail:
         client = self._open_client_for(account_id)
         client.delete_mail_permanently_from_folder_type(cs.MAIL_FOLDER_DRAFT, draft_uid)
 
-    def _open_crypto(self, mail_data: dict[str, Any]) -> dict[str, Any] | None:
+    def _open_crypto(self, mail_data: dict[str, Any], collect: bool = False) -> dict[str, Any] | None:
         """Decrypt / verify a fetched mail in place (``mail_data["mail"]`` becomes the message to display).
 
         :param mail_data: dict returned by the client fetch, with the raw bytes in ``raw``
         :type mail_data: dict[str, Any]
+        :param collect: save the certificate of a valid S/MIME signature (see ModuleMailCrypto.open_message)
+        :type collect: bool
         :return: the ``crypto`` block, None if the mail is neither signed nor encrypted
         :rtype: dict[str, Any] | None
         """
@@ -1153,7 +1159,7 @@ class ModuleMail:
         parsed = mail_data.get("mail")
         if isinstance(parsed, Message) and not ModuleMailCrypto.has_crypto(parsed):
             return None
-        message, crypto_info = self.crypto.open_message(raw, mail_data.get("internal_date"))
+        message, crypto_info = self.crypto.open_message(raw, mail_data.get("internal_date"), collect=collect)
         mail_data["mail"] = message
         return crypto_info
 
@@ -1194,7 +1200,7 @@ class ModuleMail:
         # Fetch mail data using IMAP
         mail_data = client.fetch_mail(folder_name, mail_uid)
 
-        crypto_info = self._open_crypto(mail_data)
+        crypto_info = self._open_crypto(mail_data, collect=True)
         mail_detail = self._parse_mail(mail_data)
         self._apply_crypto_info(mail_detail, crypto_info)
         if with_rights:

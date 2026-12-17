@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 
 
 from app.config.settings.DomainSettings import UserModuleSettings, UserModuleSettingsObj, MailSettings, MailSettingsObj
+from app.interface.mail.InterfaceApiMailKeys import email_visibility_check
 from app.module.mail.ModuleMail import ModuleMail
 from app.module.mail.crypto.ModuleMailCrypto import ModuleMailCrypto, MissingRecipientKeysException
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
@@ -38,7 +39,9 @@ class InterfaceApiMailSend:
         self.mail_settings = MailSettingsObj(user_domain[MailSettings.subparent])
         self.mail_module = ModuleMail(user, self.mail_settings, process_setting)
         self.mail_outgoing_module = ModuleMailOutgoing(user, self.mail_settings, process_setting)
-        self.mail_crypto_module: ModuleMailCrypto | None = self.mail_module.crypto
+        # Own crypto module: encrypting needs the visibility rules of the user sources
+        self.mail_crypto_module: ModuleMailCrypto | None = ModuleMailCrypto(
+            user, self.mail_settings, process_setting, is_email_visible=email_visibility_check(user, user_domain))
 
 
     def _validate_recipient_count(self, mail_data: dict) -> None:

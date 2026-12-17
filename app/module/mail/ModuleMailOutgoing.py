@@ -151,19 +151,27 @@ class ModuleMailOutgoing:
         :type extra_headers: dict | None
         :param crypto: Module used to sign / encrypt; None means the mail is sent as is.
         :type crypto: ModuleMailCrypto | None
-        :return: The built EmailMessage that was sent (signed / encrypted if asked, so the copy
-            saved in Sent is too).
+        :return: The message to save in Sent (signed / encrypted if asked; an encrypted mail is sent
+            as one copy per recipient and saved encrypted for the sender only).
         :rtype: EmailMessage
         """
         message = self._build_body(mail_data)
-        if crypto is not None:
-            protected = crypto.protect(account_id, mail_data, message)
-            if protected is not None:
-                message = protected
-        self._apply_headers(message, mail_data, extra_headers)
+        protected = crypto.protect(account_id, mail_data, message) if crypto is not None else None
+        if protected is None:
+            self._apply_headers(message, mail_data, extra_headers)
+            self.send_raw_message(account_id, message)
+            return message
 
-        self.send_raw_message(account_id, message)
-        return message
+        # Same Message-ID and Date on every copy: it is one mail
+        message_id = make_msgid(domain=get_domain_from_mail(parseaddr(mail_data.get("from_addr", ""))[1]))
+        date = formatdate(localtime=True)
+        for copy, envelope_to in protected.copies:
+            # A copy for one recipient never lists the Bcc recipients
+            self._apply_headers(copy, mail_data, extra_headers, message_id, date, with_bcc=not envelope_to)
+        if all(protected.sent_copy is not copy for copy, _ in protected.copies):
+            self._apply_headers(protected.sent_copy, mail_data, extra_headers, message_id, date)
+        self.send_raw_messages(account_id, protected.copies)
+        return protected.sent_copy
 
     @staticmethod
     def _build_body(mail_data: dict) -> EmailMessage:
@@ -204,7 +212,8 @@ class ModuleMailOutgoing:
         return message
 
     @staticmethod
-    def _apply_headers(message: EmailMessage, mail_data: dict, extra_headers: dict | None) -> None:
+    def _apply_headers(message: EmailMessage, mail_data: dict, extra_headers: dict | None,
+                       message_id: str | None = None, date: str | None = None, with_bcc: bool = True) -> None:
         """Set the RFC 5322 headers (From, To, Subject, Message-ID, Date...) on the outer message.
 
         :param message: The message to send (body, possibly signed / encrypted)
@@ -213,6 +222,12 @@ class ModuleMailOutgoing:
         :type mail_data: dict
         :param extra_headers: Extra headers, never overwrite the standard ones
         :type extra_headers: dict | None
+        :param message_id: Message-ID to use (copies of one mail), default a new one
+        :type message_id: str | None
+        :param date: Date to use (copies of one mail), default now
+        :type date: str | None
+        :param with_bcc: False for a copy sent to one recipient: the Bcc header would show the Bcc recipients
+        :type with_bcc: bool
         """
         message["From"] = mail_data["from_addr"]
         message["To"] = ", ".join(mail_data["to"])
@@ -220,7 +235,7 @@ class ModuleMailOutgoing:
 
         if cc := mail_data.get("cc"):
             message["Cc"] = ", ".join(cc)
-        if bcc := mail_data.get("bcc"):
+        if with_bcc and (bcc := mail_data.get("bcc")):
             message["Bcc"] = ", ".join(bcc)
         if mail_data.get("return_receipt", False):
             message["Disposition-Notification-To"] = message["From"]  # RFC 3798
@@ -236,14 +251,15 @@ class ModuleMailOutgoing:
 
         # --- Message-ID: generate once, never overwrite ---
         if "Message-ID" not in message:
-            _, addr = parseaddr(mail_data.get("from_addr", ""))
-            domain = get_domain_from_mail(addr)
-            message["Message-ID"] = make_msgid(domain=domain)
+            if message_id is None:
+                _, addr = parseaddr(mail_data.get("from_addr", ""))
+                message_id = make_msgid(domain=get_domain_from_mail(addr))
+            message["Message-ID"] = message_id
 
         # --- Date: always reflect the actual send time ---
         if "Date" in message:
             del message["Date"]
-        message["Date"] = formatdate(localtime=True)
+        message["Date"] = date or formatdate(localtime=True)
 
         # --- Extra RFC 5322 headers ---
         if extra_headers:
@@ -270,3 +286,23 @@ class ModuleMailOutgoing:
             "Sending message from account '%s' subject='%s'", account_id, message["Subject"],
         )
         client.send_mail(message)
+
+    def send_raw_messages(self, account_id: str, messages: list[tuple[EmailMessage, list[str]]]) -> None:
+        """Send several already-built messages through one connection of the account's outgoing client
+        (copies of an encrypted mail, one per recipient).
+
+        :param account_id: Account identifier (DEFAULT_IDENTITY_KEY_VALUE or external id).
+        :param messages: (message, envelope recipients); an empty list sends to the recipients of the headers.
+        :raises RequestException: a message was refused; the ones before it are already sent
+        """
+        client = self._open_client_for(account_id)
+        logger_mail_server.info("Sending %d messages from account '%s' subject='%s'",
+                                len(messages), account_id, messages[0][0]["Subject"] if messages else "")
+        for sent, (message, envelope_to) in enumerate(messages):
+            try:
+                client.send_mail(message, envelope_to or None)
+            except RequestException:
+                if sent:
+                    logger_mail_server.error("Sending stopped from account '%s' after %d of %d messages",
+                                             account_id, sent, len(messages))
+                raise

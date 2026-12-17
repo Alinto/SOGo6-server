@@ -53,6 +53,7 @@ class FakeSMTPConnection:
 
         # Records of sent messages
         self.sent_messages: list = []
+        self.envelopes: list = []
 
     def set_debuglevel(self, level: int) -> None:
         self.debug_level = level
@@ -73,8 +74,9 @@ class FakeSMTPConnection:
             raise smtplib.SMTPAuthenticationError(535, b"Authentication credentials invalid")
         return (235, b"2.7.0 Authentication successful")
 
-    def send_message(self, message) -> dict:
+    def send_message(self, message, to_addrs=None) -> dict:
         self.sent_messages.append(message)
+        self.envelopes.append(to_addrs)
         return {}
 
     def quit(self) -> tuple:
@@ -490,6 +492,15 @@ class TestSendMail:
         client.send_mail(_make_message())
 
         assert len(fake_conn.sent_messages) == 1
+        assert fake_conn.envelopes == [None]
+
+    def test_send_mail_to_envelope_recipients(self):
+        fake_conn = FakeSMTPConnection()
+        client = connected_client(fake_conn)
+
+        client.send_mail(_make_message(), ["bcc@example.org"])
+
+        assert fake_conn.envelopes == [["bcc@example.org"]]
 
     def test_send_mail_passes_correct_message_object(self):
         fake_conn = FakeSMTPConnection()

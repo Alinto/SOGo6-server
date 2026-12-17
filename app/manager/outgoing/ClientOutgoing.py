@@ -37,5 +37,9 @@ class ClientOutgoing(metaclass=ABCMeta):
         """
 
     @abstractmethod
-    def send_mail(self, message: Message) -> None:
-        """Send a mail."""
+    def send_mail(self, message: Message, to_addrs: list[str] | None = None) -> None:
+        """Send a mail.
+
+        :param message: the message to send
+        :param to_addrs: envelope recipients, default those of the To, Cc and Bcc headers
+        """
