@@ -6,9 +6,11 @@ from email.utils import getaddresses, parseaddr
 from email import policy
 from typing import TYPE_CHECKING, cast
 
+from app.module.calendar.CalendarConst import MAX_EVENT_ICS_OCCURRENCES
 from app.module.calendar.imip.ImipMessage import ImipMessage
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
+from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
 from app.module.calendar.serializer.EnvelopeIcal import EnvelopeIcal
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -16,7 +18,7 @@ from app.utils.exceptions import RequestException
 if TYPE_CHECKING:
     from app.module.calendar.model.CalEvent import CalEvent
 
-_deserializer: CalEventDeserializerIcal = CalEventDeserializerIcal()
+_deserializer: CalEventsDeserializerIcal = CalEventsDeserializerIcal(CalEventDeserializerIcal())
 
 
 class ImipParser:
@@ -24,7 +26,7 @@ class ImipParser:
 
     Intended for use by the asynchronous agent when polling incoming mail.
     Uses only stdlib (email, re) for MIME parsing; delegates iCalendar
-    parsing to CalEventDeserializerIcal.
+    parsing to CalEventsDeserializerIcal.
     """
 
     @staticmethod
@@ -49,7 +51,7 @@ class ImipParser:
             raise RequestException(error=err.ERROR_CALENDAR_ICS_PARSE_FAILED)
 
         method = ImipParser._extract_method(ical_content)
-        event = _deserializer.deserialize(ical_content)
+        event, occurrences = ImipParser._components(ical_content)
 
         return ImipMessage(
             method=method,
@@ -57,6 +59,7 @@ class ImipParser:
             from_email=from_email,
             to_emails=to_emails,
             ical_content=ical_content,
+            occurrences=occurrences,
         )
 
     @staticmethod
@@ -69,19 +72,47 @@ class ImipParser:
 
         :param ical_bytes: Raw iCalendar (VCALENDAR) bytes.
         :param from_email: Sender address, when known by the caller.
-        :return: The parsed message (method, event, sender, ical_content); to_emails stays empty.
+        :return: The parsed message (method, event and the other components of its object, sender, ical_content);
+            to_emails stays empty.
         :raises RequestException: If the METHOD is missing/unsupported or the iCalendar cannot be read.
         """
         ical_content: str = ical_bytes.decode("utf-8", errors="replace")
         method: ImipMethod = ImipParser._extract_method(ical_content)
-        event: CalEvent = _deserializer.deserialize(ical_content)
+        event, occurrences = ImipParser._components(ical_content)
         return ImipMessage(
             method=method,
             event=event,
             from_email=from_email,
             to_emails=[],
             ical_content=ical_content,
+            occurrences=occurrences,
         )
+
+    @staticmethod
+    def _components(ical_content: str) -> tuple[CalEvent, list[CalEvent]]:
+        """Return the event of a message and the detached occurrences of its series it carries: an object is a single
+        event, or a series with its detached occurrences (RFC 5546 section 3.2.2.1). The event is the series, the first
+        component without RECURRENCE-ID, else the first component; the occurrences are the other components of its UID
+        with a RECURRENCE-ID, a malformed component being skipped (see CalEventsDeserializerIcal).
+
+        :raises RequestException: ERROR_CALENDAR_ICS_PARSE_FAILED for a text that is not iCalendar or without
+            component, ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED for more than MAX_EVENT_ICS_OCCURRENCES occurrences,
+            each one written in the calendar of the attendee
+        """
+        components: list[CalEvent] = _deserializer.deserialize(ical_content)
+        if not components:
+            raise RequestException(error=err.ERROR_CALENDAR_ICS_PARSE_FAILED)
+        event: CalEvent = next(
+            (component for component in components if component.recurrence_id is None), components[0]
+        )
+        occurrences: list[CalEvent] = [
+            component
+            for component in components
+            if component is not event and component.uid == event.uid and component.recurrence_id is not None
+        ]
+        if len(occurrences) > MAX_EVENT_ICS_OCCURRENCES:
+            raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
+        return event, occurrences
 
     @staticmethod
     def _extract_ical(msg: Message) -> str | None:

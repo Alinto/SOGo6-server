@@ -21,6 +21,7 @@ from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareCalendar import ShareCalendar
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
+from app.module.calendar.EventLock import EventLock
 from app.module.calendar.file.EventFileProcessor import EventFileProcessor
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
@@ -85,7 +86,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         self._agent: ClientAgent | None = agent
         self._acl: CalendarAclEngine = CalendarAclEngine(share=ShareCalendar(self._db))
         self._sources: CalendarSources = CalendarSources(self._db, acl=self._acl)
-        self._imip: ImipProcessor = ImipProcessor(self._sources)
+        self._imip: ImipProcessor = ImipProcessor(self._sources, cache=cache)
         storage: ClientStorage = import_and_instantiate_manager(
             module_path="app.manager.storage",
             module_and_class_name=f"ClientStorage{process_settings.SOGO_P_STORAGE_TYPE.capitalize()}",
@@ -515,20 +516,27 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
 
         Returns the deleted event when the acting user is its organizer, so the caller can announce
         the cancellation to attendees (iMIP CANCEL); returns None otherwise (nothing to announce).
+        A series deleted lists the attendees of its detached occurrences as well (see CalEvent.with_attendees_of).
         """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         self._acl.check_permission(
             self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE, event=event
         )
         try:
+            is_organizer: bool = calendar_user.owner_organizes(event)
+            # Read before they are deleted with their series
+            occurrences: list[CalEvent] = (
+                source.get_all_occurrences_by_uid(event.require_uid)
+                if is_organizer and event.recurrence_id is None
+                else []
+            )
             scope_result: ScopeResult = RecurrenceScopeProcessor.process_delete(source=source, event=event)
             # Propagate deletion to attendees if the user is the organizer
-            is_organizer: bool = calendar_user.owner_organizes(event)
             if is_organizer:
                 self._sources.propagate(scope_result=scope_result)
             if event.files:
                 self._files.delete_with_event(event, by_organizer=is_organizer)
-            return event if is_organizer else None
+            return event.with_attendees_of(occurrences) if is_organizer else None
         except RequestException:
             raise
         except Exception as exc:
@@ -655,32 +663,37 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         :raises RequestException: ERROR_CALENDAR_EVENT_REVISION_OBSOLETE when sequence is older than
             the stored revision - the event moved after the caller read it.
         :raises RequestException: ERROR_CALENDAR_NOT_ATTENDEE when the owner is not on the guest list.
+        :raises RequestException: ERROR_CACHE_LOCK_TIMEOUT while another answer to the event is written too long.
         """
-        source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
-        self._acl.check_permission(
-            self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND, event=event
-        )
-        try:
-            applied: CalEvent | None = AttendanceProcessor.apply_response(
-                source=source,
-                event=event,
-                attendee_email=calendar_user.owner.mail,
-                status=status,
-                recurrence_id=recurrence_id,
-                proposed_date_start=proposed_date_start,
-                incoming_sequence=sequence,
-                # A direct answer is being made right now - it is by construction the attendee's
-                # latest response.
-                incoming_dtstamp=datetime.now(timezone.utc),
+        _, answered = self._sources.require_event(calendar_user.owner.uid, event_key)
+        # The answers to an event are written into its copies in every calendar: two written at once would lose one,
+        # each copy is read again under the lock of the event
+        with EventLock(self._cache, answered.require_uid):
+            source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
+            self._acl.check_permission(
+                self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.RESPOND, event=event
             )
-            if applied is None:
-                raise RequestException(error=err.ERROR_CALENDAR_EVENT_REVISION_OBSOLETE)
-            return applied
-        except RequestException:
-            raise
-        except Exception as exc:
-            logger_calendar.exception("Unexpected error updating attendance for event %s", event_key)
-            raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
+            try:
+                applied: CalEvent | None = AttendanceProcessor.apply_response(
+                    source=source,
+                    event=event,
+                    attendee_email=calendar_user.owner.mail,
+                    status=status,
+                    recurrence_id=recurrence_id,
+                    proposed_date_start=proposed_date_start,
+                    incoming_sequence=sequence,
+                    # A direct answer is being made right now - it is by construction the attendee's
+                    # latest response.
+                    incoming_dtstamp=datetime.now(timezone.utc),
+                )
+                if applied is None:
+                    raise RequestException(error=err.ERROR_CALENDAR_EVENT_REVISION_OBSOLETE)
+                return applied
+            except RequestException:
+                raise
+            except Exception as exc:
+                logger_calendar.exception("Unexpected error updating attendance for event %s", event_key)
+                raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
 
     def propose_new_time(
         self, calendar_user: CalendarUser, event_key: str, date_start: datetime, sequence: int,

@@ -111,6 +111,26 @@ def _build_module(sources: dict):
     return module
 
 
+class _FakeCache:
+    """Keys of the locks taken (see CacheLock)."""
+
+    def __init__(self):
+        self.keys = {}
+
+    def set(self, key, value, ttl, nx=False):
+        if nx and key in self.keys:
+            return False
+        self.keys[key] = value
+        return True
+
+    def get(self, key, expected_type):
+        return self.keys.get(key)
+
+    def delete(self, *keys):
+        for key in keys:
+            self.keys.pop(key, None)
+
+
 # ========== Tests for set_attendance_status ==========
 
 def test_attendance_accepted():
@@ -124,6 +144,31 @@ def test_attendance_accepted():
 
     assert result.attendees[0].status == AttendeeStatus.ACCEPTED
     assert len(source.updated) == 1
+
+
+def test_attendance_written_under_the_lock_of_the_event():
+    """Two answers written at once into the copies of one event would lose one: the copy is read again, and the answer
+    written, under the lock of the event, by its UID."""
+    event = _make_event(key="evt-key", organizer=_organizer(), attendees=[_attendee("attendee@example.com")])
+    source = _make_source(events=[event])
+    module = _build_module({"cal-key": source})
+    module._cache = _FakeCache()
+    reads, writes = [], []
+    require_event = module._sources.require_event.side_effect
+
+    def read(*args):
+        reads.append(set(module._cache.keys))
+        return require_event(*args)
+
+    module._sources.require_event.side_effect = read
+    update_event = source.update_event
+    source.update_event = lambda written: (writes.append(set(module._cache.keys)), update_event(written))
+
+    module.set_attendance_status(_fake_user("attendee@example.com"), "evt-key", AttendeeStatus.ACCEPTED, sequence=0)
+
+    lock = {"calendar_event_lock:" + event.uid}
+    assert (reads[-1], writes) == (lock, [lock])
+    assert not module._cache.keys
 
 
 def test_attendance_declined():

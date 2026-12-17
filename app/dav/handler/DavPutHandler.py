@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
+    from app.module.calendar.EventLock import EventLock
 
 
 class DavPutHandler(DavHandler):
@@ -36,6 +37,24 @@ class DavPutHandler(DavHandler):
             return self._create(request=request, context=context)
         if self.method not in resource.methods():
             return self._not_allowed(resource)
+        lock: EventLock | None = self._write_lock(resource)
+        if lock is None:
+            self._replace(request=request, resource=resource)
+        else:
+            with lock:
+                # Read again under the lock: the conditions are checked against the object about to be replaced
+                locked: DavResource | None = DavResourceResolver.find(path=request.path, context=context)
+                if locked is None:
+                    return self._create(request=request, context=context)
+                self._replace(request=request, resource=locked)
+        headers: dict[str, str] = self._written_headers(request=request, context=context)
+        return DavResponse(status=HTTPStatus.NO_CONTENT, headers=headers)
+
+    def _replace(self, request: DavRequest, resource: DavResource) -> None:
+        """Replace a resource when its entity tag meets the conditions of the request.
+
+        :raises RequestException: ERROR_DAV_PRECONDITION_FAILED when a condition fails, or the error of the writing
+        """
         self._check_conditions(request=request, etag=self._etag(resource), schedule_tag=self._schedule_tag(resource))
         resource.write(
             body=request.body,
@@ -43,8 +62,6 @@ class DavPutHandler(DavHandler):
             charset=request.charset,
             keep_answers="if-schedule-tag-match" in request.headers,
         )
-        headers: dict[str, str] = self._written_headers(request=request, context=context)
-        return DavResponse(status=HTTPStatus.NO_CONTENT, headers=headers)
 
     def _create(self, request: DavRequest, context: DavContext) -> DavResponse:
         """Create the resource of the path in its collection."""

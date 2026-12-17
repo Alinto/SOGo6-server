@@ -463,6 +463,19 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         for attendee in self.attendees:
             attendee.proposed_date_start = stored.proposed_start_for(attendee.email)
 
+    def with_attendees_of(self, occurrences: list[CalEvent]) -> CalEvent:
+        """Return a copy of a series listing after its attendees the ones of its detached occurrences it does not list,
+        as the CANCEL of the whole series names them (RFC 5546 section 3.2.5): an attendee invited to one occurrence
+        only learns the series is cancelled."""
+        listed: set[str] = {attendee.email for attendee in self.attendees}
+        added: list[CalAttendee] = []
+        for occurrence in occurrences:
+            for attendee in occurrence.attendees:
+                if attendee.email not in listed:
+                    listed.add(attendee.email)
+                    added.append(attendee)
+        return replace(self, attendees=[*self.attendees, *added]) if added else self
+
     def without_proposals(self) -> CalEvent:
         """Return a copy of the event without the start its attendees propose (iTIP COUNTER)."""
         return replace(self, attendees=[replace(attendee, proposed_date_start=None) for attendee in self.attendees])

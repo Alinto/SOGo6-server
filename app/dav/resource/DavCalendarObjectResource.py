@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from app.manager.dav.protocol.model.DavProps import DavProps
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
     from app.manager.dav.protocol.model.DavTimeRange import DavTimeRange
+    from app.module.calendar.EventLock import EventLock
 
 
 class DavCalendarObjectResource(DavResource):
@@ -213,6 +214,10 @@ class DavCalendarObjectResource(DavResource):
 
     def has_content(self) -> bool:
         return True
+
+    def lock(self) -> EventLock:
+        """Return the lock of the event of the object (see InterfaceDavCalendar.lock_event)."""
+        return self._calendar_interface.lock_event(calendar_name=self._calendar_name, object_name=self._object_name)
 
     def schedules(self) -> bool:
         """Return whether the server sends the iMIP messages of the writes of the user (see

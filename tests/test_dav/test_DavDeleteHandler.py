@@ -102,3 +102,38 @@ def test_delete_without_reply():
     assert resource.reply is False
     _process(resource)
     assert resource.reply is True
+
+
+# ========== Tests for the lock of the object ==========
+
+
+class _RecordingLock:
+    def __init__(self, steps):
+        self.steps = steps
+
+    def __enter__(self):
+        self.steps.append("locked")
+
+    def __exit__(self, *args):
+        self.steps.append("released")
+
+
+def test_delete_checked_and_deleted_under_the_lock():
+    """If-Match is checked against the object read again under the lock of its event, then the object deleted."""
+    steps = []
+    resource = FakeResource()
+    resource.delete = lambda reply=True: steps.append("deleted")
+
+    def resolve(path, context):
+        steps.append("read")
+        return resource
+
+    path = "alice@example.org/Calendar/personal/e.ics"
+    with (
+        patch("app.dav.handler.DavDeleteHandler.DavResourceResolver.resolve", side_effect=resolve),
+        patch.object(DavDeleteHandler, "_write_lock", side_effect=lambda found: _RecordingLock(steps)),
+    ):
+        request = DavRequest(method="DELETE", path=path, headers={"if-match": '"v1"'})
+        DavDeleteHandler(authenticator=None).process(request, context=None)
+
+    assert steps == ["read", "locked", "read", "deleted", "released"]

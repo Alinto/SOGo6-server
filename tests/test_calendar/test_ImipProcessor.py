@@ -901,3 +901,123 @@ def test_counter_for_a_task_is_ignored():
 
     assert module.process_imip(_fake_user(), _build_imip_bytes(counter, "COUNTER"), "attendee@example.com") is None
     assert source.updated == []
+
+
+# ========== Tests for the detached occurrences of a REQUEST ==========
+
+
+def _series(**kwargs):
+    return _make_event(
+        organizer=_organizer(),
+        attendees=[_attendee()],
+        recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, count=10),
+        **kwargs,
+    )
+
+
+def _moved(**kwargs):
+    return _make_event(
+        organizer=_organizer(),
+        attendees=[_attendee()],
+        recurrence_id=_dt(2026, 6, 3, 9),
+        title="Moved",
+        date_start=_dt(2026, 6, 3, 14),
+        date_end=_dt(2026, 6, 3, 15),
+        **kwargs,
+    )
+
+
+def test_request_writes_the_occurrences_of_a_new_series():
+    """The occurrence a REQUEST carries with its series is written: read alone, the series would show it at its
+    former time."""
+    source = _make_source(events=[])
+    module = _build_module({"cal-key": source})
+    raw = _serializer.build_imip([_series(), _moved()], "REQUEST").encode("utf-8")
+
+    result = module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+
+    assert (result.recurrence_id, len(source.inserted)) == (None, 1)
+    occurrence = source.occurrences[("evt@example.com", _dt(2026, 6, 3, 9))]
+    assert (occurrence.title, occurrence.date_start) == ("Moved", _dt(2026, 6, 3, 14))
+
+
+def test_request_occurrence_older_than_its_series_written():
+    """An occurrence whose SEQUENCE is lower than the one of the series it comes with is as current as that series:
+    it is compared with the occurrence already detached only."""
+    source = _make_source(events=[_series(sequence=1)])
+    module = _build_module({"cal-key": source})
+    raw = _serializer.build_imip([_series(sequence=3), _moved(sequence=2)], "REQUEST").encode("utf-8")
+
+    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+
+    assert source.occurrences[("evt@example.com", _dt(2026, 6, 3, 9))].title == "Moved"
+
+
+def test_request_stale_series_ignores_its_occurrences():
+    source = _make_source(events=[_series(sequence=5)])
+    module = _build_module({"cal-key": source})
+    raw = _serializer.build_imip([_series(sequence=3), _moved(sequence=3)], "REQUEST").encode("utf-8")
+
+    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+
+    assert not source.occurrences
+    assert not source.updated
+
+
+def test_request_occurrence_older_than_the_one_detached_ignored():
+    """An occurrence coming with its series is compared with the occurrence already detached."""
+    source = _make_source(events=[_series(sequence=5)])
+    detached = dataclasses.replace(_moved(key="occ-key", sequence=6), title="Detached")
+    source.occurrences[("evt@example.com", _dt(2026, 6, 3, 9))] = detached
+    module = _build_module({"cal-key": source})
+    raw = _serializer.build_imip([_series(sequence=5), _moved(sequence=5)], "REQUEST").encode("utf-8")
+
+    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+
+    assert detached.title == "Detached"
+
+
+# ========== Tests for the lock of the event ==========
+
+
+class _FakeCache:
+    """Keys of the locks taken (see CacheLock)."""
+
+    def __init__(self):
+        self.keys = {}
+
+    def set(self, key, value, ttl, nx=False):
+        if nx and key in self.keys:
+            return False
+        self.keys[key] = value
+        return True
+
+    def get(self, key, expected_type):
+        return self.keys.get(key)
+
+    def delete(self, *keys):
+        for key in keys:
+            self.keys.pop(key, None)
+
+
+@pytest.mark.parametrize("method", ["REPLY", "REQUEST"])
+def test_message_applied_under_the_lock_of_the_event(method):
+    """An answer received is written into the copy of the organizer, an invitation into the one of the attendee, under
+    the lock of the event: the answers of the other attendees are written into the same copies."""
+    stored = _make_event(organizer=_organizer(), attendees=[_attendee("attendee@example.com")])
+    source = _make_source(events=[stored])
+    module = _build_module({"cal-key": source})
+    cache = _FakeCache()
+    module._imip = ImipProcessor(module._sources, cache=cache)
+    writes = []
+    update_event = source.update_event
+    source.update_event = lambda written: (writes.append(set(cache.keys)), update_event(written))
+    received = _make_event(
+        organizer=_organizer(), sequence=2, attendees=[_attendee("attendee@example.com", AttendeeStatus.ACCEPTED)]
+    )
+    sender = "attendee@example.com" if method == "REPLY" else "organizer@example.com"
+
+    module.process_imip(_fake_user(), _build_imip_bytes(received, method), sender)
+
+    assert writes and all(held == {"calendar_event_lock:evt@example.com"} for held in writes)
+    assert not cache.keys

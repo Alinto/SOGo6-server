@@ -730,6 +730,32 @@ def test_delete_event_attendee_deletes_own_copy():
     assert "organizer:evt@example.com" not in source.deleted_uids
 
 
+def test_delete_series_cancelled_for_the_attendees_of_its_occurrences():
+    """The CANCEL of a whole series goes to all its attendees (RFC 5546 section 3.2.5), the ones invited to one of its
+    occurrences only included."""
+    organizer = CalOrganizer(email="user@example.com")
+    series = _make_event(
+        key="evt-key",
+        organizer=organizer,
+        attendees=[CalAttendee(email="bob@example.com")],
+        recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, count=5),
+    )
+    occurrence = replace(
+        series,
+        key="occ-key",
+        recurrence_id=_dt(2026, 3, 2, 9),
+        recurrence_rule=None,
+        attendees=[CalAttendee(email="bob@example.com"), CalAttendee(email="carol@example.com")],
+    )
+    source = _make_source(events=[series])
+    source.get_all_occurrences_by_uid = lambda uid: [occurrence] if uid == series.uid else []
+    module = _build_module({"cal-key": source})
+
+    cancelled = module.delete_event(_fake_user("user@example.com"), "evt-key")
+
+    assert [attendee.email for attendee in cancelled.attendees] == ["bob@example.com", "carol@example.com"]
+
+
 # ========== update_event - sequence ==========
 
 def test_update_event_increments_sequence():

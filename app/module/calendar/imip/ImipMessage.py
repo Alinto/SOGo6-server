@@ -24,3 +24,5 @@ class ImipMessage:
     ical_content: str = ""
     # The files of the event a REQUEST carries, none for the other methods
     files: ImipFiles = field(default_factory=ImipFiles)
+    # The other components of the object of a message read, after its event: the detached occurrences of the series
+    occurrences: list[CalEvent] = field(default_factory=list)

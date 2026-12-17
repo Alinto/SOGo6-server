@@ -19,6 +19,7 @@ from app.config.settings.DomainSettings import (
     MailSettingsObj,
 )
 from app.config.settings.UserSettings import UserCalendarGeneralSettings, UserGeneralSettings
+from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (
     SCHEDULE_STATUS_INVALID_USER,
@@ -32,6 +33,7 @@ from app.manager.dav.protocol.model.DavScheduleResponse import DavScheduleRespon
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.CalendarConst import MAX_FREEBUSY_DAYS
+from app.module.calendar.EventLock import EventLock
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
@@ -117,6 +119,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """
         self.user: User = user
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=cache)
+        self._cache: ClientRedis = cache
         self._mail_outgoing: ModuleMailOutgoing = ModuleMailOutgoing(
             user, MailSettingsObj(user_domain_settings[MailSettings.subparent]), process_setting
         )
@@ -450,6 +453,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """Return the properties of an event of a calendar, from the names of the calendar and of the event in the
         path, or None for an unknown event (see get_all_events)."""
         return self.get_all_events(calendar_name=calendar_name, object_names=[object_name]).get(object_name)
+
+    def lock_event(self, calendar_name: str, object_name: str) -> EventLock:
+        """Return the lock of an event found in the request (see EventLock), held while a client reads it again,
+        checks its entity tag and writes it: the answers of its attendees write its copies too."""
+        events: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
+        return EventLock(self._cache, events[0].require_uid)
 
     def get_event_ics(self, calendar_name: str, object_name: str, object_url: str | None = None) -> str:
         """Return an event found by get_all_events or get_event in the request, as a VCALENDAR holding its
@@ -950,9 +959,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         return ImipBuilder.build_reply(written, calendar_user)
 
     def _send(self, message: ImipMessage | None) -> None:
-        """Send the iMIP message of a write, when the server schedules (see schedules)."""
+        """Send the iMIP message of a write, when the server schedules (see schedules), once the write releases the
+        lock of its event (see CacheLock.after_release): the answers of the attendees, which wait for the lock, never
+        wait for the mail server."""
         if message is not None and self.schedules():
-            ImipSender.send(self._mail_outgoing, message)
+            CacheLock.after_release(lambda: ImipSender.send(self._mail_outgoing, message))
 
     def _require_calendar(self, name: str) -> CalCalendar:
         """Return the calendar named in a path: one the user owns by its name or its key, else one shared with the user

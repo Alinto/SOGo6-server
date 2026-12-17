@@ -6,9 +6,14 @@ from unittest.mock import patch
 
 import pytest
 
+from app.auth.User import User
 from app.dav.handler.DavHandler import DavHandler
+from app.dav.model.DavAccount import DavAccount
 from app.dav.model.DavRequest import DavRequest
 from app.dav.model.DavResponse import DavResponse
+from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
+from app.dav.resource.DavCalendarResource import DavCalendarResource
+from app.manager.dav.protocol.model.DavProps import DavProps
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -95,3 +100,25 @@ def test_check_conditions(headers, etag, met):
     with pytest.raises(RequestException) as ex:
         DavHandler._check_conditions(request=request, etag=etag)
     assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED
+
+
+# ========== Tests for the lock of a write ==========
+
+
+def test_write_lock_of_a_calendar_object():
+    """A calendar object is written under the lock of its event, whose copies the answers of its attendees write too;
+    another resource under none."""
+    account = DavAccount(user=User("alice@example.org", "secret"), alias=None, root="/dav/")
+    interface = SimpleNamespace(lock_event=lambda calendar_name, object_name: ("lock", calendar_name, object_name))
+    calendar_object = DavCalendarObjectResource(
+        account=account,
+        calendar_name="personal",
+        object_name="e.ics",
+        properties=DavProps(values={}),
+        calendar_interface=interface,
+    )
+    calendar = DavCalendarResource(
+        account=account, name="personal", properties=DavProps(values={}), calendar_interface=interface
+    )
+    assert DavHandler._write_lock(calendar_object) == ("lock", "personal", "e.ics")
+    assert DavHandler._write_lock(calendar) is None

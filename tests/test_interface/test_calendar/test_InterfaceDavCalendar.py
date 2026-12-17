@@ -11,6 +11,7 @@ from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
 from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalendarOutlook
+from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.DavName import DavName
@@ -1864,3 +1865,46 @@ def test_update_invitation_proposal_withdrawn_sends_nothing(interface, monkeypat
     )
     _updated(interface, "single@example.org.ics", ics)
     assert _sent(interface) == []
+
+
+# ========== Tests for the lock of an event ==========
+
+
+class _FakeCache:
+    def __init__(self):
+        self.keys = {}
+
+    def set(self, key, value, ttl, nx=False):
+        if nx and key in self.keys:
+            return False
+        self.keys[key] = value
+        return True
+
+    def get(self, key, expected_type):
+        return self.keys.get(key)
+
+    def delete(self, *keys):
+        for key in keys:
+            self.keys.pop(key, None)
+
+
+def test_lock_of_an_event_by_its_uid(interface):
+    """An event is locked by its UID, the one of its copies in the other calendars, whatever its name in the path."""
+    interface._cache = _FakeCache()
+    interface.get_event(calendar_name="personal", object_name="weekly@example.org.ics")
+    with interface.lock_event(calendar_name="personal", object_name="weekly@example.org.ics"):
+        assert set(interface._cache.keys) == {"calendar_event_lock:weekly@example.org"}
+    assert not interface._cache.keys
+
+
+def test_mails_of_a_write_sent_once_the_lock_released(interface, monkeypatch):
+    """A write under the lock of its event sends its mails once it releases it: the answers of the attendees, which wait
+    for the lock, never wait for the mail server."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    ics = _event_ics(
+        "meeting", "SUMMARY:Meeting", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org"
+    )
+    with CacheLock(_FakeCache(), "calendar_event_lock:meeting"):
+        interface.create_event(calendar_name="personal", object_name="meeting.ics", body=ics)
+        assert _sent(interface) == []
+    assert _sent(interface) == [("bob@example.org", "Invitation: Meeting")]

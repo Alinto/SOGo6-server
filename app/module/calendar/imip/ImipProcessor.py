@@ -5,6 +5,7 @@ import dataclasses
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
+from app.module.calendar.EventLock import EventLock
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
@@ -16,6 +17,7 @@ from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
     from app.auth.User import User
+    from app.manager.cache.ClientRedis import ClientRedis
     from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalEvent import CalEvent
@@ -32,8 +34,11 @@ class ImipProcessor:
     - ModuleCalendar thin-wrapper methods for backward compatibility.
     """
 
-    def __init__(self, sources: CalendarSources) -> None:
+    def __init__(self, sources: CalendarSources, cache: ClientRedis | None = None) -> None:
+        """``cache`` holds the lock of an event (see EventLock), its copies written one message at a time: none
+        without cache."""
         self._sources = sources
+        self._cache: ClientRedis | None = cache
 
     @staticmethod
     def _parse_and_validate(ical_bytes: bytes, expected_method: ImipMethod) -> ImipMessage:
@@ -100,9 +105,16 @@ class ImipProcessor:
 
     def _apply_answer(self, owner: User, ical_bytes: bytes, from_email: str, method: ImipMethod) -> CalEvent | None:
         """Apply the answer of an attendee received in a REPLY, or in a COUNTER with the start it proposes (see
-        process_reply)."""
+        process_reply), under the lock of the event: the answers of the other attendees are written into the same
+        copies."""
         message: ImipMessage = self._parse_and_validate(ical_bytes, method)
+        with EventLock(self._cache, message.event.require_uid):
+            return self._apply_answer_to(owner=owner, message=message, from_email=from_email, method=method)
 
+    def _apply_answer_to(
+        self, owner: User, message: ImipMessage, from_email: str, method: ImipMethod
+    ) -> CalEvent | None:
+        """Apply the answer a REPLY or a COUNTER read carries (see _apply_answer)."""
         result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, message.event.require_uid)
         if result is None:
             logger_calendar.info(
@@ -207,13 +219,37 @@ class ImipProcessor:
         When it does not exist, it is inserted into the owner's default calendar.
         Called when an attendee's mailbox receives an invitation or update.
 
+        The detached occurrences the message carries with its series are written after it, unless the series held
+        is newer than the one of the message (RFC 5546 section 3.2.2.1): read alone, the series would show them at
+        their former time.
+
         :param owner: The attendee (calendar owner) receiving the invitation.
         :param ical_bytes: Raw iCalendar bytes from the iMIP email body.
         :param from_email: Sender (From: header); must match the event organizer or the message is rejected.
         :return: The created or updated event.
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.REQUEST)
-        result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, message.event.require_uid)
+        # The answers of the other attendees are written into the same copy
+        with EventLock(self._cache, message.event.require_uid):
+            event: CalEvent = self._apply_request(owner=owner, event=message.event, from_email=from_email)
+            if event.accepts_revision(message.event.sequence):
+                for occurrence in message.occurrences:
+                    self._apply_request(
+                        owner=owner,
+                        event=occurrence,
+                        from_email=from_email,
+                        with_series=message.event.recurrence_id is None,
+                    )
+        return event
+
+    def _apply_request(self, owner: User, event: CalEvent, from_email: str, with_series: bool = False) -> CalEvent:
+        """Add or update one component of a REQUEST in the calendars of its attendee, a series, a single event or an
+        occurrence. An occurrence that comes ``with_series``, not detached yet, is as current as that series, applied
+        before: it is compared with the occurrence already detached only.
+
+        :return: The created or updated event, or the one held when the component is stale
+        """
+        result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, event.require_uid)
 
         if result is not None:
             source, existing = result
@@ -225,27 +261,27 @@ class ImipProcessor:
             # occurrence, never on the master - its component has no RRULE and single-instance
             # dates, so applying it to the master would collapse the whole series.
             target: CalEvent = existing
-            if message.event.recurrence_id is not None:
+            if event.recurrence_id is not None:
                 occurrence: CalEvent | None = source.get_event_by_recurrence_id(
-                    existing.require_uid, message.event.recurrence_id,
+                    existing.require_uid, event.recurrence_id,
                 )
                 if occurrence is not None:
                     target = occurrence
             # Reject stale updates (RFC 5546 §3.2.2): ignore if the incoming SEQUENCE is lower
-            if not target.accepts_revision(message.event.sequence):
+            if not (with_series and target is existing) and not target.accepts_revision(event.sequence):
                 logger_calendar.info(
                     "Stale iMIP REQUEST for uid=%s (local seq=%d > incoming seq=%d) - ignored",
-                    message.event.uid, target.sequence, message.event.sequence,
+                    event.uid, target.sequence, event.sequence,
                 )
                 return target
-            if message.event.recurrence_id is not None and target is existing:
-                target = source.get_or_create_occurrence(existing, message.event.recurrence_id)
+            if event.recurrence_id is not None and target is existing:
+                target = source.get_or_create_occurrence(existing, event.recurrence_id)
             # Apply shared content only: each user keeps their own reminders, conference data and TRANSP
-            target.apply_organizer_content(message.event)
+            target.apply_organizer_content(event)
             return source.update_event_or_fail(target, "processing iMIP request")
 
         # New invitation: the sender must be the organizer it claims in the payload.
-        self._require_sender_is_organizer(message.event, from_email)
+        self._require_sender_is_organizer(event, from_email)
         # Event not in the owner's calendars - insert into the default calendar
         default_source: CalendarSource | None = self._sources.get_default(owner.uid)
         if default_source is None:
@@ -253,14 +289,14 @@ class ImipProcessor:
         try:
             # Strip the reminders of the organizer before inserting its copy, which keeps its TRANSP until the
             # attendee changes it
-            attendee_event: CalEvent = dataclasses.replace(message.event, reminders=[])
+            attendee_event: CalEvent = dataclasses.replace(event, reminders=[])
             return default_source.insert_event(attendee_event)
         except RequestException:
             raise
         except Exception as exc:
             logger_calendar.exception(
                 "Unexpected error inserting iMIP REQUEST event uid=%s from=%s",
-                message.event.uid, from_email,
+                event.uid, from_email,
             )
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_INSERT_FAILED) from exc
 
@@ -317,21 +353,25 @@ class ImipProcessor:
         :return: The event or occurrence updated, or None for an unknown event or nothing to remove.
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.DECLINECOUNTER)
-        result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, message.event.require_uid)
-        if result is None:
-            logger_calendar.info(
-                "iMIP DECLINECOUNTER for unknown event uid=%s from=%s - ignored", message.event.uid, from_email
+        # The answer kept is written into the copies of the event, as the answers of the other attendees
+        with EventLock(self._cache, message.event.require_uid):
+            result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(
+                owner.uid, message.event.require_uid
             )
-            return None
-        source, event = result
-        if not source.is_writable():
-            raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
-        # Only the organizer of the copy declines a proposal (the incoming organizer is untrusted)
-        self._require_sender_is_organizer(event, from_email)
-        return AttendanceProcessor.drop_proposal(
-            source=source,
-            event=event,
-            attendee_email=owner.mail,
-            recurrence_id=message.event.recurrence_id,
-            declined_at=message.event.dtstamp,
-        )
+            if result is None:
+                logger_calendar.info(
+                    "iMIP DECLINECOUNTER for unknown event uid=%s from=%s - ignored", message.event.uid, from_email
+                )
+                return None
+            source, event = result
+            if not source.is_writable():
+                raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
+            # Only the organizer of the copy declines a proposal (the incoming organizer is untrusted)
+            self._require_sender_is_organizer(event, from_email)
+            return AttendanceProcessor.drop_proposal(
+                source=source,
+                event=event,
+                attendee_email=owner.mail,
+                recurrence_id=message.event.recurrence_id,
+                declined_at=message.event.dtstamp,
+            )

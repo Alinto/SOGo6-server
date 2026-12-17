@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from app.dav.model.DavContext import DavContext
     from app.dav.model.DavRequest import DavRequest
     from app.dav.resource.DavResource import DavResource
+    from app.module.calendar.EventLock import EventLock
 
 
 class DavDeleteHandler(DavHandler):
@@ -31,7 +32,20 @@ class DavDeleteHandler(DavHandler):
         resource: DavResource = DavResourceResolver.resolve(path=request.path, context=context)
         if self.method not in resource.methods():
             return self._not_allowed(resource)
+        lock: EventLock | None = self._write_lock(resource)
+        if lock is None:
+            self._delete(request=request, resource=resource)
+        else:
+            with lock:
+                # Read again under the lock: the conditions are checked against the object about to be deleted
+                self._delete(request=request, resource=DavResourceResolver.resolve(path=request.path, context=context))
+        return DavResponse(status=HTTPStatus.NO_CONTENT)
+
+    def _delete(self, request: DavRequest, resource: DavResource) -> None:
+        """Delete a resource when its entity tag meets the conditions of the request.
+
+        :raises RequestException: ERROR_DAV_PRECONDITION_FAILED when a condition fails, or the error of the deletion
+        """
         self._check_conditions(request=request, etag=self._etag(resource), schedule_tag=self._schedule_tag(resource))
         # Schedule-Reply: F asks an attendee removing its copy not to reply to the organizer (RFC 6638 section 8.1)
         resource.delete(reply=request.headers.get("schedule-reply", "T").strip().upper() != "F")
-        return DavResponse(status=HTTPStatus.NO_CONTENT)

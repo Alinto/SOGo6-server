@@ -145,3 +145,59 @@ def test_put_creates_with_the_schedule_tag():
     response = _process(resources, path=f"{CALENDAR}/new.ics")
     assert (response.status, response.headers) == (HTTPStatus.CREATED, {"Schedule-Tag": '"s1"'})
 
+
+
+# ========== Tests for the lock of the object ==========
+
+
+class _RecordingLock:
+    def __init__(self, steps):
+        self.steps = steps
+
+    def __enter__(self):
+        self.steps.append("locked")
+
+    def __exit__(self, *args):
+        self.steps.append("released")
+
+
+def test_put_checked_and_written_under_the_lock():
+    """If-Match is checked against the object read again under the lock of its event, then the object written: the
+    write of another request between the check and this one would be lost."""
+    steps = []
+    resource = FakeResource()
+    resource.write = lambda **kwargs: steps.append("written")
+    resources = {f"{CALENDAR}/e.ics": resource}
+
+    def find(path, context):
+        steps.append("read")
+        return resources.get(path)
+
+    with (
+        patch("app.dav.handler.DavPutHandler.DavResourceResolver.find", side_effect=find),
+        patch.object(DavPutHandler, "_write_lock", side_effect=lambda found: _RecordingLock(steps)),
+    ):
+        request = DavRequest(method="PUT", path=f"{CALENDAR}/e.ics", headers={"if-match": '"v1"'}, body=b"VCALENDAR")
+        DavPutHandler(authenticator=None).process(request, context=None)
+
+    assert steps[:5] == ["read", "locked", "read", "written", "released"]
+
+
+@pytest.mark.parametrize("headers, status", [({"if-match": '"v1"'}, None), ({}, HTTPStatus.CREATED)])
+def test_put_of_an_object_deleted_before_the_lock(headers, status):
+    """An object deleted by another request before the lock is taken is created again, unless the client writes the
+    version it read."""
+    calendar = FakeResource()
+    found = iter([FakeResource(), None, calendar, None])
+    with (
+        patch("app.dav.handler.DavPutHandler.DavResourceResolver.find", side_effect=lambda path, context: next(found)),
+        patch.object(DavPutHandler, "_write_lock", side_effect=lambda resource: _RecordingLock([])),
+    ):
+        request = DavRequest(method="PUT", path=f"{CALENDAR}/e.ics", headers=headers, body=b"VCALENDAR")
+        if status is None:
+            with pytest.raises(RequestException) as ex:
+                DavPutHandler(authenticator=None).process(request, context=None)
+            assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED
+        else:
+            assert DavPutHandler(authenticator=None).process(request, context=None).status == status
+    assert calendar.written == ([] if status is None else [("e.ics", b"VCALENDAR", "", None)])
