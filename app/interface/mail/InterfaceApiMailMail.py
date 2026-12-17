@@ -1,4 +1,5 @@
 from __future__ import annotations
+import copy
 from typing import TYPE_CHECKING, Any
 
 from io import BytesIO
@@ -6,7 +7,9 @@ from io import BytesIO
 from marshmallow import ValidationError
 from http import HTTPStatus
 
+from app.auth.User import User
 from app.utils.exceptions import RequestException
+from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.mail.ModuleMail import ModuleMail
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -17,7 +20,6 @@ from app.utils.logger.logger import logger_api
 from app.utils import constants as cs
 
 if TYPE_CHECKING:
-    from app.auth.User import User
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.utils.api.paginate_sort_filter import CollectionPaginateArgs
 
@@ -104,13 +106,26 @@ class InterfaceApiMailMail:
         if not ics_payloads:
             return
         from_email: str = (mail_detail.get("from") or {}).get("email", "")
-        calendar_user: CalendarUser = CalendarUser(user=self.user, owner=self.user)
         try:
+            user: User = self._user_with_aliases()
+            calendar_user: CalendarUser = CalendarUser(user=user, owner=user)
             calendar: ModuleCalendar = ModuleCalendar(self.process_setting)
             for ics in ics_payloads:
                 calendar.process_imip(calendar_user, ics.encode(), from_email)
         except Exception:  # pylint: disable=broad-exception-caught
             logger_api.exception("Inbound iMIP processing failed for an opened mail")
+
+    def _user_with_aliases(self) -> User:
+        """Return a copy of the user with the other addresses its user source gives it, which its session does not
+        keep: CalendarUser.owner_organizes reads them when ImipProcessor applies a REPLY or a COUNTER to an event the
+        user organizes under an alias, as its DAV client may write it. Without them when the user source does not find
+        it."""
+        found: User = User(uid=self.user.uid)
+        user_source: ModuleUserSource = ModuleUserSource.init_from_domain_settings(self.user_domain_settings)
+        user_source.get_contact_info_for_user(self.user, found)
+        user: User = copy.copy(self.user)
+        user.extra_mail = list(found.extra_mail)
+        return user
 
     def delete_mail(self, account_id: str, folder_name: str, mail_uid: str) -> tuple[str|dict, int]:
         """Delete a specific mail (mark as deleted).

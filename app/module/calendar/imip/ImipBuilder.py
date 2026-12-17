@@ -52,8 +52,9 @@ class ImipBuilder:
         object read again, its series and its detached occurrences, or the occurrences of an invitation to some only
         (see _components). Each attendee the server schedules gets one message with the components it attends
         (RFC 5546 section 3.2.2.1), carrying the files the domain of the user lets it attach (see _files), cited as
-        cid:<Content-ID> (RFC 6047 section 5.1). None when someone else organizes the event: an attendee storing or
-        editing an invitation never sends it in the name of its organizer.
+        cid:<Content-ID> (RFC 6047 section 5.1), and asking a reply of each attendee who has not answered (see
+        _asking_replies). None when someone else organizes the event: an attendee storing or editing an invitation
+        never sends it in the name of its organizer.
 
         :param calendar_user: The user writing the event and the owner of its calendar
         :type calendar_user: CalendarUser
@@ -87,7 +88,12 @@ class ImipBuilder:
                 from_email=series.organizer.email,
                 to_emails=recipients,
                 ical_content=_events_serializer.build_imip(
-                    [ImipBuilder._with_cid_attachments(events[i].without_schedule_agent(), files) for i in indexes],
+                    [
+                        ImipBuilder._with_cid_attachments(
+                            ImipBuilder._asking_replies(events[i].without_schedule_agent()), files
+                        )
+                        for i in indexes
+                    ],
                     "REQUEST",
                 ),
                 files=files,
@@ -289,6 +295,18 @@ class ImipBuilder:
                     )
                     for attached in files.attached
                 ),
+            ],
+        )
+
+    @staticmethod
+    def _asking_replies(event: CalEvent) -> CalEvent:
+        """Return a copy of a component asking a reply (RSVP=TRUE, RFC 5545 section 3.2.17) of each attendee who has
+        not answered. Apple Calendar writes no RSVP, and Outlook files an invitation without it but sends no reply."""
+        return dataclasses.replace(
+            event,
+            attendees=[
+                dataclasses.replace(attendee, rsvp=True) if attendee.status == AttendeeStatus.NEEDS_ACTION else attendee
+                for attendee in event.attendees
             ],
         )
 

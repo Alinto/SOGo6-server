@@ -198,6 +198,19 @@ def test_build_request_by_owner_or_acting_user(organizer, sent):
     assert (_request(event, calendar_user) is not None) is sent
 
 
+def _attendee_lines(ical_content):
+    return [line for line in ical_content.replace("\r\n ", "").splitlines() if line.startswith("ATTENDEE")]
+
+
+def test_build_request_rsvp():
+    # Apple Calendar writes no RSVP: without it Outlook accepts and sends the organizer no reply
+    attendees = [_attendee("bob@example.com"), _attendee("carol@example.com", status=AttendeeStatus.ACCEPTED)]
+    event = _make_event(organizer=_organizer(), attendees=attendees)
+    lines = _attendee_lines(_request(event, _fake_user("alice@example.com")).ical_content)
+    assert ["RSVP=TRUE" in line for line in lines] == [True, False]
+    assert [attendee.rsvp for attendee in event.attendees] == [False, False]
+
+
 # ========== Tests for ImipBuilder.build_cancel ==========
 
 def test_build_cancel_returns_message():

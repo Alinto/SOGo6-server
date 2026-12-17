@@ -1,4 +1,6 @@
 # pylint: disable=invalid-sequence-index
+from app.auth.User import User
+from app.interface.mail import InterfaceApiMailMail as interface_module
 from app.interface.mail.InterfaceApiMailMail import InterfaceApiMailMail
 from app.utils.exceptions import RequestException
 from app.utils import errors as err
@@ -626,3 +628,48 @@ def test_open_mail_for_edit_module_error():
 
     assert status_code == 400
     assert result["error_code"] == "S000300"
+
+
+# ========== Tests for the calendar part of an opened mail ==========
+
+class FakeUserSource:
+    """Finds the user in its user source with an alias."""
+    def get_contact_info_for_user(self, user_auth, user_to_find):
+        user_to_find.source_id = "users"
+        user_to_find.mail = user_auth.mail
+        user_to_find.extra_mail = ["alias@example.org"]
+
+
+class RecordingCalendar:
+    calendar_users = []
+
+    def __init__(self, process_setting):
+        pass
+
+    def process_imip(self, calendar_user, ical_bytes, from_email):
+        RecordingCalendar.calendar_users.append(calendar_user)
+
+
+def test_get_mail_detail_gives_the_aliases_to_the_calendar(monkeypatch):
+    # The session keeps no alias, and the organizer of an event answered may be one of them
+    fake_module = FakeModuleMail()
+    fake_module.get_mail_detail_result = {
+        "uid": 42, "mail_type": ["event"], "mail_type_data": [{"ics_content": "BEGIN:VCALENDAR"}],
+        "from": {"email": "attendee@example.org"},
+    }
+    interface = make_interface(fake_module)
+    interface.user = User("user@example.org", "secret")
+    interface.user.mail = "user@example.org"
+    interface.user_domain_settings = {}
+    interface.process_setting = None
+    monkeypatch.setattr(
+        interface_module.ModuleUserSource, "init_from_domain_settings", lambda settings: FakeUserSource()
+    )
+    monkeypatch.setattr(interface_module, "ModuleCalendar", RecordingCalendar)
+    RecordingCalendar.calendar_users = []
+
+    interface.get_mail_detail(account_id=0, folder_name="INBOX", mail_uid=42)
+
+    owner = RecordingCalendar.calendar_users[0].owner
+    assert (owner.mail, owner.extra_mail, owner.password) == ("user@example.org", ["alias@example.org"], "secret")
+    assert interface.user.extra_mail == []

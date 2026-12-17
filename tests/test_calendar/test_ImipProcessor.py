@@ -814,6 +814,22 @@ def test_counter_to_a_non_organizer_copy_is_ignored():
     assert org_event.proposed_start_for("attendee@example.com") is None
 
 
+@pytest.mark.parametrize("method", ["REPLY", "COUNTER"])
+def test_answer_to_an_organizer_under_an_alias(method):
+    # Apple Calendar organizes under any address the server announces, an alias of the account included
+    org_event = _make_event(organizer=_organizer("alias@example.com"), attendees=[_attendee()])
+    module = _build_module({"cal-key": _make_source(events=[org_event])})
+    answer = _make_event(
+        organizer=_organizer("alias@example.com"), attendees=[_attendee(status=AttendeeStatus.ACCEPTED)]
+    )
+    calendar_user = _fake_user()
+    calendar_user.owner.extra_mail = ["Alias@example.com"]
+
+    result = module.process_imip(calendar_user, _build_imip_bytes(answer, method), "attendee@example.com")
+
+    assert result.attendees[0].status == AttendeeStatus.ACCEPTED
+
+
 def test_counter_from_a_stranger_is_rejected():
     org_event = _make_event(organizer=_organizer(), attendees=[_attendee()])
     module = _build_module({"cal-key": _make_source(events=[org_event])})

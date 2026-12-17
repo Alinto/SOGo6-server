@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
+from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -116,8 +117,8 @@ class ImipProcessor:
         # Attendee responses are recorded on the organizer's copy only. A REPLY landing in another
         # attendee's mailbox is misdirected, not hostile - drop it without raising. Logged as a
         # warning rather than an error: it is anomalous, but caused by an external sender and there
-        # is nothing an operator can act on.
-        if not event.is_organized_by(owner.mail):
+        # is nothing an operator can act on. The owner organizes under any of its addresses, an alias included.
+        if not CalendarUser(user=owner, owner=owner).owner_organizes(event):
             logger_calendar.warning(
                 "iMIP %s for uid=%s received by %s who is not the organizer - ignored",
                 method.value, message.event.uid, owner.mail,
