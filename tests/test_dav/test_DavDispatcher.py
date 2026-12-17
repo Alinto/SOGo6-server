@@ -133,6 +133,22 @@ def test_unauthorized_carries_challenge():
     assert response.headers["WWW-Authenticate"] == DAV_AUTH_CHALLENGE
 
 
+@pytest.mark.parametrize("error", [err.ERROR_AUTHENTICATED_ROUTE, err.ERROR_WRONG_AUTHORIZATION_TYPE])
+def test_credentials_missing_or_malformed_carry_challenge(error):
+    response = _dispatch(FakePropfindHandler(error=error), DavRequest(method="PROPFIND", path=""))
+    assert (response.status, response.headers["WWW-Authenticate"]) == (HTTPStatus.UNAUTHORIZED, DAV_AUTH_CHALLENGE)
+
+
+def test_credentials_of_the_server_refused_without_challenge(caplog):
+    """A user source refusing the credentials of the server, a service account of LDAP, is a fault of the server: a
+    401 would have the client ask the user again a password that is right."""
+    caplog.set_level(logging.INFO, logger="sogolog.dav")
+    handler = FakePropfindHandler(error=err.ERROR_LDAP_BIND_WRONG_CRED)
+    response = _dispatch(handler, DavRequest(method="PROPFIND", path=""))
+    assert (response.status, response.headers) == (HTTPStatus.INTERNAL_SERVER_ERROR, {})
+    assert [record.levelno for record in caplog.records if record.name == "sogolog.dav"] == [logging.ERROR]
+
+
 def test_insecure_forbidden_without_challenge():
     handler = FakePropfindHandler(error=err.ERROR_DAV_INSECURE_CONNECTION)
     response = _dispatch(handler, DavRequest(method="PROPFIND", path=""))

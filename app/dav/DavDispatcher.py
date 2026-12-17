@@ -122,6 +122,13 @@ class DavDispatcher:
         }
     )
 
+    # Errors of the credentials of the client, the only ones answered with 401 and its challenge. Another 401 is a user
+    # source refusing the credentials of the server, its service account of LDAP: answered 500, a challenge would have
+    # the client ask the user again a password that is right
+    _CLIENT_CREDENTIALS_REFUSED: frozenset[err.E] = frozenset(
+        {err.ERROR_AUTHENTICATED_ROUTE, err.ERROR_WRONG_AUTHORIZATION_TYPE, err.ERROR_LOGIN_FAILED}
+    )
+
     def __init__(
         self,
         handlers: list[DavHandler],
@@ -138,7 +145,8 @@ class DavDispatcher:
     def dispatch(self, request: DavRequest) -> DavResponse:
         """Run the handler of the request method and return its response.
 
-        A 401 always carries the Basic challenge, which this status requires (RFC 9110 section 15.5.2).
+        A 401 always carries the Basic challenge, which this status requires (RFC 9110 section 15.5.2): it answers the
+        credentials of the client only (see _CLIENT_CREDENTIALS_REFUSED).
         """
         if self._sogo_state != cs.SOGO_OK:
             return DavResponse(status=HTTPStatus.SERVICE_UNAVAILABLE)
@@ -151,6 +159,8 @@ class DavDispatcher:
             status: HTTPStatus = HTTPStatus(ex.http_status)
             if ex.error in DavDispatcher._PRECONDITIONS_FAILED:
                 status = HTTPStatus.FORBIDDEN
+            elif status == HTTPStatus.UNAUTHORIZED and ex.error not in DavDispatcher._CLIENT_CREDENTIALS_REFUSED:
+                status = HTTPStatus.INTERNAL_SERVER_ERROR
             log_level: int = logging.WARNING
             if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 log_level = logging.ERROR
