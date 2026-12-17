@@ -16,6 +16,9 @@ if TYPE_CHECKING:
     from app.auth.User import User
     from app.manager.user_source.ClientUserSource import ClientUserSource
 
+#Most resources listed per user source by list_all_resources (administration)
+MAX_RESOURCES_LISTED = 10000
+
 MAP_KEY_CLASS = {
     "ldap": "ClientLdap",
     "db": "ClientSQLUserSource"
@@ -576,35 +579,209 @@ class ModuleUserSource:
             return resources
         for email in {email.lower() for email in emails if email}:
             for us_settings in sources:
-                resource = self._find_resource_in_one_us(user_auth, email, us_settings)
+                resource = self._find_resource_in_one_us(user_auth, email, us_settings, by_uid=False)
                 if resource is not None:
                     resources[email] = resource
                     break
         return resources
 
-    def _find_resource_in_one_us(self, user_auth: User, email: str, us: UserSourceSettingsObj) -> UserSourceResource | None:
+    def find_resources_by_uid(self, user_auth: User, uids: list[str]) -> dict[str, UserSourceResource]:
         """
-        Look for a resource with this address (any US_MAIL field) in one user source.
+        Find which of the given uids (US_FIELD_UID) are resources of the user sources of the domain.
+        Only the user sources with US_HAS_RESOURCE are queried.
+
+        :param user_auth: The user asking (used to bind on the user sources)
+        :type user_auth: User
+        :param uids: Uids to check (e.g. free/busy targets)
+        :type uids: list[str]
+        :return: The resources found, by uid as given
+        :rtype: dict[str, UserSourceResource]
+        """
+        resources: dict[str, UserSourceResource] = {}
+        sources = [us for us in self.all_user_sources.values() if us.US_HAS_RESOURCE]
+        for uid in {uid for uid in uids if uid} if sources else set():
+            for us_settings in sources:
+                resource = self._find_resource_in_one_us(user_auth, uid, us_settings, by_uid=True)
+                if resource is not None:
+                    resources[uid] = resource
+                    break
+        return resources
+
+    def list_all_resources(self, user_auth: User) -> list[UserSourceResource]:
+        """
+        Every resource of the user sources of the domain with US_HAS_RESOURCE, sorted by name.
+        For the administration: the visibility rules of the address book do not apply.
+
+        :param user_auth: The user asking (used to bind on the user sources)
+        :type user_auth: User
+        :return: The resources
+        :rtype: list[UserSourceResource]
+        """
+        resources: list[UserSourceResource] = []
+        for us_settings in self.all_user_sources.values():
+            if not us_settings.US_HAS_RESOURCE:
+                continue
+            search_cond: Condition.Condition | None = self._resource_condition(us_settings)
+            if search_cond is None:
+                continue
+            client_us = self._get_manager_for_user_source(us_settings)
+            search_iter = client_us.search_user("", search_cond,
+                                                MAX_RESOURCES_LISTED, offset=0, sort=us_settings.US_FIELD_CN, order="asc",
+                                                username=user_auth.uid, domain=user_auth.domain,
+                                                password=user_auth.password, with_total=False)
+            next(search_iter)  # total placeholder, not computed
+            for record in search_iter:
+                resource = self._resource_from_record(record, us_settings, "")
+                if resource is not None:
+                    resources.append(resource)
+        resources.sort(key=lambda resource: resource.cn.lower())
+        return resources
+
+    @staticmethod
+    def _resource_condition(us: UserSourceSettingsObj) -> Condition.Condition | None:
+        """
+        Condition narrowing a search to the entries that may be resources (is_resource_record has the last word):
+        a US_FIELD_KIND value in US_RESOURCE_KINDS, or for LDAP the calendarResource objectClass.
+
+        :param us: User source settings
+        :type us: UserSourceSettingsObj
+        :return: The condition, or None if this user source cannot tell its resources
+        :rtype: Condition.Condition | None
+        """
+        conds: list[Condition.Condition] = []
+        if us.US_FIELD_KIND:
+            conds.extend(Condition.EqualCondition(us.US_FIELD_KIND, kind) for kind in us.US_RESOURCE_KINDS)
+        if us.US_TYPE == "ldap":
+            conds.append(Condition.EqualCondition("objectClass", "calendarResource"))
+        if not conds:
+            return None
+        return conds[0] if len(conds) == 1 else Condition.OrCondition(*conds)
+
+    def search_resources(self, search: str, user: User, limit: int = 100) -> list[dict]:
+        """
+        Search the resources that can be booked, for the resource field of the event form.
+        Unlike search_for_all_us, it returns resources only, and searches the US_RESOURCE_SEARCH fields
+        (uid, name and first address when not set). The visibility rules of the address book apply.
+
+        Each result: us_uid, uid, name, email, description (US_RESOURCE_EXTRA_INFO, "" if not set),
+        kind (US_FIELD_KIND, "" if not set) and max_bookings (0: no limit, -1: one booking at a time
+        but it can be forced, N: at most N simultaneous bookings).
+
+        :param search: Text to look for, "" for every resource
+        :type search: str
+        :param user: The user searching
+        :type user: User
+        :param limit: Maximum number of results, all user sources together
+        :type limit: int
+        :return: The resources found, sorted by name within each user source
+        :rtype: list[dict]
+        """
+        results: list[dict] = []
+        for us_settings in self.all_user_sources.values():
+            if len(results) >= limit:
+                break
+            if not us_settings.US_HAS_RESOURCE:
+                continue
+            resource_cond: Condition.Condition | None = self._resource_condition(us_settings)
+            if resource_cond is None:
+                continue
+            wildcard = "%" if us_settings.US_TYPE == "db" else "*"
+            search_cond: Condition.Condition = resource_cond
+            if search:
+                criteria = f"{wildcard}{search}{wildcard}"
+                fields_searched = us_settings.US_RESOURCE_SEARCH or [us_settings.US_FIELD_UID, us_settings.US_FIELD_CN,
+                                                                     us_settings.US_MAIL[0]]
+                like_conds: list[Condition.Condition] = [Condition.LikeCondition(field, criteria) for field in fields_searched]
+                text_cond = like_conds[0] if len(like_conds) == 1 else Condition.OrCondition(*like_conds)
+                search_cond = Condition.AndCondition(resource_cond, text_cond)
+            hidden = [Condition.NotEqualCondition(us_settings.US_FIELD_UID, uid) for uid in us_settings.US_HIDDEN_USER]
+            if hidden:
+                search_cond = Condition.AndCondition(search_cond, *hidden)
+            visible_cond = self._add_visibility_condition(search_cond, user, us_settings)
+            if visible_cond is None:
+                continue
+            client_us = self._get_manager_for_user_source(us_settings)
+            search_iter = client_us.search_user(search, visible_cond, limit - len(results), offset=0,
+                                                sort=us_settings.US_FIELD_CN, order="asc",
+                                                username=user.uid, domain=user.domain, password=user.password,
+                                                with_total=False)
+            next(search_iter)  # total placeholder, not computed
+            for record in search_iter:
+                resource = self._resource_from_record(record, us_settings, "")
+                if resource is None or len(results) >= limit:
+                    continue
+                results.append({
+                    "us_uid": us_settings.US_UID,
+                    "uid": resource.uid,
+                    "name": resource.cn,
+                    "email": resource.email,
+                    "description": (self._first_value_ci(record, us_settings.US_RESOURCE_EXTRA_INFO)
+                                    if us_settings.US_RESOURCE_EXTRA_INFO else ""),
+                    "kind": self._first_value_ci(record, us_settings.US_FIELD_KIND) if us_settings.US_FIELD_KIND else "",
+                    "max_bookings": resource.max_bookings,
+                })
+        return results
+
+    @classmethod
+    def _first_value_ci(cls, record: dict, field: str) -> str:
+        """
+        First value of a record field looked up case-insensitively, "" if none.
+
+        :param record: User record, each field is a list of values
+        :type record: dict
+        :param field: Field name, any case
+        :type field: str
+        :return: The first value as a string
+        :rtype: str
+        """
+        values = cls._field_values(record, field)
+        return str(values[0]) if values and values[0] is not None else ""
+
+    def _find_resource_in_one_us(self, user_auth: User, value: str, us: UserSourceSettingsObj,
+                                 by_uid: bool) -> UserSourceResource | None:
+        """
+        Look for a resource in one user source, by address (any US_MAIL field) or by uid (US_FIELD_UID).
 
         :param user_auth: The user asking
         :type user_auth: User
-        :param email: Address to look for
-        :type email: str
+        :param value: Address or uid to look for
+        :type value: str
         :param us: User source to search
         :type us: UserSourceSettingsObj
-        :return: The resource, or None if the address is unknown or is not a resource
+        :param by_uid: True to match value on US_FIELD_UID, False on the US_MAIL fields
+        :type by_uid: bool
+        :return: The resource, or None if the value is unknown or is not a resource
         :rtype: UserSourceResource | None
         """
-        mail_conds: list[Condition.Condition] = [Condition.EqualCondition(field, email) for field in us.US_MAIL]
-        search_cond: Condition.Condition = mail_conds[0] if len(mail_conds) == 1 else Condition.OrCondition(*mail_conds)
+        search_cond: Condition.Condition
+        if by_uid:
+            search_cond = Condition.EqualCondition(us.US_FIELD_UID, value)
+        else:
+            mail_conds: list[Condition.Condition] = [Condition.EqualCondition(field, value) for field in us.US_MAIL]
+            search_cond = mail_conds[0] if len(mail_conds) == 1 else Condition.OrCondition(*mail_conds)
         client_us = self._get_manager_for_user_source(us)
         try:
-            record = client_us.get_user_info(email, search_cond, user_auth.uid, user_auth.domain, user_auth.password)
+            record = client_us.get_user_info(value, search_cond, user_auth.uid, user_auth.domain, user_auth.password)
         except exc.AggravatedException as ex:
             if ex.error == err.ERROR_US_NOT_UNIQUE_USER:
-                logger.warning("Several entries of user source %s have the address %s, not used as a resource", us.US_UID, email)
+                logger.warning("Several entries of user source %s match %s, not used as a resource", us.US_UID, value)
                 return None
             raise
+        return self._resource_from_record(record, us, "" if by_uid else value)
+
+    def _resource_from_record(self, record: dict, us: UserSourceSettingsObj, email: str) -> UserSourceResource | None:
+        """
+        Build the resource of a user source record, or None if the record is not a resource.
+
+        :param record: User record, each field is a list of values (may be empty)
+        :type record: dict
+        :param us: Settings of the user source holding the record
+        :type us: UserSourceSettingsObj
+        :param email: Address used when the record has none
+        :type email: str
+        :return: The resource, or None
+        :rtype: UserSourceResource | None
+        """
         if not record or not self.is_resource_record(record, us):
             return None
         uid_values = self._field_values(record, us.US_FIELD_UID)
@@ -613,7 +790,7 @@ class ModuleUserSource:
         return UserSourceResource(
             uid=str(uid_values[0]),
             email=self._first_value(record, us.US_MAIL[0], email),
-            cn=self._first_value(record, us.US_FIELD_CN, email),
+            cn=self._first_value(record, us.US_FIELD_CN, email or str(uid_values[0])),
             source_id=us.US_UID,
             max_bookings=self.get_max_bookings(record, us),
             default_acl=us.US_RESOURCE_DEFAULT_ACL,

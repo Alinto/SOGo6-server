@@ -12,6 +12,7 @@ from app.config.settings.DomainSettings import (
 )
 from app.config.settings.UserSettings import UserCalendarGeneralSettings, UserGeneralSettings
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
+from app.interface.calendar.calendarResources import find_calendar_resources, to_calendar_resource
 from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.auth.model.UserSourceResource import UserSourceResource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
@@ -249,14 +250,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         Nothing is queried when no user source of the domain has resources (US_HAS_RESOURCE).
         The resource address kept is the attendee's one, so the calendar module matches it in the event.
         """
-        if not self._user_source_module.has_resource_source():
-            return []
-        found: dict[str, UserSourceResource] = self._user_source_module.find_resources_by_email(self.user, list(emails))
-        return [
-            CalResource(uid=resource.uid, email=email, name=resource.cn,
-                        max_bookings=resource.max_bookings, default_acl=resource.default_acl)
-            for email, resource in found.items()
-        ]
+        return find_calendar_resources(self._user_source_module, self.user, emails)
 
     def _ensure_resource_accounts(self, resources: list[CalResource], invited_emails: Iterable[str]) -> None:
         """Create, the first time they are booked, the profile and personal calendar of the invited resources.
@@ -416,17 +410,30 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             attendance: AttendeeStatus = AttendeeStatus(body["status"])
             recurrence_id: datetime | None = body.get("recurrence_id")
             calendar_user: CalendarUser = self._event_user_for(event_key)
+            # Accepting is the consent that books the resources of an invitation (from outside SOGo)
+            resources: list[CalResource] = []
+            if (attendance in (AttendeeStatus.ACCEPTED, AttendeeStatus.TENTATIVE)
+                    and self._user_source_module.has_resource_source()):
+                existing: CalEvent = self.module.get_event(calendar_user, event_key)
+                attendee_emails: list[str] = [attendee.email for attendee in existing.attendees]
+                resources = self._find_resources(attendee_emails)
+                self._ensure_resource_accounts(resources, attendee_emails)
             updated: CalEvent = self.module.set_attendance_status(
                 calendar_user=calendar_user,
                 event_key=event_key,
                 status=attendance,
                 sequence=body["sequence"],
                 recurrence_id=recurrence_id,
+                resources=resources,
+                force=bool(body.get("force", False)),
             )
             imip_msg: ImipMessage | None = ImipBuilder.build_reply(updated, calendar_user)
             if imip_msg is not None:
                 self._send_imip(imip_msg)
             return create_api_base_response(self._event_serializer.serialize(updated))
+        except ResourceBookingException as ex:
+            logger_api.info("set_attendance_status refused for user %s event %s: %s", self.user.uid, event_key, ex)
+            return self._booking_error_response(ex)
         except RequestException as ex:
             logger_api.error("set_attendance_status failed for user %s event %s: %s", self.user.uid, event_key, ex)
             return create_api_base_response(None, ex.error)
@@ -693,9 +700,25 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         )
 
     def _compute_freebusy(self, target_uids: list[str], start: datetime, end: datetime) -> dict:
-        """Compute free/busy periods for each uid and return a dict keyed by uid."""
+        """Compute free/busy periods for each uid and return a dict keyed by uid.
+
+        A resource is busy according to its maximum simultaneous bookings, not to its user preferences
+        (it has none of its own: no working hours). A resource is found by its uid or by its address
+        (the event form asks for its attendees by address).
+        """
+        resources: dict[str, UserSourceResource] = {}
+        if self._user_source_module.has_resource_source():
+            resources = self._user_source_module.find_resources_by_uid(self.user, target_uids)
+            by_email: list[str] = [uid for uid in target_uids if uid not in resources and "@" in uid]
+            if by_email:
+                found: dict[str, UserSourceResource] = self._user_source_module.find_resources_by_email(self.user, by_email)
+                resources.update({uid: found[uid.lower()] for uid in by_email if uid.lower() in found})
         periods_by_uid = {}
         for uid in target_uids:
+            if uid in resources:
+                periods_by_uid[uid] = self.module.get_freebusy(uid, start, end, FreeBusyPrefs(),
+                                                               resource=to_calendar_resource(resources[uid]))
+                continue
             prefs = self._load_freebusy_prefs(uid)
             periods_by_uid[uid] = self.module.get_freebusy(uid, start, end, prefs)
         return periods_by_uid

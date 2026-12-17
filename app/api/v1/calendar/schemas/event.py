@@ -221,6 +221,9 @@ class AttendanceSchema(Schema):
         load_default=None, allow_none=True,
         metadata={"description": "ISO 8601 UTC datetime. When set, the status applies to this single occurrence only."},
     )
+    force = fields.Boolean(load_default=False, metadata={
+        "description": "Accepting an invitation books the resources invited with it, not booked yet. "
+                       "Book them even if they are already booked, when they allow it (error S000634)."})
 
 
 class ResourceConflictSchema(Schema):
