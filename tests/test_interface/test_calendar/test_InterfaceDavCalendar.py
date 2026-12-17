@@ -172,7 +172,7 @@ class FakeModuleCalendar:
     def create_task(self, calendar_user, calendar_key, task):
         self.written.append(("create task", calendar_key, task))
 
-    def update_event(self, calendar_user, event_key, event_update, organizer):
+    def update_event(self, calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
         self.written.append(("update event", event_key, event_update, organizer))
         return event_update
 
@@ -1128,6 +1128,27 @@ def test_delete_invitation_from_outlook_sends_no_reply(monkeypatch):
     assert _sent(interface) == []
 
 
+@pytest.mark.parametrize("interface_class, kept", [(InterfaceDavCalendar, False), (InterfaceDavCalendarOutlook, True)])
+def test_update_invitation_moved_by_the_attendee(monkeypatch, interface_class, kept):
+    """Outlook lets an attendee move an invitation in its own calendar: the calendar module keeps the changes of its
+    copy, which it refuses from a client of the RFCs."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface = _built(monkeypatch, interface_class)
+    interface.module.events = [
+        replace(EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[CalAttendee(email=USER.mail)])
+    ]
+    updates = []
+
+    def update_event(calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
+        updates.append((event_key, event_update.date_start, keep_attendee_changes))
+        return event_update
+
+    monkeypatch.setattr(interface.module, "update_event", update_event)
+    ics = _event_ics("single@example.org", "ORGANIZER:mailto:bob@example.org", "ATTENDEE:mailto:alice@example.org")
+    _updated(interface, "single@example.org.ics", ics)
+    assert updates == [("k-single", _at(10, 10), kept)]
+
+
 def test_delete_invitation_without_reply(interface, monkeypatch):
     monkeypatch.setattr(USER, "mail", "alice@example.org")
     answered = CalAttendee(email="alice@example.org", status=AttendeeStatus.ACCEPTED)
@@ -1728,7 +1749,7 @@ def test_update_event_files_cited_read_before_the_write(interface):
     deleted = _with_two_files(interface, organizer=None)
     update_event = interface.module.update_event
 
-    def resolving(calendar_user, event_key, event_update, organizer):
+    def resolving(calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
         # The calendar module resolves what the components cite, as EventFileProcessor.take_received does
         event_update.files_cited = []
         event_update.attachments = []

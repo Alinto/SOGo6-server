@@ -172,16 +172,19 @@ class RecurrenceScopeProcessor:
 
     @staticmethod
     def process_attendee_edit(
-        source: CalendarSource, original: CalEvent, event_update: CalEvent, attendee_email: str
+        source: CalendarSource, original: CalEvent, event_update: CalEvent, attendee_email: str,
+        keep_changes: bool = False,
     ) -> CalEvent:
         """Apply a non-organizer attendee's personal-field edit to the row being edited.
 
         The attendee never creates structure: the personal fields land on the row event_key points to
         (the master = whole series, or an existing detached occurrence). Any organizer-content change
-        is rejected. When the client scopes to an occurrence of a non-detached series, the row's date
-        is projected onto that slot so the occurrence date is not mistaken for a content change, and
-        compared without recurrence, which an occurrence does not have, whether the edit carries the one of
-        the series or none. The SEQUENCE is not organizer content, nor the answer of attendee_email and the occurrences
+        is rejected, but with keep_changes, for a client that keeps the changes of the attendee in its copy: the row
+        then takes them (see CalEvent.apply_content_fields), without the organizer being told, and only the change of
+        an occurrence not detached yet is still rejected. When the client scopes to an occurrence of a non-detached
+        series, the row's date is projected onto that slot so the occurrence date is not mistaken for a content change,
+        and compared without recurrence, which an occurrence does not have, whether the edit carries the one of the
+        series or none. The SEQUENCE is not organizer content, nor the answer of attendee_email and the occurrences
         it excludes from the series, which it declines (see declined_occurrences), which the caller applies. The X-
         properties, which the client of the attendee writes in its copy as the state of its alarms, are kept when the
         edit targets the row itself: the ones of an occurrence do not replace the ones of its series. The SCHEDULE-AGENT
@@ -240,8 +243,11 @@ class RecurrenceScopeProcessor:
                 else compared.organizer
             ),
         )
-        if REJECT_ATTENDEE_CONTENT_CHANGE and baseline.has_organizer_content_changes(compared):
-            raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
+        if baseline.has_organizer_content_changes(compared):
+            if keep_changes and slot is None:
+                original.apply_content_fields(compared)
+            elif REJECT_ATTENDEE_CONTENT_CHANGE:
+                raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
         original.apply_personal_fields(event_update)
         if slot is None:
             original.extra_properties = event_update.extra_properties

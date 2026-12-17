@@ -693,9 +693,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         does (see CalObjectDeserializerIcal.deserialize_with_update): the detached occurrences it no longer holds are
         deleted, but the ones an attendee excludes from the series, which it declines (RFC 6638 section 3.2.2.3), then
         the series and each of its occurrences are updated, a new one as "this occurrence". The calendar module writes
-        only what changed, and takes from an attendee only what an attendee may change, on each component, once given
-        back what the client of an attendee rewrites (see _object_deserializer). Its floating dates are read in the time
-        zone of the event replaced. When the server schedules (see schedules), the iMIP messages are sent as by the REST
+        only what changed, and takes from an attendee only what an attendee may change, or what its client keeps (see
+        _client_keeps_attendee_changes), on each component, once given back what the client of an attendee rewrites
+        (see _object_deserializer). Its floating dates are read in the time zone of the event replaced.
+        When the server schedules (see schedules), the iMIP messages are sent as by the REST
         API: the CANCEL of an occurrence deleted and the REPLY of a new answer of the user, or the COUNTER of a new time
         it proposes, by component, and for a new
         revision of an event the user organizes, or files it no longer cites removed (see _files_left_out), the whole
@@ -770,6 +771,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                     event_key=event.require_key,
                     event_update=event,
                     organizer=organizer,
+                    keep_attendee_changes=self._client_keeps_attendee_changes(),
                 )
                 # A new occurrence is compared with its series
                 previous: CalEvent = by_slot.get(event.recurrence_id, stored[0])
@@ -881,6 +883,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 kept: CalAttendee | None = replaced.attendee_for(attendee.email)
                 if kept is not None and attendee.email.lower() not in owner:
                     attendee.status = kept.status
+
+    def _client_keeps_attendee_changes(self) -> bool:
+        """Return whether the client keeps in the copy of an attendee the changes its user makes to the content of the
+        organizer: the calendar module then writes them instead of refusing them (see ModuleCalendar.update_event).
+        False for a client of the RFCs, refused with 403 (RFC 6638 section 3.2.4.4)."""
+        return False
 
     def _object_deserializer_class(self) -> type[CalObjectDeserializerIcal]:
         """Return the class that reads the objects the client writes: the one of the iCalendar of the RFCs, which gives

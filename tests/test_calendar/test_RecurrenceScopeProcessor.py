@@ -179,6 +179,38 @@ def test_process_attendee_edit_lenient_ignores_content_when_flag_off():
     assert result.title != "Hacked"               # organizer content ignored, not applied
 
 
+def test_process_attendee_edit_keeps_the_changes():
+    """A client that keeps the changes of the attendee in its copy, as Outlook does, writes them there: the attendees,
+    the organizer and the SEQUENCE stay the stored ones, the answer is applied by the caller."""
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"),
+                         attendees=[CalAttendee(email="me@example.com")])
+    update = _merge_update(master, title="Moved", date_start=_dt(2026, 6, 2, 15), date_end=_dt(2026, 6, 2, 16),
+                           sequence=1, organizer=CalOrganizer(email="boss@example.com", name="Boss"),
+                           attendees=[CalAttendee(email="me@example.com", status=AttendeeStatus.ACCEPTED)])
+    source = FakeSource()
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        source, master, update, attendee_email="me@example.com", keep_changes=True
+    )
+    assert (result.title, result.date_start, result.date_end) == ("Moved", _dt(2026, 6, 2, 15), _dt(2026, 6, 2, 16))
+    assert (result.sequence, result.organizer.name, result.attendees[0].status) == (
+        0, None, AttendeeStatus.NEEDS_ACTION
+    )
+    assert source.updated == [result]
+
+
+def test_process_attendee_edit_keeps_no_change_of_an_occurrence_not_detached():
+    """The change of one occurrence of a series not detached yet is still refused: the copy would need its own
+    occurrence."""
+    master = _make_event(recurrence_rule=_daily_rule(), organizer=CalOrganizer(email="boss@example.com"))
+    update = _merge_update(master, recurrence_id=_dt(2026, 6, 3, 9),
+                           date_start=_dt(2026, 6, 3, 15), date_end=_dt(2026, 6, 3, 16))
+    with pytest.raises(RequestException) as exc_info:
+        RecurrenceScopeProcessor.process_attendee_edit(
+            FakeSource(), master, update, attendee_email="me@example.com", keep_changes=True
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_NOT_ORGANIZER
+
+
 def test_process_attendee_edit_ignores_what_a_client_rewrites():
     """A client raises the SEQUENCE and keeps its own X- properties, as the state of its alarms, in the copy it sends
     back: they are the ones of the copy of the attendee."""

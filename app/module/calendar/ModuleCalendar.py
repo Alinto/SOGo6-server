@@ -421,12 +421,17 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         source, _ = self._sources.require_event(calendar_user.owner.uid, event_key)
         return self._acl.get_permissions(source.calendar, calendar_user)
 
-    def update_event(self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer) -> CalEvent:
+    def update_event(  # pylint: disable=too-many-locals
+        self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer,
+        keep_attendee_changes: bool = False,
+    ) -> CalEvent:
         """Update an event, handling recurrence scope and attendee propagation. An update changing nothing but the
         SEQUENCE writes nothing (see RecurrenceScopeProcessor.process). An attendee changes only their personal
         fields and their answer, with the start they propose (iTIP COUNTER), applied with set_attendance_status, as the
         occurrences they decline by excluding them from the series (RFC 6638 section 3.2.2.3): the last one declined
-        is returned."""
+        is returned. With keep_attendee_changes, for a client that keeps the changes of the attendee in its copy, as
+        Outlook does, the copy takes the content they change instead of refusing it, without the organizer being told
+        (see RecurrenceScopeProcessor.process_attendee_edit)."""
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._acl.check_permission(perms, CalendarPermissionAction.MODIFY, event=event, calendar_user=calendar_user)
@@ -444,14 +449,15 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         is_organizer: bool = not event.organizer or calendar_user.organizes(event)
         if not is_organizer:
             # An attendee edits only their personal fields, on the row they target (master or an
-            # existing detached occurrence), and their answer. Organizer-content changes are rejected;
-            # scope handling lives in the processor, not here.
+            # existing detached occurrence), and their answer. Organizer-content changes are rejected, or kept
+            # on the copy for a client that keeps them; scope handling lives in the processor, not here.
             mail: str = calendar_user.owner.mail
             # The files its client sends back, the ones of its copy, are not a change of the organizer's content
             if EventFileProcessor.involves(event_update):
                 self._files.take_received(event_update, calendar_user=calendar_user, keep=False)
             edited: CalEvent = RecurrenceScopeProcessor.process_attendee_edit(
-                source=source, original=event, event_update=event_update, attendee_email=mail
+                source=source, original=event, event_update=event_update, attendee_email=mail,
+                keep_changes=keep_attendee_changes,
             )
             answer: AttendeeStatus | None = event_update.attendance_status_for(mail)
             if answer is not None and (

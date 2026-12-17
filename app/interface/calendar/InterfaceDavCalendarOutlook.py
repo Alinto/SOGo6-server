@@ -17,6 +17,12 @@ class InterfaceDavCalendarOutlook(InterfaceDavCalendar):
         zone and the description."""
         return CalObjectDeserializerIcalOutlook
 
+    def _client_keeps_attendee_changes(self) -> bool:
+        """Outlook lets an attendee move or change an invitation in its own calendar, as Exchange and SOGo 5 do: its
+        copy keeps the changes CalDav Synchronizer writes, which it would write again at each synchronization if
+        refused, and the organizer is not told."""
+        return True
+
     def _client_sends_its_replies(self) -> bool:
         """CalDav Synchronizer sends the answer of Outlook by mail, the one it gives by removing an invitation
         included."""

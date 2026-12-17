@@ -438,6 +438,19 @@ def test_update_event_attendee_answer_to_an_older_revision():
     assert exc_info.value.error == err.ERROR_CALENDAR_EVENT_REVISION_OBSOLETE
 
 
+def test_update_event_attendee_changes_kept():
+    """An attendee whose client keeps its changes in its copy moves the copy and answers with the same write."""
+    event = _invitation(sequence=0)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    moved = _merge(_answered(event, sequence=1), date_start=_dt(2026, 6, 2, 15), date_end=_dt(2026, 6, 2, 16))
+    result = module.update_event(
+        _fake_user("attendee@example.com"), "evt-key", moved, CalOrganizer(email="a@example.com"),
+        keep_attendee_changes=True,
+    )
+    assert (result.date_start, result.date_end, result.sequence) == (_dt(2026, 6, 2, 15), _dt(2026, 6, 2, 16), 0)
+    assert result.attendance_status_for("attendee@example.com") == AttendeeStatus.ACCEPTED
+
+
 def test_update_event_reschedule_resets_attendee_responses():
     """Moving an event resets attendee PARTSTAT to needs-action (RFC 5546)."""
     organizer = CalOrganizer(email="user@example.com")

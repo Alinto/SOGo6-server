@@ -423,6 +423,11 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         """Copy the attendee-owned fields (VALARM, conference data, TRANSP) from another copy."""
         self._copy_fields(source, self._PERSONAL_FIELDS)
 
+    def apply_content_fields(self, source: CalEvent) -> None:
+        """Copy the organizer-controlled content from another copy, but the attendees, the organizer and the SEQUENCE:
+        the changes the client of an attendee keeps in its copy."""
+        self._copy_fields(source, self._MUTABLE_FIELDS - self._PERSONAL_FIELDS - {"attendees", "organizer", "sequence"})
+
     def apply_propagatable_fields(self, source: CalEvent) -> None:
         """Copy the organizer-controlled fields from the master copy onto an attendee copy. The SCHEDULE-AGENT of the
         organizer stays the one the attendee chose, those of the master copy are not delivered."""
