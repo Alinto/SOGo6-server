@@ -284,11 +284,13 @@ class CalendarSources:
         if not event.organizer or not event.attendees:
             return
 
-        # 1. Replicate touched events to each attendee
+        # 1. Replicate touched events to each attendee, in the calendar holding their copy of the
+        # series (before a "this and following" split, the original UID)
+        series_uid: str = (original or event).require_uid
         for attendee in event.attendees:
             if attendee.email == event.organizer.email:
                 continue
-            att_source: CalendarSource | None = self._resolve_attendee_source(attendee.email)
+            att_source: CalendarSource | None = self._resolve_attendee_source(attendee.email, series_uid)
             if att_source is None:
                 continue
             for evt, action in scope_result.touched:
@@ -383,7 +385,7 @@ class CalendarSources:
                 logger_calendar.warning("Could not propagate event uid=%s to attendee %s: %s", updated.uid, email, exc)
 
         for email in removed:
-            source = self._resolve_attendee_source(email)
+            source = self._resolve_attendee_source(email, updated.require_uid)
             if source is None:
                 continue
             try:
@@ -392,8 +394,17 @@ class CalendarSources:
             except Exception as exc:  # pylint: disable=broad-except
                 logger_calendar.warning("Could not remove event uid=%s from attendee %s: %s", updated.uid, email, exc)
 
-    def _resolve_attendee_source(self, attendee_email: str) -> CalendarSource | None:
-        """Return the default writable calendar source owned by an attendee, or None if external."""
+    def _resolve_attendee_source(self, attendee_email: str, uid: str | None = None) -> CalendarSource | None:
+        """Return the attendee's calendar for an event, or None if they are external.
+
+        With uid, the calendar the attendee keeps their copy of that event in (they may have moved
+        it out of their default calendar). Otherwise, or when they hold no copy yet, their default
+        writable calendar.
+        """
+        if uid is not None:
+            for owned in self.get_owned(attendee_email):
+                if owned.get_series(uid):
+                    return owned
         source: CalendarSource | None = self.get_default(attendee_email)
         if source is None:
             writable: list[CalendarSource] = [s for s in self.get_owned(attendee_email) if s.is_writable()]

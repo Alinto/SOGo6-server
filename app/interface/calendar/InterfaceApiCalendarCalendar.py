@@ -67,6 +67,8 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
     """Interface for all calendar operations (calendars, events, tasks, freebusy, reminders, external sync)."""
 
     _PUBLIC_SUBSCRIPTION_ENDPOINT: str = "user#Calendar.v1_Calendar.Calendar.ApiCalendarPublicSubscription"
+    # PATCH fields that do not make a calendar change an update: the recurrence scope is ignored by a move.
+    _MOVE_IGNORED_FIELDS: frozenset[str] = frozenset({"recurrence_id", "recurrence_range"})
 
     def __init__(self, process_setting: ProcessSetting, user_domain_settings: dict, user: User) -> None:
         self.user: User = user
@@ -290,19 +292,40 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             return create_api_base_response(None, ex.error)
 
     def patch_event(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """Apply partial updates to an event."""
+        """Apply partial updates to an event.
+
+        A calendar_key naming another calendar moves the whole event there (see ModuleCalendar.update_event):
+        the response then carries the event's new key. A body holding only calendar_key (and the
+        recurrence scope, ignored since the whole series moves) is a pure move: the content and its
+        sequence are untouched and no iMIP message is sent.
+        A move to a calendar of another owner makes that owner the organizer: attendees then get a
+        REQUEST from the new organizer.
+        Attendees are notified only when the organizer changes something they see: a PATCH that
+        resends the stored values sends nothing.
+        """
         try:
+            fields: dict[str, Any] = dict(body)
+            target_calendar_key: str | None = fields.pop("calendar_key", None)
             calendar_user: CalendarUser = self._event_user_for(event_key)
+            target_organizer: CalOrganizer | None = self._new_organizer_for_move(calendar_user, target_calendar_key)
+            if target_calendar_key is not None and not set(fields) - self._MOVE_IGNORED_FIELDS:
+                moved: CalEvent = self.module.move_event(calendar_user, event_key, target_calendar_key, target_organizer)
+                if target_organizer is not None:
+                    self._send_request_from(moved, target_organizer.email)
+                return create_api_base_response(self._event_serializer.serialize(moved))
             existing: CalEvent = self.module.get_event(calendar_user, event_key)
-            event_update: CalEvent = self._event_deserializer.deserialize_with_update(existing, body)
+            event_update: CalEvent = self._event_deserializer.deserialize_with_update(existing, fields)
+            content_changed: bool = existing.has_organizer_content_changes(event_update)
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
-            updated: CalEvent = self.module.update_event(calendar_user, event_key, event_update, organizer)
+            updated: CalEvent = self.module.update_event(
+                calendar_user, event_key, event_update, organizer, target_calendar_key, target_organizer,
+            )
             # Only the organizer notifies attendees: a non-organizer attendee editing their own copy
             # (e.g. their personal reminders) must not send a REQUEST in the organizer's name.
-            if updated.is_organized_by(calendar_user.owner.mail):
-                imip_msg: ImipMessage | None = ImipBuilder.build_request(updated)
-                if imip_msg is not None:
-                    self._send_imip(imip_msg)
+            if target_organizer is not None:
+                self._send_request_from(updated, target_organizer.email)
+            elif content_changed:
+                self._send_request_from(updated, calendar_user.owner.mail)
             return create_api_base_response(self._event_serializer.serialize(updated))
         except RequestException as ex:
             logger_api.error("patch_event failed for user %s event %s: %s", self.user.uid, event_key, ex)
@@ -310,6 +333,26 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         except (ValueError, KeyError) as exc:
             logger_api.error("Failed to parse patch body for user %s event %s: %s", self.user.uid, event_key, exc)
             return create_api_base_response(None, ERROR_CALENDAR_JSON_PARSE_FAILED)
+
+    def _new_organizer_for_move(self, calendar_user: CalendarUser, target_calendar_key: str | None) -> CalOrganizer | None:
+        """Return the organizer an event gets by moving to target_calendar_key: its owner, when not the current one.
+
+        None when there is no move or the target calendar has the same owner. The owner's email is
+        resolved here, as in _calendar_user_for, since a module may not call the user module.
+        """
+        if target_calendar_key is None:
+            return None
+        target_owner: User = self._calendar_user_for(target_calendar_key).owner
+        if target_owner.uid == calendar_user.owner.uid:
+            return None
+        return CalOrganizer(email=target_owner.mail)
+
+    def _send_request_from(self, event: CalEvent, organizer_email: str) -> None:
+        """Send the event's attendees a REQUEST, if organizer_email organizes it."""
+        if event.is_organized_by(organizer_email):
+            imip_msg: ImipMessage | None = ImipBuilder.build_request(event)
+            if imip_msg is not None:
+                self._send_imip(imip_msg)
 
     def set_attendance_status(self, event_key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """Set the current user's attendance status for an event.

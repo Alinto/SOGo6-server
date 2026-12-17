@@ -138,10 +138,7 @@ class RecurrenceScopeProcessor:
         """
         baseline: CalEvent = original
         if event_update.recurrence_id is not None and original.recurrence_id is None:
-            duration: timedelta = original.require_date_end - original.require_date_start
-            baseline = dataclasses.replace(
-                original, date_start=event_update.recurrence_id, date_end=event_update.recurrence_id + duration,
-            )
+            baseline = RecurrenceScopeProcessor._project_on_slot(original, event_update.recurrence_id)
         if REJECT_ATTENDEE_CONTENT_CHANGE and baseline.has_organizer_content_changes(event_update):
             raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)
         original.apply_personal_fields(event_update)
@@ -191,14 +188,34 @@ class RecurrenceScopeProcessor:
 
     @staticmethod
     def _process_split_series(source: CalendarSource, original: CalEvent, event_update: CalEvent) -> ScopeResult:
-        """Build a ScopeResult for a THISANDFUTURE split, collecting all touched events."""
+        """Build a ScopeResult for a THISANDFUTURE split, collecting all touched events.
+
+        The update is compared with the targeted occurrence (the master projected onto the split
+        slot), not with the master: a client edits the occurrence it shows, so its dates are the
+        slot's. When nothing differs, the series is left whole - truncating it there without a new
+        series would delete the targeted occurrence and every following one (all of them from the
+        first occurrence) on a mere save, or on a change carried outside the event content such as
+        a move to another calendar.
+        A PATCH holding only the scope keeps the master's dates, so it differs from the slot: the
+        series is truncated and, with no content change against the master, no new series is made.
+        That is how clients delete "this and following".
+        """
         from_dt: datetime = event_update.require_recurrence_id
+        if not RecurrenceScopeProcessor._project_on_slot(original, from_dt).has_content_changes(event_update):
+            return ScopeResult(result=original, touched=[])
         until: datetime = from_dt - timedelta(seconds=1)
         touched: list[tuple[CalEvent, EventAction]] = list(source.split_event(original.require_uid, until, from_dt))
         result: CalEvent = RecurrenceScopeProcessor.split_series(source, original, event_update)
         if result.uid != original.uid:
             touched.append((result, EventAction.INSERT))
         return ScopeResult(result=result, touched=touched)
+
+    @staticmethod
+    def _project_on_slot(master: CalEvent, slot: datetime) -> CalEvent:
+        """Return a copy of master with its dates moved to the occurrence starting at slot."""
+        if master.date_start is None or master.date_end is None:
+            return master
+        return dataclasses.replace(master, date_start=slot, date_end=slot + (master.date_end - master.date_start))
 
     @staticmethod
     def split_series(source: CalendarSource, original: CalEvent, event_update: CalEvent) -> CalEvent:

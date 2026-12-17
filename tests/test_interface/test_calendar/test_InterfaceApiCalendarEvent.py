@@ -179,6 +179,85 @@ def test_patch_event_attendee_does_not_send_request():
     inter._mail_outgoing.send_raw_message.assert_not_called()
 
 
+def test_patch_event_calendar_key_alone_is_a_pure_move_without_imip():
+    module = MagicMock()
+    module.move_event.return_value = _make_event(key="new-key", organizer=CalOrganizer(email="user@example.com"))
+    inter = _build_interface(module)
+    with patch(_BUILD_REQUEST, return_value=_imip_message()):
+        response, _ = inter.patch_event("evt-key", {"calendar_key": "cal-b", "recurrence_id": None})
+    assert response["error_code"] == "S000000"
+    assert response["data"]["key"] == "new-key"
+    module.move_event.assert_called_once()
+    assert module.move_event.call_args.args[1:] == ("evt-key", "cal-b", None)
+    module.update_event.assert_not_called()
+    inter._mail_outgoing.send_raw_message.assert_not_called()
+
+
+def test_patch_event_with_calendar_key_and_content_updates_then_moves():
+    module = MagicMock()
+    module.get_event.return_value = _make_event()
+    module.update_event.return_value = _make_event(key="new-key", title="Updated")
+    inter = _build_interface(module)
+    response, _ = inter.patch_event("evt-key", {"title": "Updated", "calendar_key": "cal-b"})
+    assert response["error_code"] == "S000000"
+    assert response["data"]["key"] == "new-key"
+    module.move_event.assert_not_called()
+    args = module.update_event.call_args.args
+    assert args[2].title == "Updated"
+    assert args[4] == "cal-b"
+
+
+def _target_owned_by(inter, owner_uid):
+    """Make the move target calendar belong to owner_uid (the source stays the acting user's)."""
+    inter._user_module = MagicMock()
+    inter.module.get_calendar.return_value.calendar.user_uid = owner_uid
+
+
+def test_patch_event_move_to_another_owner_announces_the_new_organizer():
+    module = MagicMock()
+    module.move_event.return_value = _make_event(key="new-key", organizer=CalOrganizer(email="colleague@example.com"))
+    inter = _build_interface(module)
+    _target_owned_by(inter, "colleague@example.com")
+    with patch(_BUILD_REQUEST, return_value=_imip_message()) as build_request:
+        response, _ = inter.patch_event("evt-key", {"calendar_key": "cal-colleague"})
+    assert response["error_code"] == "S000000"
+    assert module.move_event.call_args.args[3] == CalOrganizer(email="colleague@example.com")
+    build_request.assert_called_once_with(module.move_event.return_value)
+    inter._mail_outgoing.send_raw_message.assert_called_once()
+
+
+def test_patch_event_update_and_move_to_another_owner_announces_the_new_organizer():
+    module = MagicMock()
+    module.get_event.return_value = _make_event(organizer=CalOrganizer(email="user@example.com"))
+    module.update_event.return_value = _make_event(key="new-key", organizer=CalOrganizer(email="colleague@example.com"))
+    inter = _build_interface(module)
+    _target_owned_by(inter, "colleague@example.com")
+    with patch(_BUILD_REQUEST, return_value=_imip_message()):
+        inter.patch_event("evt-key", {"title": "Test", "calendar_key": "cal-colleague"})
+    assert module.update_event.call_args.args[5] == CalOrganizer(email="colleague@example.com")
+    inter._mail_outgoing.send_raw_message.assert_called_once()
+
+
+def test_patch_event_resending_the_stored_values_notifies_nobody():
+    """A form saved without change (or with only a calendar change) must not invite attendees again."""
+    module = MagicMock()
+    module.get_event.return_value = _make_event(organizer=CalOrganizer(email="user@example.com"))
+    module.update_event.return_value = _make_event(organizer=CalOrganizer(email="user@example.com"))
+    inter = _build_interface(module)
+    with patch(_BUILD_REQUEST, return_value=_imip_message()):
+        response, _ = inter.patch_event("evt-key", {"title": "Test", "location": None})
+    assert response["error_code"] == "S000000"
+    inter._mail_outgoing.send_raw_message.assert_not_called()
+
+
+def test_patch_event_move_error_is_returned():
+    module = MagicMock()
+    module.move_event.side_effect = RequestException(error=err.ERROR_CALENDAR_EVENT_MOVE_DUPLICATE)
+    inter = _build_interface(module)
+    response, _ = inter.patch_event("evt-key", {"calendar_key": "cal-b"})
+    assert response["error_code"] == err.ERROR_CALENDAR_EVENT_MOVE_DUPLICATE.c
+
+
 # ========== delete_event ==========
 
 def test_delete_event_success():

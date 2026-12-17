@@ -1,3 +1,4 @@
+import dataclasses
 """Unit tests for CalendarSources public-subscription helpers."""
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
@@ -124,7 +125,7 @@ def test_propagate_delete_occurrence_removes_attendee_occurrence():
 def test_propagate_skips_organizer_and_external_attendees():
     sources = object.__new__(CalendarSources)
     local = MagicMock()
-    sources._resolve_attendee_source = MagicMock(side_effect=lambda email: local if email == "alice@x" else None)
+    sources._resolve_attendee_source = MagicMock(side_effect=lambda email, uid=None: local if email == "alice@x" else None)
     ev = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
     sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
     local.delete_event.assert_called_once_with("e9")
@@ -161,7 +162,7 @@ def test_sync_attendee_list_removes_copy_for_dropped_attendee():
     original = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
     updated = _organized_event(attendees=("boss@x", "alice@x"), organizer="boss@x")
     sources._sync_attendee_list(original=original, updated=updated)
-    sources._resolve_attendee_source.assert_called_once_with("bob@x")
+    sources._resolve_attendee_source.assert_called_once_with("bob@x", "e9")
     drop_src.delete_event.assert_called_once_with("e9")
 
 
@@ -260,3 +261,35 @@ def test_attendee_without_own_calendar_never_resolves_to_a_shared_one():
     sources, _ = _build_sources_with_shared()
     sources._repo_calendar.find_all.return_value = []
     assert sources._resolve_attendee_source("bob@x") is None
+
+
+# ========== _resolve_attendee_source - the calendar holding the attendee's copy ==========
+
+def test_resolve_attendee_source_finds_the_copy_moved_out_of_the_default_calendar():
+    sources = object.__new__(CalendarSources)
+    default = MagicMock()
+    default.get_series.return_value = []
+    other = MagicMock()
+    other.get_series.side_effect = lambda uid: ["copy"] if uid == "e9" else []
+    sources.get_owned = MagicMock(return_value=[default, other])
+    sources.get_default = MagicMock(return_value=default)
+    assert sources._resolve_attendee_source("alice@x", "e9") is other
+
+
+def test_resolve_attendee_source_without_copy_returns_the_default_calendar():
+    sources = object.__new__(CalendarSources)
+    default = MagicMock()
+    default.get_series.return_value = []
+    sources.get_owned = MagicMock(return_value=[default])
+    sources.get_default = MagicMock(return_value=default)
+    assert sources._resolve_attendee_source("alice@x", "e9") is default
+
+
+def test_propagate_resolves_attendees_by_the_original_series_uid():
+    """After a "this and following" split, the attendee's copy is still under the original UID."""
+    sources = object.__new__(CalendarSources)
+    sources._resolve_attendee_source = MagicMock(return_value=None)
+    original = _organized_event(attendees=("boss@x", "alice@x"), organizer="boss@x")
+    split = dataclasses.replace(original, uid="new-uid")
+    sources.propagate(ScopeResult(result=split, touched=[(split, EventAction.INSERT)]), original=original)
+    assert sources._resolve_attendee_source.call_args_list[0].args == ("alice@x", "e9")
