@@ -720,8 +720,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :param keep_answers: Whether the client writes on the version of its schedule tag: the answers of the other
             attendees the server applied since are kept (see _keep_answers)
         :type keep_answers: bool
-        :raises RequestException: the errors of the deserializer, of CalEvent.validate or of _require_owner_organizer,
-            before anything is written, or of the calendar module
+        :raises RequestException: the errors of the deserializer, of CalEvent.validate for the components of their
+            organizer or of _require_owner_organizer, before anything is written, or of the calendar module
         :raises BugException: for an event not found in the request
         """
         stored: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
@@ -733,9 +733,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         events: list[CalEvent] = deserializer.deserialize_with_update(stored, body)
         if keep_answers:
             InterfaceDavCalendar._keep_answers(calendar_user=calendar_user, stored=stored, events=events)
-        # The calendar module writes each component in turn: they are checked before the first write
+        # The calendar module writes each component in turn: the ones of their organizer are checked before the first
+        # write. The attendee of an invitation received by mail answers it whatever its content; the changes its
+        # client keeps in its copy are checked by the module as each component is written
         for event in events:
-            event.validate()
+            if event.organizer is None or calendar_user.organizes(event):
+                event.validate()
         InterfaceDavCalendar._require_owner_organizer(calendar_user=calendar_user, events=events)
         if events[0].component_type == ComponentType.TASK:
             self.module.update_task(calendar_user, events[0].require_key, events[0])

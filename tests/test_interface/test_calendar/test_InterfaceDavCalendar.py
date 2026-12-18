@@ -952,6 +952,24 @@ def test_update_invitation_without_series(interface):
     assert [(event[1], event[2].recurrence_id) for event in written] == [("k-second", _at(6, 9))]
 
 
+def test_update_event_of_an_invitation_beyond_the_limits(interface, monkeypatch):
+    """An invitation received by mail is not checked against the limits of the server: its attendee answers it."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.module.events = [replace(_invitation_of_bob(), date_end=_at(18, 9))]
+    ics = _ics(_component(
+        "VEVENT",
+        "single@example.org",
+        "DTSTART:20261103T090000Z",
+        "DTEND:20261118T090000Z",
+        "ORGANIZER:mailto:bob@example.org",
+        "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.org",
+        "ATTENDEE;PARTSTAT=ACCEPTED:mailto:alice@example.org",
+        "DESCRIPTION:Agenda",
+    ))
+    ((written, _, event, _),) = _updated(interface, "single@example.org.ics", ics)
+    assert (written, event.attendance_status_for("alice@example.org")) == ("update event", AttendeeStatus.ACCEPTED)
+
+
 def test_update_event_refused(interface):
     with pytest.raises(RequestException) as ex:
         _updated(interface, "single@example.org.ics", _event_ics("other@example.org"))

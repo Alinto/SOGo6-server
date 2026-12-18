@@ -245,6 +245,7 @@ class RecurrenceScopeProcessor:
         )
         if baseline.has_organizer_content_changes(compared):
             if keep_changes and slot is None:
+                compared.validate()
                 original.apply_content_fields(compared)
             elif REJECT_ATTENDEE_CONTENT_CHANGE:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_ORGANIZER)

@@ -440,7 +440,6 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             self._acl.check_permission(
                 perms, CalendarPermissionAction.MODIFY, event=event_update, calendar_user=calendar_user
             )
-        event_update.validate()
 
         # Organizer-controlled content is editable only by the organizer - either the calendar owner
         # (delegated edit on the owner's own events) or the acting user (MODIFY_IF_ORG on a shared
@@ -484,6 +483,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
                 )
             return edited
 
+        # The content of an invitation is its organizer's: checked against the limits of this server when it writes
+        # it, not when an attendee answers an invitation received by mail (RecurrenceScopeProcessor checks the changes
+        # a client keeps in the copy of its attendee)
+        event_update.validate()
         try:
             scope_result: ScopeResult = (
                 self._files.process_update(

@@ -1021,3 +1021,74 @@ def test_message_applied_under_the_lock_of_the_event(method):
 
     assert writes and all(held == {"calendar_event_lock:evt@example.com"} for held in writes)
     assert not cache.keys
+
+
+# ========== Messages of an attendee: its own calendars, its answers kept ==========
+
+def _calendar_of(user_uid, key, events=None, is_default=False):
+    cal = CalCalendar(key=key, user_uid=user_uid, name="Cal", ctag=0, is_default=is_default)
+    return FakeImipSource(cal, events=events)
+
+
+def _copy_answered():
+    return _make_event(organizer=_organizer(), attendees=[
+        _attendee("attendee@example.com", AttendeeStatus.ACCEPTED),
+        _attendee("other@example.com", AttendeeStatus.DECLINED),
+        _attendee("third@example.com", AttendeeStatus.NEEDS_ACTION),
+    ])
+
+
+def test_request_of_the_same_revision_keeps_the_answers_given_since():
+    """An invitation opened again carries the answers of when it was sent: the one of the owner and the ones it gives
+    as NEEDS-ACTION stay as held, an answer it carries for another attendee is applied."""
+    source = _calendar_of("attendee@example.com", "cal-key", events=[_copy_answered()], is_default=True)
+    module = _build_module({"cal-key": source})
+    opened = _make_event(organizer=_organizer(), attendees=[
+        _attendee("attendee@example.com"),
+        _attendee("other@example.com"),
+        _attendee("third@example.com", AttendeeStatus.TENTATIVE),
+    ])
+
+    result = module.process_imip_request(_fake_user("attendee@example.com"), _build_imip_bytes(opened, "REQUEST"),
+                                         "organizer@example.com")
+
+    assert [(a.email, a.status) for a in result.attendees] == [
+        ("attendee@example.com", AttendeeStatus.ACCEPTED),
+        ("other@example.com", AttendeeStatus.DECLINED),
+        ("third@example.com", AttendeeStatus.TENTATIVE),
+    ]
+
+
+def test_request_of_a_new_revision_takes_its_answers():
+    source = _calendar_of("attendee@example.com", "cal-key", events=[_copy_answered()], is_default=True)
+    module = _build_module({"cal-key": source})
+    revised = _make_event(sequence=2, organizer=_organizer(), attendees=[_attendee("attendee@example.com")])
+
+    result = module.process_imip_request(_fake_user("attendee@example.com"), _build_imip_bytes(revised, "REQUEST"),
+                                         "organizer@example.com")
+
+    assert [(a.email, a.status) for a in result.attendees] == [("attendee@example.com", AttendeeStatus.NEEDS_ACTION)]
+
+
+def test_request_not_applied_to_the_copy_of_a_calendar_shared_with_the_owner():
+    """The copy of the person who shares a calendar with the owner is not the owner's: the owner gets its own."""
+    shared = _calendar_of("boss@example.com", "boss-cal", events=[_copy_answered()])
+    own = _calendar_of("attendee@example.com", "cal-key", is_default=True)
+    module = _build_module({"boss-cal": shared, "cal-key": own})
+    invitation = _make_event(title="Renamed", organizer=_organizer(), attendees=[_attendee("attendee@example.com")])
+
+    module.process_imip_request(_fake_user("attendee@example.com"), _build_imip_bytes(invitation, "REQUEST"),
+                                "organizer@example.com")
+
+    assert shared.updated == []
+    assert [event.title for event in own.inserted] == ["Renamed"]
+
+
+def test_cancel_not_applied_to_the_copy_of_a_calendar_shared_with_the_owner():
+    shared = _calendar_of("boss@example.com", "boss-cal", events=[_copy_answered()])
+    module = _build_module({"boss-cal": shared, "cal-key": _calendar_of("attendee@example.com", "cal-key")})
+
+    module.process_imip_cancel(_fake_user("attendee@example.com"), _build_imip_bytes(_copy_answered(), "CANCEL"),
+                               "organizer@example.com")
+
+    assert shared.deleted_uids == []

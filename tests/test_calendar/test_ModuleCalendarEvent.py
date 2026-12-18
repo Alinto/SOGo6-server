@@ -7,7 +7,7 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 
 import pytest
 
-from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS
+from app.module.calendar.CalendarConst import MAX_EVENT_DESCRIPTION_LENGTH, MAX_EVENT_FETCH_DAYS
 from app.factory.share.shareCalendar import ShareCalendar
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
@@ -449,6 +449,30 @@ def test_update_event_attendee_changes_kept():
     )
     assert (result.date_start, result.date_end, result.sequence) == (_dt(2026, 6, 2, 15), _dt(2026, 6, 2, 16), 0)
     assert result.attendance_status_for("attendee@example.com") == AttendeeStatus.ACCEPTED
+
+
+def test_update_event_attendee_answers_an_invitation_beyond_the_limits():
+    """The content of an invitation is the organizer's, never checked by this server when it came by mail: the
+    attendee, who does not change it, still answers."""
+    event = replace(_invitation(sequence=0), description="x" * (MAX_EVENT_DESCRIPTION_LENGTH + 1),
+                    date_end=_dt(2026, 6, 20, 10))
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    result = module.update_event(
+        _fake_user("attendee@example.com"), "evt-key", _answered(event, sequence=0), CalOrganizer(email="a@example.com")
+    )
+    assert result.attendance_status_for("attendee@example.com") == AttendeeStatus.ACCEPTED
+
+
+def test_update_event_attendee_changes_kept_are_checked():
+    event = _invitation(sequence=0)
+    module = _build_module({"cal-key": _make_source(events=[event])})
+    inverted = _merge(_answered(event, sequence=0), date_start=_dt(2026, 6, 2, 15), date_end=_dt(2026, 6, 2, 14))
+    with pytest.raises(RequestException) as exc_info:
+        module.update_event(
+            _fake_user("attendee@example.com"), "evt-key", inverted, CalOrganizer(email="a@example.com"),
+            keep_attendee_changes=True,
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_END_BEFORE_START
 
 
 def test_update_event_reschedule_resets_attendee_responses():

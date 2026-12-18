@@ -11,10 +11,12 @@ from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcess
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
 from app.module.calendar.model.CalendarUser import CalendarUser
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
+from app.utils.strings import lower_addresses
 
 if TYPE_CHECKING:
     from app.auth.User import User
@@ -74,6 +76,31 @@ class ImipProcessor:
         """
         if not event.is_organized_by(from_email):
             raise RequestException(error=err.ERROR_CALENDAR_IMIP_SENDER_MISMATCH)
+
+    def _find_own_copy(self, owner: User, uid: str) -> tuple[CalendarSource, CalEvent] | None:
+        """Find the copy of an event in the calendars of the owner, the attendee a message is sent to. The calendars
+        shared with the owner, read after its own (CalendarSources.get_all), hold the copies of other people, which a
+        message to the owner never changes: the copy of an assistant is not the one of the person it assists."""
+        result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, uid)
+        if result is None or result[0].calendar.user_uid != owner.uid:
+            return None
+        return result
+
+    @staticmethod
+    def _keep_answers(owner: User, held: list[CalAttendee], event: CalEvent) -> None:
+        """Give back to ``event`` the answers ``held`` that a REQUEST of the same revision, opened again, carries as
+        they were when it was sent: the one of the owner, given since, and the ones the message leaves at NEEDS-ACTION,
+        written into the copy as the attendees answered. An answer the message carries for another attendee is
+        applied."""
+        addresses: frozenset[str] = lower_addresses(owner.mail, *owner.extra_mail)
+        answers: dict[str, CalAttendee] = {attendee.email.lower(): attendee for attendee in held}
+        event.attendees = [
+            answers[line.email.lower()]
+            if line.email.lower() in answers
+            and (line.email.lower() in addresses or line.status == AttendeeStatus.NEEDS_ACTION)
+            else line
+            for line in event.attendees
+        ]
 
     def process_reply(self, owner: User, ical_bytes: bytes, from_email: str) -> CalEvent | None:
         """Process an incoming iMIP REPLY by updating the attendee status on the local event.
@@ -216,7 +243,8 @@ class ImipProcessor:
     def process_request(self, owner: User, ical_bytes: bytes, from_email: str) -> CalEvent:
         """Process an incoming iMIP REQUEST, adding or updating the event in the owner's calendar.
 
-        When the event already exists (matched by UID), its mutable content fields are updated.
+        When the event already exists (matched by UID in the calendars of the owner), its mutable content fields are
+        updated; a REQUEST of the revision held, opened again, keeps the answers given since (see _keep_answers).
         When it does not exist, it is inserted into the owner's default calendar.
         Called when an attendee's mailbox receives an invitation or update.
 
@@ -250,7 +278,7 @@ class ImipProcessor:
 
         :return: The created or updated event, or the one held when the component is stale
         """
-        result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, event.require_uid)
+        result: tuple[CalendarSource, CalEvent] | None = self._find_own_copy(owner, event.require_uid)
 
         if result is not None:
             source, existing = result
@@ -277,8 +305,12 @@ class ImipProcessor:
                 return target
             if event.recurrence_id is not None and target is existing:
                 target = source.get_or_create_occurrence(existing, event.recurrence_id)
+            held: list[CalAttendee] = list(target.attendees)
+            same_revision: bool = event.sequence == target.sequence
             # Apply shared content only: each user keeps their own reminders, conference data and TRANSP
             target.apply_organizer_content(event)
+            if same_revision:
+                ImipProcessor._keep_answers(owner=owner, held=held, event=target)
             return source.update_event_or_fail(target, "processing iMIP request")
 
         # New invitation: the sender must be the organizer it claims in the payload.
@@ -314,7 +346,7 @@ class ImipProcessor:
         :param from_email: Sender (From: header); must match the event organizer or the message is rejected.
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.CANCEL)
-        result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(owner.uid, message.event.require_uid)
+        result: tuple[CalendarSource, CalEvent] | None = self._find_own_copy(owner, message.event.require_uid)
 
         if result is None:
             logger_calendar.info(
