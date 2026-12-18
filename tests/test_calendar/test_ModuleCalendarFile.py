@@ -637,3 +637,10 @@ def test_series_copied_with_its_occurrence_gets_one_copy_of_its_file():
     module.update_event(_user(), created.key, occurrence, organizer=CalOrganizer(email=_ALICE))
     assert len(source.rows[created.key].files) == 1
     assert len(storage.blobs) == 2
+
+
+def test_files_propagated_with_the_owner_of_the_calendar():
+    """The owner of the calendar of the meeting gets no copy of it (see CalendarSources.propagate)."""
+    module, source, _ = _build([_event()])
+    module.create_event_file(_user(), "m", b"pdf", filename="a.pdf", mime_type="application/pdf")
+    assert module._sources.propagate.call_args.kwargs["owner_uid"] == source.calendar.user_uid

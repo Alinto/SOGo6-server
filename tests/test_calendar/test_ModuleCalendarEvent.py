@@ -1400,3 +1400,18 @@ def test_delete_event_moved_keeps_its_files():
     module.delete_event(_fake_user(), "old-evt")
 
     module._files.delete_with_event.assert_called_once_with(meeting, by_organizer=False)
+
+
+def test_writes_propagated_with_the_owner_of_the_calendar():
+    """The owner of the calendar of the meeting gets no copy of it (see CalendarSources.propagate): the owner of the
+    calendar, not the user acting on it, as on a calendar shared with the user."""
+    meeting = _meeting("evt-key", calendar_key="cal-key")
+    shared = CalCalendar(key="cal-key", user_uid="owner@example.com", name="Shared", ctag=0)
+    module = _build_module({"cal-key": FakeCalendarSource(shared, events=[meeting])})
+    organizer = CalOrganizer(email="user@example.com")
+
+    module.create_event(_fake_user(), "cal-key", replace(_meeting(), uid="new@example.com"), organizer)
+    module.update_event(_fake_user(), "evt-key", _merge(meeting, title="Changed"), organizer)
+    module.delete_event(_fake_user(), "evt-key")
+
+    assert [call.kwargs["owner_uid"] for call in module._sources.propagate.call_args_list] == ["owner@example.com"] * 3

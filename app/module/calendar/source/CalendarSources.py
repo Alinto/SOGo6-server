@@ -322,7 +322,7 @@ class CalendarSources:
         """Persist sync_config changes for an external calendar."""
         self._repo_calendar.update(calendar)
 
-    def propagate(self, scope_result: ScopeResult, original: CalEvent | None = None) -> None:
+    def propagate(self, scope_result: ScopeResult, owner_uid: str, original: CalEvent | None = None) -> None:
         """Single entry point for all attendee propagation.
 
         Three responsibilities:
@@ -335,7 +335,8 @@ class CalendarSources:
         3. Sync the attendee list when original is provided (add copies for new attendees,
            remove copies for removed attendees).
 
-        Only the attendees _gets_copy names get or lose a copy.
+        Only the attendees _gets_copy names get or lose a copy, never the owner of the calendar of the event, owner_uid,
+        whose client may list it among the attendees under another of its addresses than the one of the organizer.
         """
         event: CalEvent = scope_result.result
         if not event.organizer or not event.attendees:
@@ -346,7 +347,7 @@ class CalendarSources:
             if attendee.email == event.organizer.email or not self._gets_copy(attendee):
                 continue
             att_source: CalendarSource | None = self._resolve_attendee_source(attendee.email)
-            if att_source is None:
+            if att_source is None or att_source.calendar.user_uid == owner_uid:
                 continue
             for evt, action in scope_result.touched:
                 try:
@@ -377,7 +378,7 @@ class CalendarSources:
 
         # 3. Sync attendee list (add new attendees, remove old ones)
         if original is not None:
-            self._sync_attendee_list(original=original, updated=event)
+            self._sync_attendee_list(original=original, updated=event, owner_uid=owner_uid)
 
     def _apply_action(self, att_source: CalendarSource, evt: CalEvent, action: EventAction) -> None:
         """Apply a single propagation action on an attendee's calendar."""
@@ -419,7 +420,7 @@ class CalendarSources:
         copy.apply_propagatable_fields(event)
         att_source.update_event(copy)
 
-    def _sync_attendee_list(self, original: CalEvent | None, updated: CalEvent) -> None:
+    def _sync_attendee_list(self, original: CalEvent | None, updated: CalEvent, owner_uid: str) -> None:
         """Synchronize attendee list of an event in local calendars.
 
         Handles three cases based on the difference between original and updated attendees that get a copy (see
@@ -431,7 +432,8 @@ class CalendarSources:
 
         Existing attendee copies are NOT updated here - content propagation is handled
         separately by propagate().
-        External attendees (no local account) are silently skipped - the iMIP agent handles them.
+        External attendees (no local account) are silently skipped - the iMIP agent handles them -, as is the owner
+        of the calendar of the event, owner_uid (see propagate).
         """
         if not updated.organizer:
             return
@@ -447,8 +449,12 @@ class CalendarSources:
         for email in added:
             source: CalendarSource | None = self._resolve_attendee_source(email)
             # An attendee already holding the event, imported from the invitation of the client of its organizer,
-            # keeps its own
-            if source is None or source.get_master_event_by_uid(updated.require_uid) is not None:
+            # keeps its own; the owner holds the event of the organizer (see propagate)
+            if (
+                source is None
+                or source.calendar.user_uid == owner_uid
+                or source.get_master_event_by_uid(updated.require_uid) is not None
+            ):
                 continue
             try:
                 copy: CalEvent = dataclasses.replace(
@@ -462,7 +468,7 @@ class CalendarSources:
 
         for email in removed:
             source = self._resolve_attendee_source(email)
-            if source is None:
+            if source is None or source.calendar.user_uid == owner_uid:
                 continue
             try:
                 if updated.recurrence_id is None:

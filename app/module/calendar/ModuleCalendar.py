@@ -390,7 +390,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             if calendar_user.organizes(created) and self._sources.reaches_copies(calendar_user, created):
                 self._sources.propagate(scope_result=ScopeResult(
                     result=created, touched=[(created, EventAction.INSERT)],
-                ))
+                ), owner_uid=calendar.user_uid)
             return created
         except Exception as exc:
             logger_calendar.exception("Unexpected error creating event in calendar %s", calendar_key)
@@ -501,7 +501,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
 
             # Propagate changes to attendeees
             if self._sources.reaches_copies(calendar_user, scope_result.result):
-                self._sources.propagate(scope_result=scope_result, original=event)
+                self._sources.propagate(scope_result=scope_result, original=event, owner_uid=source.calendar.user_uid)
 
             return scope_result.result
         except RequestException:
@@ -538,7 +538,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             scope_result: ScopeResult = RecurrenceScopeProcessor.process_delete(source=source, event=event)
             # Propagate deletion to attendees if the user is the organizer
             if cancels:
-                self._sources.propagate(scope_result=scope_result)
+                self._sources.propagate(scope_result=scope_result, owner_uid=source.calendar.user_uid)
             if event.files:
                 self._files.delete_with_event(event, by_organizer=cancels)
             return event.with_attendees_of(occurrences) if cancels else None

@@ -151,7 +151,7 @@ def test_propagate_update_applies_organizer_content_to_attendee_copy():
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     updated = _organized_event()
     updated.title = "New"
-    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]))
+    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]), owner_uid="boss@x")
     att_source.update_event.assert_called_once_with(att_copy)
     assert att_copy.title == "New"  # propagatable field carried onto the attendee's copy
 
@@ -164,7 +164,7 @@ def test_propagate_update_keeps_show_as_of_attendee():
     att_source.get_master_event_by_uid.return_value = att_copy
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     updated = _organized_event(show_as=ShowAs.BUSY)
-    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]))
+    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]), owner_uid="boss@x")
     assert att_copy.show_as == ShowAs.FREE
 
 
@@ -173,7 +173,7 @@ def test_propagate_delete_master_removes_attendee_copy():
     att_source = MagicMock()
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     ev = _organized_event()
-    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
+    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]), owner_uid="boss@x")
     att_source.delete_event.assert_called_once_with("e9")
     att_source.delete_occurrence.assert_not_called()
 
@@ -186,7 +186,7 @@ def test_propagate_delete_occurrence_removes_attendee_occurrence():
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     rid = datetime(2026, 6, 3, 9, tzinfo=timezone.utc)
     ev = _organized_event(recurrence_id=rid)
-    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
+    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]), owner_uid="boss@x")
     att_source.get_event_by_recurrence_id.assert_called_once_with("e9", rid)
     att_source.delete_occurrence.assert_called_once_with(att_occ)
     att_source.delete_event.assert_not_called()
@@ -197,7 +197,7 @@ def test_propagate_skips_organizer_and_external_attendees():
     local = MagicMock()
     sources._resolve_attendee_source = MagicMock(side_effect=lambda email: local if email == "alice@x" else None)
     ev = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
-    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
+    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]), owner_uid="boss@x")
     local.delete_event.assert_called_once_with("e9")
     # organizer skipped before resolution; only alice and bob are resolved (bob is external -> skipped)
     assert sources._resolve_attendee_source.call_count == 2
@@ -207,7 +207,7 @@ def test_propagate_skips_the_organizer_listed_in_another_case():
     sources = object.__new__(CalendarSources)
     sources._resolve_attendee_source = MagicMock(return_value=None)
     ev = _organized_event(attendees=("Boss@X", "alice@x"), organizer="boss@x")
-    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
+    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]), owner_uid="boss@x")
     sources._resolve_attendee_source.assert_called_once_with("alice@x")
 
 
@@ -215,7 +215,7 @@ def test_propagate_no_attendees_is_noop():
     sources = object.__new__(CalendarSources)
     sources._resolve_attendee_source = MagicMock()
     ev = _event(9, organizer=CalOrganizer(email="boss@x"), attendees=[])
-    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
+    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]), owner_uid="boss@x")
     sources._resolve_attendee_source.assert_not_called()
 
 
@@ -229,7 +229,7 @@ def test_sync_attendee_list_adds_copy_for_new_attendee():
     sources._resolve_attendee_source = MagicMock(return_value=new_src)
     original = _organized_event(attendees=("boss@x", "alice@x"), organizer="boss@x")
     updated = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     sources._resolve_attendee_source.assert_called_once_with("bob@x")  # only the added one
     new_src.insert_event.assert_called_once()
 
@@ -242,7 +242,7 @@ def test_sync_attendee_list_copy_without_object_name():
     sources._resolve_attendee_source = MagicMock(return_value=new_src)
     original = _organized_event(attendees=("boss@x",), organizer="boss@x")
     updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", object_name="Meeting.ics")
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     assert new_src.insert_event.call_args[0][0].object_name is None
 
 
@@ -252,7 +252,7 @@ def test_sync_attendee_list_removes_copy_for_dropped_attendee():
     sources._resolve_attendee_source = MagicMock(return_value=drop_src)
     original = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
     updated = _organized_event(attendees=("boss@x", "alice@x"), organizer="boss@x")
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     sources._resolve_attendee_source.assert_called_once_with("bob@x")
     drop_src.delete_event.assert_called_once_with("e9")
 
@@ -263,7 +263,7 @@ def test_sync_attendee_list_compares_the_addresses_without_their_case():
     sources._resolve_attendee_source = MagicMock()
     original = _organized_event(attendees=("bob@x",), organizer="boss@x")
     updated = _organized_event(attendees=("Boss@X", "Bob@X"), organizer="boss@x")
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     sources._resolve_attendee_source.assert_not_called()
 
 
@@ -277,7 +277,7 @@ def test_sync_attendee_list_removed_from_a_detached_occurrence_keeps_the_series(
     rid = datetime(2026, 6, 8, 9, tzinfo=timezone.utc)
     original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", recurrence_id=rid)
     updated = _organized_event(attendees=("boss@x",), organizer="boss@x", recurrence_id=rid)
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     drop_src.get_event_by_recurrence_id.assert_called_once_with("e9", rid)
     drop_src.delete_occurrence.assert_called_once_with(bob_occurrence)
     drop_src.delete_event.assert_not_called()
@@ -292,7 +292,7 @@ def test_sync_attendee_list_removed_from_an_occurrence_not_detached_excludes_it(
     rid = datetime(2026, 6, 8, 9, tzinfo=timezone.utc)
     series = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
     occurrence = _organized_event(attendees=("boss@x",), organizer="boss@x", recurrence_id=rid)
-    sources._sync_attendee_list(original=series, updated=occurrence)
+    sources._sync_attendee_list(original=series, updated=occurrence, owner_uid="boss@x")
     drop_src.add_exdate.assert_called_once_with("e9", rid)
     drop_src.delete_event.assert_not_called()
 
@@ -307,7 +307,7 @@ def test_occurrence_removed_stays_excluded_when_the_series_changes():
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     series = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", recurrence_exceptions=[rid])
     series.title = "Renamed"
-    sources.propagate(ScopeResult(result=series, touched=[(series, EventAction.UPDATE)]))
+    sources.propagate(ScopeResult(result=series, touched=[(series, EventAction.UPDATE)]), owner_uid="boss@x")
     assert bob_copy.title == "Renamed"
     assert bob_copy.recurrence_exceptions == [rid]
 
@@ -520,7 +520,7 @@ def test_propagate_update_keeps_schedule_agent():
     updated = _scheduled_by_clients()
     # Scheduled by the server, the attendee gets the update
     updated.attendees[0].schedule_agent = ScheduleAgent.SERVER
-    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]))
+    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]), owner_uid="boss@x")
     assert (att_copy.organizer.schedule_agent, att_copy.attendees[0].schedule_agent) == (
         ScheduleAgent.NONE,
         ScheduleAgent.SERVER,
@@ -536,7 +536,7 @@ def test_sync_attendee_list_added_without_schedule_agent():
     updated = _scheduled_by_clients()
     # Scheduled by the server, the attendee gets a copy
     updated.attendees[0].schedule_agent = ScheduleAgent.SERVER
-    sources._sync_attendee_list(original=_organized_event(attendees=()), updated=updated)
+    sources._sync_attendee_list(original=_organized_event(attendees=()), updated=updated, owner_uid="boss@x")
     inserted = att_source.insert_event.call_args[0][0]
     assert (inserted.organizer.schedule_agent, inserted.attendees[0].schedule_agent) == (ScheduleAgent.SERVER,) * 2
 
@@ -551,7 +551,7 @@ def test_propagate_skips_attendee_not_scheduled_by_server(agent, monkeypatch):
     event = _organized_event()
     event.attendees[0].schedule_agent = agent
     for action in (EventAction.INSERT, EventAction.UPDATE, EventAction.DELETE):
-        sources.propagate(ScopeResult(result=event, touched=[(event, action)]))
+        sources.propagate(ScopeResult(result=event, touched=[(event, action)]), owner_uid="boss@x")
     sources._resolve_attendee_source.assert_not_called()
 
 
@@ -564,7 +564,7 @@ def test_sync_attendee_list_skips_attendee_not_scheduled_by_server(agent, monkey
     updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
     original.attendees[1].schedule_agent = agent
     updated.attendees[1].schedule_agent = agent
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     sources._resolve_attendee_source.assert_not_called()
 
 
@@ -578,7 +578,7 @@ def test_sync_attendee_list_cancels_attendee_scheduled_by_its_client_now(monkeyp
     original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
     updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
     updated.attendees[1].schedule_agent = ScheduleAgent.CLIENT
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     att_source.delete_event.assert_called_once_with("e9")
 
 
@@ -592,7 +592,7 @@ def test_sync_attendee_list_requests_attendee_scheduled_by_the_server_now(monkey
     original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
     original.attendees[1].schedule_agent = ScheduleAgent.CLIENT
     updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     att_source.insert_event.assert_called_once()
 
 
@@ -605,7 +605,7 @@ def test_sync_attendee_list_keeps_a_copy_already_there():
     original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
     original.attendees[1].schedule_agent = ScheduleAgent.CLIENT
     updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
-    sources._sync_attendee_list(original=original, updated=updated)
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
     att_source.insert_event.assert_not_called()
 
 
@@ -620,7 +620,7 @@ def test_propagate_copies_attendee_scheduled_by_its_client(agent):
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     event = _organized_event()
     event.attendees[0].schedule_agent = agent
-    sources.propagate(ScopeResult(result=event, touched=[(event, EventAction.INSERT)]))
+    sources.propagate(ScopeResult(result=event, touched=[(event, EventAction.INSERT)]), owner_uid="boss@x")
     inserted = att_source.insert_event.call_args[0][0]
     assert (inserted.calendar_key, inserted.attendees[0].schedule_agent) == ("att-cal", ScheduleAgent.SERVER)
 
@@ -633,7 +633,9 @@ def test_sync_attendee_list_copies_attendee_scheduled_by_its_client():
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     updated = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
     updated.attendees[1].schedule_agent = ScheduleAgent.CLIENT
-    sources._sync_attendee_list(original=_organized_event(attendees=("boss@x",), organizer="boss@x"), updated=updated)
+    sources._sync_attendee_list(
+        original=_organized_event(attendees=("boss@x",), organizer="boss@x"), updated=updated, owner_uid="boss@x"
+    )
     sources._resolve_attendee_source.assert_called_once_with("bob@x")
     att_source.insert_event.assert_called_once()
 
@@ -646,7 +648,7 @@ def test_propagate_keeps_the_event_the_attendee_holds():
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     event = _organized_event()
     event.attendees[0].schedule_agent = ScheduleAgent.CLIENT
-    sources.propagate(ScopeResult(result=event, touched=[(event, EventAction.INSERT)]))
+    sources.propagate(ScopeResult(result=event, touched=[(event, EventAction.INSERT)]), owner_uid="boss@x")
     att_source.insert_event.assert_not_called()
 
 
@@ -707,3 +709,37 @@ def test_reaches_copies_never_for_an_occurrence_of_a_meeting_held():
     slot = datetime(2026, 6, 8, 9, tzinfo=timezone.utc)
     occurrence = _organized_event(calendar_key="new-cal", sequence=1, recurrence_id=slot)
     assert _held_elsewhere(held).reaches_copies(_owner(), occurrence) is False
+
+
+# ========== propagate - the owner of the calendar ==========
+
+def _calendar_of(user_uid):
+    source = MagicMock()
+    source.calendar.user_uid = user_uid
+    source.get_master_event_by_uid.return_value = None
+    return source
+
+
+def test_propagate_writes_no_copy_for_the_owner_of_the_calendar():
+    """The owner organizes under an alias, its client listing its main address among the attendees: the calendar of
+    this address is its own, the meeting gets no copy there."""
+    sources = object.__new__(CalendarSources)
+    own, other = _calendar_of("boss@x"), _calendar_of("alice@x")
+    sources._resolve_attendee_source = MagicMock(side_effect=lambda email: own if email == "main@x" else other)
+    ev = _organized_event(attendees=("main@x", "alice@x"), organizer="alias@x")
+    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.INSERT)]), owner_uid="boss@x")
+    own.insert_event.assert_not_called()
+    other.insert_event.assert_called_once()
+
+
+def test_sync_attendee_list_leaves_the_calendars_of_the_owner():
+    """An address of the owner added to the attendees or taken off them neither writes nor deletes anything in its
+    calendars, which hold its own meeting."""
+    sources = object.__new__(CalendarSources)
+    own = _calendar_of("boss@x")
+    sources._resolve_attendee_source = MagicMock(return_value=own)
+    original = _organized_event(attendees=("main@x",), organizer="alias@x")
+    updated = _organized_event(attendees=("other@x",), organizer="alias@x")
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
+    own.insert_event.assert_not_called()
+    own.delete_event.assert_not_called()

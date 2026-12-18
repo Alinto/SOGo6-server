@@ -323,7 +323,7 @@ class EventFileProcessor:
             logger_calendar.exception("Unexpected error writing the files of event %s", event.key)
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_UPDATE_FAILED) from exc
         try:
-            self._sources.propagate(scope_result=scope_result)
+            self._sources.propagate(scope_result=scope_result, owner_uid=source.calendar.user_uid)
         except RequestException:
             raise
         except Exception as exc:
