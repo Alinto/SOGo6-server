@@ -7,7 +7,8 @@ from app.config.db import tables as tbl
 from app.module.contact.model.CardAddressBook import CardAddressBook
 from app.module.contact.model.enums.CardSourceType import CardSourceType
 from app.utils import errors as err
-from app.utils.db.Condition import AndCondition, Condition, EqualCondition, IsNullCondition, NotEqualCondition
+from app.utils.db.Condition import AndCondition, EqualCondition, NotEqualCondition
+from app.utils.db.RowCounter import RowCounter
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_contact
 
@@ -182,32 +183,16 @@ class RepositoryAddressBook:
             raise RequestException(error=err.ERROR_CONTACT_ADDRESSBOOK_NOT_FOUND)
 
     def increment_ctag(self, addressbook_key: str) -> None:
-        """Increment the ctag of an address book whose contacts or lists were written, with its date of update only.
-
-        The ctag is read in the database, then written incremented on condition that it did not change: the SQL
-        builder cannot write ctag = ctag + 1. When the condition fails, another write incremented the ctag after the
-        contacts were written: clients see a new ctag either way, and two writes never give the same one. An address
-        book updated from a copy read earlier never writes it back (see update).
-        """
-        rows: list[tuple] = list(
-            self._db.select_from_table(
-                table=tbl.TABLE_ADDRESSBOOK,
-                columns=[tbl.COL_AB_CTAG],
-                condition=EqualCondition(tbl.COL_AB_KEY.name, addressbook_key),
-                limit=1,
-            )
-        )
-        if not rows:
-            return
-        ctag: int | None = rows[0][0]
-        unchanged: Condition = (
-            IsNullCondition(tbl.COL_AB_CTAG.name) if ctag is None else EqualCondition(tbl.COL_AB_CTAG.name, ctag)
-        )
-        self._db.update_in_table(
-            table_name=tbl.TABLE_ADDRESSBOOK.name,
-            column_tuple=(tbl.COL_AB_CTAG.name, tbl.COL_AB_UPDATED_AT.name),
-            values_list=[(ctag or 0) + 1, datetime.now(timezone.utc)],
-            condition=AndCondition(EqualCondition(tbl.COL_AB_KEY.name, addressbook_key), unchanged),
+        """Increment the ctag of an address book whose contacts or lists were written, with its date of update only (see
+        RowCounter): two writes never give the same ctag. An address book updated from a copy read earlier never writes
+        it back (see update)."""
+        RowCounter.increment(
+            self._db,
+            table=tbl.TABLE_ADDRESSBOOK,
+            key_column=tbl.COL_AB_KEY,
+            key=addressbook_key,
+            counter_column=tbl.COL_AB_CTAG,
+            updated_column=tbl.COL_AB_UPDATED_AT,
         )
 
     def clear_default(self, user_uid: str, exclude_id: int) -> None:
