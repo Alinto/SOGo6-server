@@ -387,7 +387,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_INSERT_FAILED) from exc
         try:
             # Propagate changes to attendees, but for an invitation an attendee stores: its organizer has sent it
-            if calendar_user.organizes(created):
+            if calendar_user.organizes(created) and self._sources.reaches_copies(calendar_user, created):
                 self._sources.propagate(scope_result=ScopeResult(
                     result=created, touched=[(created, EventAction.INSERT)],
                 ))
@@ -500,7 +500,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
                 scope_result.result.organizer = organizer
 
             # Propagate changes to attendeees
-            self._sources.propagate(scope_result=scope_result, original=event)
+            if self._sources.reaches_copies(calendar_user, scope_result.result):
+                self._sources.propagate(scope_result=scope_result, original=event)
 
             return scope_result.result
         except RequestException:
@@ -516,6 +517,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         recurrence_id is added to the master's EXDATE.
         If the user is the organizer, the deletion is propagated to all attendees.
         If the user is an attendee, only their own copy is deleted.
+        An event its client moves to another calendar is deleted alone (see CalendarSources.reaches_copies).
 
         Returns the deleted event when the acting user is its organizer, so the caller can announce
         the cancellation to attendees (iMIP CANCEL); returns None otherwise (nothing to announce).
@@ -526,20 +528,20 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             self._acl.get_permissions(source.calendar, calendar_user), CalendarPermissionAction.DELETE, event=event
         )
         try:
-            is_organizer: bool = calendar_user.owner_organizes(event)
+            cancels: bool = calendar_user.owner_organizes(event) and self._sources.reaches_copies(calendar_user, event)
             # Read before they are deleted with their series
             occurrences: list[CalEvent] = (
                 source.get_all_occurrences_by_uid(event.require_uid)
-                if is_organizer and event.recurrence_id is None
+                if cancels and event.recurrence_id is None
                 else []
             )
             scope_result: ScopeResult = RecurrenceScopeProcessor.process_delete(source=source, event=event)
             # Propagate deletion to attendees if the user is the organizer
-            if is_organizer:
+            if cancels:
                 self._sources.propagate(scope_result=scope_result)
             if event.files:
-                self._files.delete_with_event(event, by_organizer=is_organizer)
-            return event.with_attendees_of(occurrences) if is_organizer else None
+                self._files.delete_with_event(event, by_organizer=cancels)
+            return event.with_attendees_of(occurrences) if cancels else None
         except RequestException:
             raise
         except Exception as exc:

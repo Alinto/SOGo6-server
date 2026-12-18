@@ -78,6 +78,18 @@ def _settings(**settings):
     return CalendarContactSettingsObj(settings)
 
 
+def test_build_request_of_a_meeting_moved_between_two_calendars():
+    """The client of the organizer moves the meeting between two of its calendars (see
+    CalendarSources.reaches_copies): its attendees hold it, no invitation goes."""
+    event = _make_event(organizer=_organizer(), attendees=[_attendee()], calendar_key="new-k")
+    sources = FakeSources(event)
+    sources.moved = [event.uid]
+    messages = ImipBuilder(FakeStorage(), sources).build_request(
+        _fake_user("alice@example.com"), event.key, CalendarContactSettingsObj()
+    )
+    assert messages == []
+
+
 def test_build_request_cites_its_files():
     """The files a REQUEST attaches are cited by their Content-ID, the ones beyond the limit are not."""
     storage = FakeStorage()

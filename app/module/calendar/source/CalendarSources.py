@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from app.manager.db.ClientSQL import ClientSQL
     from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
     from app.module.calendar.model.CalAttendee import CalAttendee
+    from app.module.calendar.model.CalendarUser import CalendarUser
     from app.module.calendar.model.enums.ShowAs import ShowAs
     from app.module.calendar.source.CalendarSource import CalendarSource
 
@@ -144,6 +145,34 @@ class CalendarSources:
             if event is not None:
                 return source, event
         return None
+
+    def get_all_masters_by_uid(self, user_uid: str, uid: str, exclude_calendar_key: str) -> list[CalEvent]:
+        """Return the master events of a UID in the local calendars user_uid owns but exclude_calendar_key. The mirror
+        of a subscription is left out: it may hold the events of the user, its own calendar subscribed to."""
+        masters: list[CalEvent] = []
+        for source in self.get_all_owned(user_uid):
+            if source.calendar.key == exclude_calendar_key or source.calendar.source_type != CalendarSourceType.LOCAL:
+                continue
+            master: CalEvent | None = source.get_master_event_by_uid(uid)
+            if master is not None:
+                masters.append(master)
+        return masters
+
+    def reaches_copies(self, calendar_user: CalendarUser, event: CalEvent) -> bool:
+        """Return whether the writes of an event reach the copies of its attendees and are sent to them: not while its
+        client moves it between two calendars of its organizer, as Thunderbird does, written in the new one before
+        being deleted from the old one. A move between calendars schedules nothing (RFC 6638 section 3.2.3): another
+        local calendar of the owner than the one of the event then holds the series of its UID, with attendees,
+        organized by the owner. An import keeps the UID of the events, without their attendees: no move. An event
+        without attendees has no copy: the other calendars are not read."""
+        if not event.attendees:
+            return True
+        return not any(
+            calendar_user.owner_organizes(master) and bool(master.attendees)
+            for master in self.get_all_masters_by_uid(
+                calendar_user.owner.uid, uid=event.require_uid, exclude_calendar_key=event.require_calendar_key
+            )
+        )
 
     def require_event(self, user_uid: str, event_key: str) -> tuple[CalendarSource, CalEvent]:
         """Find the source and event by opaque event_key across user_uid's calendars, or raise EVENT_NOT_FOUND.

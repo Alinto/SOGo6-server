@@ -15,6 +15,7 @@ from app.module.calendar.imip.ImipProcessor import ImipProcessor
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
@@ -1325,3 +1326,77 @@ def test_answer_proposal_declines_a_proposal_dated_ahead():
     result = module.answer_proposal(_fake_user(), "evt-key", accept=False, attendee_email="bob@example.com")
 
     assert result.proposed_start_for("bob@example.com") is None
+
+
+
+# ========== An event its client moves between two calendars of its organizer ==========
+
+def _meeting(key=None, **kwargs):
+    return _make_event(
+        key=key,
+        uid="meeting@example.com",
+        organizer=CalOrganizer(email="user@example.com"),
+        attendees=[CalAttendee(email="bob@example.com")],
+        **kwargs,
+    )
+
+
+def _moving(module):
+    """The client of the user moves the meeting between two of its calendars (see CalendarSources.reaches_copies)."""
+    module._sources.reaches_copies.return_value = False
+
+
+def test_create_event_moved_from_another_calendar_reaches_no_copy():
+    """Thunderbird writes the meeting in its new calendar before deleting it from the old one: its attendees hold it
+    already."""
+    module = _build_module({"new-k": _make_source("new-k")})
+    _moving(module)
+    calendar_user = _fake_user()
+
+    created = module.create_event(calendar_user, "new-k", _meeting(), CalOrganizer(email="user@example.com"))
+
+    module._sources.propagate.assert_not_called()
+    module._sources.reaches_copies.assert_called_once_with(calendar_user, created)
+
+
+def test_update_event_moved_from_another_calendar_reaches_no_copy():
+    """The occurrences of the meeting moved are written once its series is: they reach no copy either."""
+    meeting = _meeting("new-evt", calendar_key="new-k")
+    module = _build_module({"new-k": _make_source("new-k", events=[meeting])})
+    _moving(module)
+
+    module.update_event(
+        _fake_user(), "new-evt", _merge(meeting, title="Moved"), CalOrganizer(email="user@example.com")
+    )
+
+    module._sources.propagate.assert_not_called()
+    assert module._sources.reaches_copies.call_args.args[1].key == "new-evt"
+
+
+def test_delete_event_moved_to_another_calendar_is_not_cancelled():
+    """Deleted from the calendar the client moves it out of, the meeting is neither cancelled nor deleted from the
+    copies of its attendees: its organizer holds it in another calendar."""
+    meeting = _meeting("old-evt", calendar_key="old-k")
+    source = _make_source("old-k", events=[meeting])
+    module = _build_module({"old-k": source})
+    _moving(module)
+    calendar_user = _fake_user()
+
+    assert module.delete_event(calendar_user, "old-evt") is None
+
+    assert source.deleted_uids == ["meeting@example.com"]
+    module._sources.propagate.assert_not_called()
+    module._sources.reaches_copies.assert_called_once_with(calendar_user, meeting)
+
+
+def test_delete_event_moved_keeps_its_files():
+    """The copies of the attendees read the files of the meeting moved: they stay in the storage."""
+    file = CalEventFile(key="f1", filename="agenda.pdf", mime_type="application/pdf", size=3)
+    meeting = _meeting("old-evt", calendar_key="old-k", files=[file])
+    module = _build_module({"old-k": _make_source("old-k", events=[meeting])})
+    module._files = MagicMock()
+    _moving(module)
+
+    module.delete_event(_fake_user(), "old-evt")
+
+    module._files.delete_with_event.assert_called_once_with(meeting, by_organizer=False)

@@ -55,7 +55,8 @@ class ImipBuilder:
         (RFC 5546 section 3.2.2.1), carrying the files the domain of the user lets it attach (see _files), cited as
         cid:<Content-ID> (RFC 6047 section 5.1), and asking a reply of each attendee who has not answered (see
         _asking_replies). None when someone else organizes the event: an attendee storing or editing an invitation
-        never sends it in the name of its organizer.
+        never sends it in the name of its organizer; nor while its client moves it between two calendars of its
+        organizer (see CalendarSources.reaches_copies): its attendees hold it.
 
         :param calendar_user: The user writing the event and the owner of its calendar
         :type calendar_user: CalendarUser
@@ -71,6 +72,8 @@ class ImipBuilder:
             return []
         series: CalEvent = next((event for event in events if event.recurrence_id is None), events[0])
         if not series.organizer or not calendar_user.organizes(series):
+            return []
+        if not self._sources.reaches_copies(calendar_user, series):
             return []
         attended: dict[str, list[int]] = {}
         for index, event in enumerate(events):

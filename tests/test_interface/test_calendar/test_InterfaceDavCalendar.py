@@ -1026,6 +1026,19 @@ def test_create_event_scheduled_by_the_client(interface, monkeypatch):
     assert _sent(interface) == []
 
 
+def test_create_event_moved_from_another_calendar_sends_no_request(interface, monkeypatch):
+    """Thunderbird moves a meeting by writing it in its new calendar, then deleting it from the old one: its attendees
+    hold it, a move between calendars schedules nothing (RFC 6638 section 3.2.3)."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface.module.imip_builder._sources.moved = ["meeting"]
+    ics = _event_ics(
+        "meeting", "SUMMARY:Meeting", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org"
+    )
+    interface.create_event(calendar_name="personal", object_name="meeting.ics", body=ics)
+    assert interface.module.imip_builder.requested == ["k-new"]
+    assert _sent(interface) == []
+
+
 @pytest.mark.parametrize(
     "sequence, sent", [("SEQUENCE:0", []), ("SEQUENCE:1", [("bob@example.org", "Invitation: Single")])]
 )
@@ -1084,6 +1097,24 @@ def test_delete_event_organized_sends_cancel(interface, monkeypatch):
     interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
     interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
     assert _sent(interface) == [("bob@example.org", "Cancelled: k-single")]
+
+
+def test_delete_event_moved_sends_nothing(interface, monkeypatch):
+    """The meeting deleted from the calendar its client moves it out of is not cancelled by the calendar module (see
+    CalendarSources.reaches_copies): its organizer sends nothing, no decline either, though its client lists it
+    among the attendees under its main address and organizes under an alias."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    monkeypatch.setattr(USER, "extra_mail", ["a.alias@example.org"])
+    event = replace(
+        EVENTS[2],
+        organizer=CalOrganizer(email="a.alias@example.org"),
+        attendees=[CalAttendee(email="alice@example.org"), CalAttendee(email="bob@example.org")],
+    )
+    interface.module.events = [event]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert interface.module.deleted == [("event", USER, "k-single")]
+    assert _sent(interface) == []
 
 
 @pytest.mark.parametrize("reply, answers", [(True, [("k-single", AttendeeStatus.DECLINED)]), (False, [])])

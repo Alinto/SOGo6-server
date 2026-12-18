@@ -7,6 +7,7 @@ import pytest
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
+from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalReminder import CalReminder
@@ -62,6 +63,30 @@ def test_get_all_owned_does_not_read_shares():
     assert [source.calendar.key for source in sources.get_all_owned("u")] == ["cal-key"]
     sources._repo_calendar.find_all.assert_called_once_with("u")
     sources._acl._share.get_keys_shared_with.assert_not_called()
+
+
+# ========== get_all_masters_by_uid ==========
+
+def _owned(key, master, source_type=CalendarSourceType.LOCAL):
+    source = MagicMock()
+    source.calendar = CalCalendar(key=key, user_uid="u", name=key, source_type=source_type)
+    source.get_master_event_by_uid.side_effect = lambda uid: master if master.uid == uid else None
+    return source
+
+
+def test_get_all_masters_by_uid_of_the_other_local_calendars():
+    """The series of a UID in the calendars a user owns, but the one excluded and the mirrors of a subscription, which
+    may hold the events of the user (its own calendar subscribed to)."""
+    sources = _build_sources()
+    held = _event(9, key="b-k")
+    sources.get_all_owned = MagicMock(return_value=[
+        _owned("a", _event(9, key="a-k")),
+        _owned("b", held),
+        _owned("mirror", _event(9, key="mirror-k"), source_type=CalendarSourceType.ICS),
+        _owned("c", _event(10, key="c-k")),
+    ])
+    assert sources.get_all_masters_by_uid("u", uid="e9", exclude_calendar_key="a") == [held]
+    sources.get_all_owned.assert_called_once_with("u")
 
 
 # ========== _apply_action - INSERT reminder handling ==========
@@ -623,3 +648,45 @@ def test_propagate_keeps_the_event_the_attendee_holds():
     event.attendees[0].schedule_agent = ScheduleAgent.CLIENT
     sources.propagate(ScopeResult(result=event, touched=[(event, EventAction.INSERT)]))
     att_source.insert_event.assert_not_called()
+
+
+# ========== reaches_copies ==========
+
+def _owner():
+    user = MagicMock()
+    user.uid = "boss@x"
+    user.mail = "boss@x"
+    return CalendarUser(user=user, owner=user)
+
+
+def _held_elsewhere(*masters):
+    sources = _build_sources()
+    sources.get_all_masters_by_uid = MagicMock(return_value=list(masters))
+    return sources
+
+
+def test_reaches_copies_not_while_its_client_moves_the_meeting():
+    """Thunderbird moves a meeting by writing it in its new calendar before deleting it from the old one, which holds
+    its series organized by the owner: a move between calendars schedules nothing (RFC 6638 section 3.2.3)."""
+    sources = _held_elsewhere(_organized_event(key="old-k"))
+    assert sources.reaches_copies(_owner(), _organized_event(calendar_key="new-cal")) is False
+    sources.get_all_masters_by_uid.assert_called_once_with("boss@x", uid="e9", exclude_calendar_key="new-cal")
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        # The invitation of someone else given the same UID
+        _organized_event(organizer="other@x"),
+        # An import keeps the UID of the events, makes the user their organizer and drops their attendees
+        _organized_event(attendees=()),
+    ],
+)
+def test_reaches_copies_of_an_event_held_elsewhere_moved_by_no_one(held):
+    assert _held_elsewhere(held).reaches_copies(_owner(), _organized_event(calendar_key="new-cal")) is True
+
+
+def test_reaches_copies_without_attendees_reads_no_calendar():
+    sources = _held_elsewhere(_organized_event())
+    assert sources.reaches_copies(_owner(), _organized_event(attendees=(), calendar_key="new-cal")) is True
+    sources.get_all_masters_by_uid.assert_not_called()

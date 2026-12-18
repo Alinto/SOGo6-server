@@ -811,9 +811,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         Delete an event found in the request (see get_event), with all its components: the master of a series, which
         takes its detached occurrences along, a task, or each occurrence of an invitation to some occurrences only.
         The calendar module propagates the deletion to the copies of the attendees when the user organizes the
-        event. An invitation the user deletes is declined first (RFC 6638 section 3.2.2.4), as an answer written by PUT:
-        the organizer reads it on its event, as Outlook declines an invitation by removing it. When the server schedules
-        (see schedules), it sends the CANCEL of an event the user organizes, else the REPLY declining the invitation.
+        event, but for one its client moves to another calendar of the user (see CalendarSources.reaches_copies),
+        which is neither cancelled nor declined. An invitation the user deletes is declined first (RFC 6638 section
+        3.2.2.4), as an answer written by PUT: the organizer reads it on its event, as Outlook declines an invitation by
+        removing it. When the server schedules (see schedules), it sends the CANCEL of an event the user organizes, else
+        the REPLY declining the invitation.
         Neither the answer nor the REPLY when the client asks for no reply, nor the REPLY for a client that sends it
         itself (see _client_sends_its_replies).
 
@@ -841,7 +843,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 cancelled: CalEvent | None = self.module.delete_event(calendar_user, event.require_key)
                 if cancelled is not None:
                     self._send(ImipBuilder.build_cancel(cancelled))
-                elif reply and not self._client_sends_its_replies():
+                # An event the user organizes, moved by its client to another of its calendars, is neither cancelled
+                # nor declined
+                elif reply and not calendar_user.organizes(event) and not self._client_sends_its_replies():
                     self._send(ImipBuilder.build_decline(event, calendar_user))
         del self._events_by_name[(calendar_name, object_name)]
 
