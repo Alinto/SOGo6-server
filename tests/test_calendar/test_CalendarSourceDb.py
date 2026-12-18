@@ -187,6 +187,88 @@ def test_propagate_partstat_of_master_targets_masters():
     assert kwargs["recurrence_id"] is None
 
 
+def test_propagate_partstat_bumps_once_the_ctag_of_the_calendars_written():
+    """Each row changed is written, the ctag of its calendar incremented once, not the one of a row it fails to
+    write."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_event.update.side_effect = [None, None, RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)]
+    source._repo_calendar = MagicMock()
+
+    def row(calendar_key):
+        return _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key=calendar_key,
+                      attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.NEEDS_ACTION)])
+
+    source._repo_event.find_all_by_uid.return_value = [row("org-k"), row("org-k"), row("bob-k")]
+    source._repo_event.find_detached_occurrences.return_value = []
+
+    source.propagate_partstat_to_copies(row("cal-k"), "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    assert source._repo_event.update.call_count == 3
+    assert [call.args[0] for call in source._repo_calendar.increment_ctag.call_args_list] == ["org-k"]
+
+
+def test_propagate_partstat_leaves_the_rows_without_the_attendee():
+    """A row of the UID that does not invite the attendee, as an event of someone else given the same UID, is never
+    written."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    stranger = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="other-k",
+                      attendees=[CalAttendee(email="alice@example.com")])
+    source._repo_event.find_all_by_uid.return_value = [stranger]
+    source._repo_event.find_detached_occurrences.return_value = []
+    answered = CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)
+
+    source.propagate_partstat_to_copies(replace(stranger, calendar_key="cal-k", attendees=[answered]),
+                                        "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    source._repo_event.update.assert_not_called()
+    source._repo_calendar.increment_ctag.assert_not_called()
+
+
+def test_propagate_partstat_of_occurrence_not_detached_in_a_series_without_the_attendee():
+    source = _build_source()
+    source._repo_event = MagicMock()
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    stranger = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="other-k", recurrence_rule=weekly,
+                      attendees=[CalAttendee(email="alice@example.com")])
+
+    def copies(uid, exclude_organizer_calendar_key=None, recurrence_id=None):
+        return [] if recurrence_id else [stranger]
+
+    source._repo_event.find_all_by_uid.side_effect = copies
+    source._source_of = MagicMock(return_value=None)
+    slot = _dt(2026, 6, 25, 8)
+    occurrence = _event(slot, _dt(2026, 6, 25, 9), recurrence_id=slot,
+                        attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
+
+    source.propagate_partstat_to_copies(occurrence, "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    source._source_of.assert_not_called()
+
+
+def test_propagate_partstat_leaves_the_rows_unchanged():
+    """A copy already holding the answer, with its reply couple, is not written again: its tag would change for
+    nothing."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    answer = CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED,
+                         reply_sequence=1, reply_dtstamp=_dt(2026, 6, 25, 10))
+    copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=[replace(answer)])
+    source._repo_event.find_all_by_uid.return_value = [copy]
+    source._repo_event.find_detached_occurrences.return_value = []
+
+    source.propagate_partstat_to_copies(
+        _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), attendees=[replace(answer)]),
+        "bob@example.com", AttendeeStatus.ACCEPTED,
+    )
+
+    source._repo_event.update.assert_not_called()
+    source._repo_calendar.increment_ctag.assert_not_called()
+
+
 # ========== listing of object names ==========
 
 def test_fetch_tasks_of_object_names():

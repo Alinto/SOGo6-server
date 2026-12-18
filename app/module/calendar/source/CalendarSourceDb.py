@@ -301,6 +301,9 @@ class CalendarSourceDb(CalendarSource):
             exclude_organizer_calendar_key=self._calendar.require_key,
             recurrence_id=event.recurrence_id,
         )
+        # The rows of the UID inviting the attendee only: an event of someone else given the same UID is not a copy
+        masters = [master for master in masters if master.attendance_status_for(attendee_email) is not None]
+        other_copies = [copy for copy in other_copies if copy.attendance_status_for(attendee_email) is not None]
         if event.recurrence_id is None:
             for copy in list(other_copies):
                 previous: AttendeeStatus | None = copy.attendance_status_for(attendee_email)
@@ -340,6 +343,8 @@ class CalendarSourceDb(CalendarSource):
         origin: CalAttendee | None = event.attendee_for(attendee_email)
         updated_calendar_keys: set[str] = set()
         for copy in other_copies:
+            held: CalAttendee | None = copy.attendee_for(attendee_email)
+            answer_held: CalAttendee | None = dataclasses.replace(held) if held is not None else None
             copy.set_attendance(
                 email=attendee_email, status=status,
                 reply_sequence=origin.reply_sequence if origin else None,
@@ -350,6 +355,9 @@ class CalendarSourceDb(CalendarSource):
                     else copy.proposed_start_for(attendee_email)
                 ),
             )
+            # A copy already holding the answer is not written again: its tag would change for nothing
+            if copy.attendee_for(attendee_email) == answer_held:
+                continue
             try:
                 self._repo_event.update(copy, self._date_end_recurrence(copy))
                 updated_calendar_keys.add(copy.require_calendar_key)
