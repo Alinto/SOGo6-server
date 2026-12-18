@@ -25,6 +25,7 @@ from app.dav.serializer.CardListSerializerDavProps import CardListSerializerDavP
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
 from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalendarOutlook
+from app.interface.calendar.InterfaceDavCalendarThunderbird import InterfaceDavCalendarThunderbird
 from app.interface.contact.InterfaceDavContact import InterfaceDavContact
 from app.interface.contact.InterfaceDavContactApple import InterfaceDavContactApple
 from app.interface.contact.InterfaceDavContactMacos import InterfaceDavContactMacos
@@ -56,6 +57,7 @@ class DavResourceResolver:
     _CALENDAR_INTERFACES: dict[DavClient, type[InterfaceDavCalendar]] = {
         DavClient.APPLE: InterfaceDavCalendarApple,
         DavClient.OUTLOOK: InterfaceDavCalendarOutlook,
+        DavClient.THUNDERBIRD: InterfaceDavCalendarThunderbird,
     }
     _CONTACT_INTERFACES: dict[DavClient, type[InterfaceDavContact]] = {
         DavClient.APPLE: InterfaceDavContactApple,

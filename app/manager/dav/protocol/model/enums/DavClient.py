@@ -17,6 +17,8 @@ class DavClient(Enum):
     OUTLOOK = "outlook"
     # Contacts of macOS, which reads a single address book per account (see InterfaceDavContactMacos)
     APPLE_CONTACTS = "apple-contacts"
+    # Thunderbird, which moves an event between two calendars by creating it in one before deleting it from the other
+    THUNDERBIRD = "thunderbird"
 
     @staticmethod
     def from_user_agent(user_agent: str) -> DavClient:
@@ -28,4 +30,6 @@ class DavClient(Enum):
             return DavClient.APPLE
         if "AddressBook" in user_agent:
             return DavClient.APPLE_CONTACTS
+        if "Thunderbird" in user_agent:
+            return DavClient.THUNDERBIRD
         return DavClient.GENERIC

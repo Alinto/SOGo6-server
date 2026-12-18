@@ -164,11 +164,15 @@ class CalendarSources:
         being deleted from the old one. A move between calendars schedules nothing (RFC 6638 section 3.2.3): another
         local calendar of the owner than the one of the event then holds the series of its UID, with attendees,
         organized by the owner. An import keeps the UID of the events, without their attendees: no move. An event
-        without attendees has no copy: the other calendars are not read."""
+        without attendees has no copy: the other calendars are not read. The copies follow the newest revision: a
+        series of a higher SEQUENCE than the one held reaches them, never an occurrence, which goes with its series.
+        """
         if not event.attendees:
             return True
         return not any(
-            calendar_user.owner_organizes(master) and bool(master.attendees)
+            calendar_user.owner_organizes(master)
+            and bool(master.attendees)
+            and (event.recurrence_id is not None or master.sequence >= event.sequence)
             for master in self.get_all_masters_by_uid(
                 calendar_user.owner.uid, uid=event.require_uid, exclude_calendar_key=event.require_calendar_key
             )

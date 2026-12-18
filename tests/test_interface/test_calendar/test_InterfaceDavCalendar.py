@@ -11,6 +11,7 @@ from app.interface.calendar import InterfaceDavCalendar as interface_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
 from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalendarOutlook
+from app.interface.calendar.InterfaceDavCalendarThunderbird import InterfaceDavCalendarThunderbird
 from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
@@ -1957,3 +1958,79 @@ def test_mails_of_a_write_sent_once_the_lock_released(interface, monkeypatch):
         interface.create_event(calendar_name="personal", object_name="meeting.ics", body=ics)
         assert _sent(interface) == []
     assert _sent(interface) == [("bob@example.org", "Invitation: Meeting")]
+
+
+# ========== Thunderbird ==========
+
+WORK = CalCalendar(user_uid="alice@example.org", name="Work", key="k-work", source_type=CalendarSourceType.LOCAL)
+
+
+def _thunderbird_moving(monkeypatch, calendar_key="k-default"):
+    """Return the interface of Thunderbird, and the VCALENDAR of the meeting single@example.org moved to November 10th,
+    which the user organizes in its calendar of key calendar_key, bob having accepted it, and moves to its calendar
+    Work. An event the fake calendar module creates is then read in its calendar."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface = _built(monkeypatch, InterfaceDavCalendarThunderbird)
+    accepted = CalAttendee(email="bob@example.org", status=AttendeeStatus.ACCEPTED)
+    interface.module.calendars.append(WORK)
+    interface.module.events = [
+        replace(EVENTS[2], organizer=CalOrganizer(email="alice@example.org"), attendees=[accepted])
+    ]
+    interface.module.event_calendar = calendar_key
+    # Held in the calendar it leaves at the same SEQUENCE, the meeting created as it is there sends nothing
+    interface.module.imip_builder._sources.moved = ["single@example.org"]
+    create = interface.module.create_event
+
+    def create_and_read(calendar_user, calendar_key, event, organizer):
+        created = create(calendar_user, calendar_key, event, organizer)
+        interface.module.events = [created]
+        interface.module.event_calendar = calendar_key
+        return created
+
+    monkeypatch.setattr(interface.module, "create_event", create_and_read)
+    ics = _event_ics("single@example.org", "ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org")
+    return interface, ics
+
+
+def test_thunderbird_moved_event_created_as_it_was_then_replaced(monkeypatch):
+    """Thunderbird moves a meeting by creating it in its new calendar with the changes made in moving it, its SEQUENCE
+    kept: created as it is in the calendar it leaves, it is then replaced by the VCALENDAR received, the answers
+    applied since kept, so that its changes reach the attendees as by a PUT (see CalendarSources.reaches_copies)."""
+    interface, ics = _thunderbird_moving(monkeypatch)
+    interface.create_event(calendar_name="k-work", object_name="single@example.org.ics", body=ics)
+    created, updated = interface.module.written
+    assert created[:2] == ("create event", "k-work") and created[2].date_start == EVENTS[2].date_start
+    assert updated[:2] == ("update event", "k-new") and updated[2].date_start.day == 10
+    assert updated[2].attendance_status_for("bob@example.org") == AttendeeStatus.ACCEPTED
+
+
+@pytest.mark.parametrize(
+    "calendar_key",
+    [
+        # Under no other name
+        "k-elsewhere",
+        # The mirror of a subscription holds the events of another calendar
+        "k-ics",
+    ],
+)
+def test_thunderbird_event_not_moved_created_as_received(monkeypatch, calendar_key):
+    interface, ics = _thunderbird_moving(monkeypatch, calendar_key=calendar_key)
+    interface.create_event(calendar_name="k-work", object_name="single@example.org.ics", body=ics)
+    ((written, key, event, _),) = interface.module.written
+    assert (written, key, event.date_start.day) == ("create event", "k-work", 10)
+
+
+def test_thunderbird_move_refused_leaves_the_event_where_it_was(monkeypatch):
+    """The VCALENDAR received refused as by a PUT of the object, its copy created is deleted, without answer nor
+    cancellation: the event stays in the calendar Thunderbird moves it out of."""
+    interface, ics = _thunderbird_moving(monkeypatch)
+
+    def refused(calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
+        raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
+
+    monkeypatch.setattr(interface.module, "update_event", refused)
+    with pytest.raises(RequestException) as ex:
+        interface.create_event(calendar_name="k-work", object_name="single@example.org.ics", body=ics)
+    assert ex.value.error is err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED
+    assert interface.module.deleted == [("event", USER, "k-new")]
+    assert _sent(interface) == []

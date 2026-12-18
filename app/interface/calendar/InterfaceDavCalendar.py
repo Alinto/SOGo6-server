@@ -114,7 +114,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         components of an event into the properties of its resource (CalEventsSerializerDavProps),
         ``default_calendar_name`` is the name of the default calendar in the paths. This class serves the clients that
         write the iCalendar of the RFCs; the client of a vendor that does not is served by its subclass, which
-        DavResourceResolver builds (see InterfaceDavCalendarApple, InterfaceDavCalendarOutlook).
+        DavResourceResolver builds (see InterfaceDavCalendarApple, InterfaceDavCalendarOutlook,
+        InterfaceDavCalendarThunderbird).
         """
         self.user: User = user
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=cache)

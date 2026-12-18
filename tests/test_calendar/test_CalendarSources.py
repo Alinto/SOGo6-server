@@ -690,3 +690,20 @@ def test_reaches_copies_without_attendees_reads_no_calendar():
     sources = _held_elsewhere(_organized_event())
     assert sources.reaches_copies(_owner(), _organized_event(attendees=(), calendar_key="new-cal")) is True
     sources.get_all_masters_by_uid.assert_not_called()
+
+
+def test_reaches_copies_of_a_newer_revision_than_the_meeting_held():
+    """The copies follow the newest revision of the meeting the owner holds in two calendars: Thunderbird moves a
+    meeting changed in the same edit, its SEQUENCE kept, then the server raises it on the new object (see
+    InterfaceDavCalendarThunderbird)."""
+    sources = _held_elsewhere(_organized_event(key="old-k", sequence=2))
+    assert sources.reaches_copies(_owner(), _organized_event(calendar_key="new-cal", sequence=3)) is True
+
+
+def test_reaches_copies_never_for_an_occurrence_of_a_meeting_held():
+    """An occurrence goes with its series: one whose SEQUENCE is above the one of the series held would otherwise be
+    copied again to the attendees holding it."""
+    held = _organized_event(key="old-k")
+    slot = datetime(2026, 6, 8, 9, tzinfo=timezone.utc)
+    occurrence = _organized_event(calendar_key="new-cal", sequence=1, recurrence_id=slot)
+    assert _held_elsewhere(held).reaches_copies(_owner(), occurrence) is False
