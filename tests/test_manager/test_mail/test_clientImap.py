@@ -2623,6 +2623,22 @@ class TestBuildSearchCriteria:
             '(OR KEYWORD "tutu" (OR KEYWORD "toto" KEYWORD "tata")))'
         )
 
+    def test_labels_operator_or_with_and_operator(self):
+        # Any of the labels, and unread: the labels alone combine with OR.
+        client = make_client()
+        criteria = client.build_search_criteria(
+            {"labels_operator": "OR", "labels": ["tutu", "toto"], "is_read": False}, deleted=False
+        )
+        assert criteria == '(NOT DELETED UNSEEN (OR KEYWORD "tutu" KEYWORD "toto"))'
+
+    def test_labels_operator_and_with_or_operator(self):
+        client = make_client()
+        criteria = client.build_search_criteria(
+            {"operator": "OR", "labels_operator": "AND", "labels": ["tutu", "toto"], "text": "contrat"},
+            deleted=False,
+        )
+        assert criteria == '(NOT DELETED OR TEXT "contrat" (KEYWORD "tutu" KEYWORD "toto"))'
+
     def test_single_label_has_no_group(self):
         client = make_client()
         for operator in ("AND", "OR"):
