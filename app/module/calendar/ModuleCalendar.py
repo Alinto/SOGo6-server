@@ -49,6 +49,7 @@ from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_calendar
 from app.utils.maths.sogo_hash import generate_uuid, get_unique_token
+from app.utils.strings import strip_accents
 from app.auth.User import User
 
 if TYPE_CHECKING:
@@ -537,6 +538,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         search: str | None,
         key: str | None = None,
         subscribed_keys: set[str] | None = None,
+        categories: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return events within [start, end], optionally restricted to a single calendar.
 
@@ -544,6 +546,8 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         the shared ones the acting user subscribed to (a single calendar only needs the ACL).
         The date-range limit is bypassed when a search query is present.
         When subscribed_keys is not None, only events whose calendar is in that set are returned.
+        When categories is not empty, only events with at least one of these labels are returned
+        (see :meth:`filter_by_categories`).
         """
         if search is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_EVENT_FETCH_DAYS):
@@ -553,12 +557,28 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
             events: list[CalEvent] = self._sources.get_all_events(calendar_user.owner.uid, start, end, search, key,
                                                                   subscribed_keys, listed_shared_keys)
             logger_calendar.debug("returned %d events (calendar=%s)", len(events), key or "all")
-            return self._sanitize_listing(calendar_user, events, search)
+            # After the ACL pass: a masked event has no label left, so it can never match.
+            return self.filter_by_categories(self._sanitize_listing(calendar_user, events, search), categories)
         except RequestException:
             raise
         except Exception as exc:
             logger_calendar.exception("Unexpected error fetching events (calendar=%s)", key)
             raise RequestException(error=err.ERROR_UNKOWN) from exc
+
+    @staticmethod
+    def filter_by_categories(events: list[CalEvent], categories: list[str] | None) -> list[CalEvent]:
+        """Keep the events having at least one of the given labels (OR).
+
+        Labels compare without case, accents or surrounding spaces (a label stored by an import or
+        a CalDAV client may keep them). An empty or None list keeps every event.
+        """
+        wanted: set[str] = {strip_accents(label.strip()) for label in categories or [] if label.strip()}
+        if not wanted:
+            return events
+        return [
+            event for event in events
+            if any(strip_accents(label.strip()) in wanted for label in event.categories)
+        ]
 
     #
     # Attendance

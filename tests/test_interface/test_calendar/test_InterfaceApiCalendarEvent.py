@@ -256,6 +256,14 @@ def test_get_events_error_returns_error():
     assert response["error_code"] == err.ERROR_CALENDAR_NOT_FOUND.c
 
 
+def test_get_events_passes_categories():
+    module = MagicMock()
+    module.get_all_events.return_value = []
+    inter = _build_interface(module)
+    inter.get_events("cal-key", {"categories": ["CAL_MEETING", "Perso"]})
+    assert module.get_all_events.call_args.kwargs["categories"] == ["CAL_MEETING", "Perso"]
+
+
 # ========== iMIP send on create_event ==========
 
 _BUILD_REQUEST = "app.interface.calendar.InterfaceApiCalendarCalendar.ImipBuilder.build_request"
