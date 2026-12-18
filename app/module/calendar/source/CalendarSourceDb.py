@@ -291,32 +291,32 @@ class CalendarSourceDb(CalendarSource):
         occurrences the attendee has not answered apart, which kept the answer of the series.
         The ctag of every calendar whose copy is updated is incremented, as for a write on its own source.
         """
+        # The rows of the UID in the other calendars, read once: the series, with the occurrence answered or, for an
+        # answer to the series, all the detached occurrences. The rows inviting the attendee only: an event of someone
+        # else given the same UID is not a copy
+        rows: list[CalEvent] = [
+            row
+            for row in self._repo_event.find_all_rows_by_uid(
+                event.require_uid, exclude_calendar_key=self._calendar.require_key, recurrence_id=event.recurrence_id
+            )
+            if row.attendance_status_for(attendee_email) is not None
+        ]
         masters: list[CalEvent] = []
         if event.recurrence_id is not None:
-            masters = self._repo_event.find_all_by_uid(
-                event.require_uid, exclude_organizer_calendar_key=self._calendar.require_key
-            )
-        other_copies: list[CalEvent] = self._repo_event.find_all_by_uid(
-            event.require_uid,
-            exclude_organizer_calendar_key=self._calendar.require_key,
-            recurrence_id=event.recurrence_id,
-        )
-        # The rows of the UID inviting the attendee only: an event of someone else given the same UID is not a copy
-        masters = [master for master in masters if master.attendance_status_for(attendee_email) is not None]
-        other_copies = [copy for copy in other_copies if copy.attendance_status_for(attendee_email) is not None]
+            masters = [row for row in rows if row.recurrence_id is None]
+        other_copies: list[CalEvent] = [row for row in rows if row.recurrence_id == event.recurrence_id]
         if event.recurrence_id is None:
             for copy in list(other_copies):
                 previous: AttendeeStatus | None = copy.attendance_status_for(attendee_email)
                 # The start proposed changed alone: the occurrences answered with the series keep their row
                 if previous == status:
                     continue
-                occurrences: list[CalEvent] = self._repo_event.find_detached_occurrences(
-                    copy.require_calendar_key, copy.require_uid
-                )
                 other_copies.extend(
-                    occurrence
-                    for occurrence in occurrences
-                    if occurrence.attendance_status_for(attendee_email) == previous
+                    row
+                    for row in rows
+                    if row.recurrence_id is not None
+                    and row.calendar_key == copy.calendar_key
+                    and row.attendance_status_for(attendee_email) == previous
                 )
         holding: set[str] = {copy.require_calendar_key for copy in other_copies}
         for master in masters:

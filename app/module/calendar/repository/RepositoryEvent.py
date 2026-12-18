@@ -14,7 +14,7 @@ from app.module.calendar.serializer.CalEventFileDeserializerDict import CalEvent
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
 from app.module.calendar.serializer.CalOrganizerDeserializerDict import CalOrganizerDeserializerDict
 from app.utils import errors as err
-from app.utils.db.Condition import (AndCondition, EqualCondition, FullTextCondition,
+from app.utils.db.Condition import (AndCondition, Condition, EqualCondition, FullTextCondition,
                                      GreaterOrEqualCondition, IsNotNullCondition, IsNullCondition,
                                      LessOrEqualCondition, NotEqualCondition, OrCondition)
 from app.utils.db.FullTextValue import FullTextValue
@@ -451,36 +451,26 @@ class RepositoryEvent:
                 condition=condition,
             )
 
-    def find_all_by_uid(
-        self, uid: str, exclude_organizer_calendar_key: str | None = None, recurrence_id: datetime | None = None,
+    def find_all_rows_by_uid(
+        self, uid: str, exclude_calendar_key: str, recurrence_id: datetime | None = None
     ) -> list[CalEvent]:
-        """Return all non-deleted event rows with the given UID across all calendars.
-
-        When recurrence_id is None, returns master rows (recurrence_id IS NULL).
-        When recurrence_id is provided, returns detached occurrences matching that date.
-        When exclude_organizer_calendar_key is provided, the organizer's own calendar is excluded.
-        """
-        recurrence_cond = (
-            EqualCondition(tbl.COL_EVT_RECURRENCE_ID.name, recurrence_id)
-            if recurrence_id is not None
-            else IsNullCondition(tbl.COL_EVT_RECURRENCE_ID.name)
-        )
-        condition = AndCondition(
-            AndCondition(
-                EqualCondition(tbl.COL_EVT_UID.name, uid),
-                recurrence_cond,
-            ),
+        """Return the non-deleted rows of the UID in every calendar but ``exclude_calendar_key``: the series or single
+        events with all their detached occurrences, or, given a ``recurrence_id``, with the occurrence of that date
+        only."""
+        conditions: list[Condition] = [
+            EqualCondition(tbl.COL_EVT_UID.name, uid),
             EqualCondition(tbl.COL_EVT_IS_DELETED.name, False),
-        )
-        if exclude_organizer_calendar_key is not None:
-            condition = AndCondition(
-                condition,
-                NotEqualCondition(tbl.COL_EVT_CALENDAR_KEY.name, exclude_organizer_calendar_key),
-            )
+            NotEqualCondition(tbl.COL_EVT_CALENDAR_KEY.name, exclude_calendar_key),
+        ]
+        if recurrence_id is not None:
+            conditions.append(OrCondition(
+                IsNullCondition(tbl.COL_EVT_RECURRENCE_ID.name),
+                EqualCondition(tbl.COL_EVT_RECURRENCE_ID.name, recurrence_id),
+            ))
         rows = self._db.select_from_table(
             table=tbl.TABLE_EVENT,
             columns=tbl.TABLE_EVENT.columns,
-            condition=condition,
+            condition=AndCondition(*conditions),
         )
         return [self._row_to_event(row) for row in rows]
 

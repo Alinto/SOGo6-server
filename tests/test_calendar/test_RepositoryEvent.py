@@ -13,7 +13,8 @@ from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFreque
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.repository.RepositoryEvent import RepositoryEvent, _ALL_COLS_NAME, _INSERT_COLS
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
-from app.utils.db.Condition import AndCondition, Condition, EqualCondition, FullTextCondition, OrCondition
+from app.utils.db.Condition import (AndCondition, Condition, EqualCondition, FullTextCondition, IsNullCondition,
+                                     OrCondition)
 from app.utils.db.FullTextValue import FullTextValue
 
 _UTC = timezone.utc
@@ -482,6 +483,33 @@ def test_find_detached_occurrences_returns_rows():
     result = RepositoryEvent(db).find_detached_occurrences("cal-uuid-1", master.uid)
     assert len(result) == 1
     assert result[0].recurrence_id == rid
+
+
+# ========== find_all_rows_by_uid ==========
+
+def test_find_all_rows_by_uid_of_the_series():
+    """For an answer to the series: every row of the UID in the other calendars, their detached occurrences
+    included."""
+    db = FakeDB()
+    db.select_result = [_build_row(_make_master(key="master-key"))]
+    result = RepositoryEvent(db).find_all_rows_by_uid("master@example.com", exclude_calendar_key="cal-k")
+    assert repr(db.last_select_condition) == (
+        "AndCondition(EqualCondition(uid == 'master@example.com') AND EqualCondition(is_deleted == False)"
+        " AND NotEqualCondition(calendar_key != 'cal-k'))"
+    )
+    assert [event.key for event in result] == ["master-key"]
+
+
+def test_find_all_rows_by_uid_of_an_occurrence():
+    """For an answer to one occurrence: the series and the occurrence of its date only."""
+    rid = datetime(2026, 3, 9, 9, 0, tzinfo=_UTC)
+    db = FakeDB()
+    RepositoryEvent(db).find_all_rows_by_uid("master@example.com", exclude_calendar_key="cal-k", recurrence_id=rid)
+    either = db.last_select_condition.conditions[-1]
+    assert isinstance(either, OrCondition)
+    assert isinstance(either.conditions[0], IsNullCondition)
+    assert either.conditions[0].param_name == "recurrence_id"
+    assert repr(either.conditions[1]) == repr(EqualCondition("recurrence_id", rid))
 
 
 # ========== delete_by_key ==========

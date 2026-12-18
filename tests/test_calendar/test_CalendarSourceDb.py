@@ -46,12 +46,16 @@ def test_propagate_partstat_of_occurrence_does_not_touch_master():
     """Accepting a single occurrence must mirror only to the matching detached occurrence, not masters."""
     source = _build_source()
     source._repo_event = MagicMock()
-    source._repo_event.find_all_by_uid.return_value = []
+    # The series of the other calendar is read with the occurrence, which none of them detached
+    master = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k",
+                    attendees=[CalAttendee(email="bob@example.com")])
+    source._repo_event.find_all_rows_by_uid.return_value = [master]
     occ = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), recurrence_id=_dt(2026, 6, 25, 8),
                  attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
     source.propagate_partstat_to_copies(occ, "bob@example.com", AttendeeStatus.ACCEPTED)
-    _, kwargs = source._repo_event.find_all_by_uid.call_args
+    _, kwargs = source._repo_event.find_all_rows_by_uid.call_args
     assert kwargs["recurrence_id"] == _dt(2026, 6, 25, 8)
+    source._repo_event.update.assert_not_called()
 
 
 def test_propagate_partstat_of_occurrence_detaches_it_for_the_organizer():
@@ -65,11 +69,8 @@ def test_propagate_partstat_of_occurrence_detaches_it_for_the_organizer():
     master = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="org-k", recurrence_rule=weekly,
                     attendees=[CalAttendee(email="bob@example.com")])
     cancelled = replace(master, calendar_key="other-k", recurrence_exceptions=[slot])
-    def copies(uid, exclude_organizer_calendar_key=None, recurrence_id=None):
-        # The series of the other calendars, none of which has detached the occurrence
-        return [] if recurrence_id else [master, cancelled]
-
-    source._repo_event.find_all_by_uid.side_effect = copies
+    # The series of the other calendars, none of which has detached the occurrence
+    source._repo_event.find_all_rows_by_uid.return_value = [master, cancelled]
     detached = replace(master, key="occ-k", recurrence_id=slot, recurrence_rule=None,
                        attendees=[CalAttendee(email="bob@example.com")])
     organizer_source = MagicMock()
@@ -86,6 +87,28 @@ def test_propagate_partstat_of_occurrence_detaches_it_for_the_organizer():
     assert source._repo_event.update.call_args[0][0] is detached
 
 
+def test_propagate_partstat_of_occurrence_detached_already():
+    """The rows read hold the series and the occurrence answered: only the occurrence is written, none detached."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    weekly = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY)
+    slot = _dt(2026, 6, 25, 8)
+    master = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="org-k", recurrence_rule=weekly,
+                    attendees=[CalAttendee(email="bob@example.com")])
+    detached = replace(master, key="occ-k", recurrence_id=slot, recurrence_rule=None,
+                       attendees=[CalAttendee(email="bob@example.com")])
+    source._repo_event.find_all_rows_by_uid.return_value = [master, detached]
+    source._source_of = MagicMock()
+    occurrence = _event(slot, _dt(2026, 6, 25, 9), recurrence_id=slot,
+                        attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
+
+    source.propagate_partstat_to_copies(occurrence, "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    source._source_of.assert_not_called()
+    assert [call.args[0].key for call in source._repo_event.update.call_args_list] == ["occ-k"]
+
+
 def test_propagate_partstat_of_occurrence_not_generated_by_the_series():
     """A date the series of the other calendar does not give is never detached there."""
     source = _build_source()
@@ -95,10 +118,7 @@ def test_propagate_partstat_of_occurrence_not_generated_by_the_series():
     master = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="org-k", recurrence_rule=weekly,
                     attendees=[CalAttendee(email="bob@example.com")])
 
-    def copies(uid, exclude_organizer_calendar_key=None, recurrence_id=None):
-        return [] if recurrence_id else [master]
-
-    source._repo_event.find_all_by_uid.side_effect = copies
+    source._repo_event.find_all_rows_by_uid.return_value = [master]
     source._source_of = MagicMock()
     slot = _dt(2026, 6, 26, 8)
     occurrence = _event(slot, _dt(2026, 6, 26, 9), recurrence_id=slot,
@@ -128,8 +148,7 @@ def test_propagate_partstat_of_series_reaches_occurrences_not_answered_apart():
                       attendees=[CalAttendee(email="bob@example.com")])
     declined = replace(copy, key="declined-k", recurrence_id=_dt(2026, 7, 2, 8),
                        attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.DECLINED)])
-    source._repo_event.find_all_by_uid.return_value = [copy]
-    source._repo_event.find_detached_occurrences.return_value = [pending, declined]
+    source._repo_event.find_all_rows_by_uid.return_value = [copy, pending, declined]
     series = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9),
                     attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
 
@@ -139,6 +158,31 @@ def test_propagate_partstat_of_series_reaches_occurrences_not_answered_apart():
     assert declined.attendance_status_for("bob@example.com") == AttendeeStatus.DECLINED
 
 
+def test_propagate_partstat_reads_the_rows_of_the_uid_once():
+    """An answer to the series reads the rows of the UID once, the detached occurrences of each copy with them."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    source._repo_calendar = MagicMock()
+    copy = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="org-k",
+                  attendees=[CalAttendee(email="bob@example.com")])
+    pending = replace(copy, key="pending-k", recurrence_id=_dt(2026, 6, 25, 8),
+                      attendees=[CalAttendee(email="bob@example.com")])
+    # An occurrence of another calendar, which holds no copy of the series
+    elsewhere = replace(pending, key="elsewhere-k", calendar_key="alice-k",
+                        attendees=[CalAttendee(email="bob@example.com")])
+    source._repo_event.find_all_rows_by_uid.return_value = [copy, pending, elsewhere]
+    series = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9),
+                    attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
+
+    source.propagate_partstat_to_copies(series, "bob@example.com", AttendeeStatus.ACCEPTED)
+
+    source._repo_event.find_all_rows_by_uid.assert_called_once_with(
+        "e@x", exclude_calendar_key="cal-k", recurrence_id=None
+    )
+    source._repo_event.find_detached_occurrences.assert_not_called()
+    assert [call.args[0].key for call in source._repo_event.update.call_args_list] == ["e-k", "pending-k"]
+
+
 def test_propagate_partstat_carries_the_reply_couple():
     """The copies must record the same reply couple as the origin row, or they would accept a replay it refused."""
     source = _build_source()
@@ -146,7 +190,7 @@ def test_propagate_partstat_carries_the_reply_couple():
     source._repo_calendar = MagicMock()
     copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k",
                   attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.NEEDS_ACTION)])
-    source._repo_event.find_all_by_uid.return_value = [copy]
+    source._repo_event.find_all_rows_by_uid.return_value = [copy]
     origin_att = CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED,
                              reply_sequence=1, reply_dtstamp=_dt(2026, 6, 25, 10))
     origin = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), attendees=[origin_att])
@@ -168,7 +212,7 @@ def test_propagate_partstat_bumps_the_ctag_of_the_calendars_updated():
     master = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=attendees)
     occurrence = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=attendees)
     failed = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="bob-k", attendees=attendees)
-    source._repo_event.find_all_by_uid.return_value = [master, occurrence, failed]
+    source._repo_event.find_all_rows_by_uid.return_value = [master, occurrence, failed]
 
     source.propagate_partstat_to_copies(master, "bob@example.com", AttendeeStatus.ACCEPTED)
 
@@ -179,11 +223,11 @@ def test_propagate_partstat_of_master_targets_masters():
     """Accepting the whole series targets the master copies (recurrence_id None)."""
     source = _build_source()
     source._repo_event = MagicMock()
-    source._repo_event.find_all_by_uid.return_value = []
+    source._repo_event.find_all_rows_by_uid.return_value = []
     master = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9),
                     attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
     source.propagate_partstat_to_copies(master, "bob@example.com", AttendeeStatus.ACCEPTED)
-    _, kwargs = source._repo_event.find_all_by_uid.call_args
+    _, kwargs = source._repo_event.find_all_rows_by_uid.call_args
     assert kwargs["recurrence_id"] is None
 
 
@@ -199,8 +243,7 @@ def test_propagate_partstat_bumps_once_the_ctag_of_the_calendars_written():
         return _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key=calendar_key,
                       attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.NEEDS_ACTION)])
 
-    source._repo_event.find_all_by_uid.return_value = [row("org-k"), row("org-k"), row("bob-k")]
-    source._repo_event.find_detached_occurrences.return_value = []
+    source._repo_event.find_all_rows_by_uid.return_value = [row("org-k"), row("org-k"), row("bob-k")]
 
     source.propagate_partstat_to_copies(row("cal-k"), "bob@example.com", AttendeeStatus.ACCEPTED)
 
@@ -216,8 +259,7 @@ def test_propagate_partstat_leaves_the_rows_without_the_attendee():
     source._repo_calendar = MagicMock()
     stranger = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="other-k",
                       attendees=[CalAttendee(email="alice@example.com")])
-    source._repo_event.find_all_by_uid.return_value = [stranger]
-    source._repo_event.find_detached_occurrences.return_value = []
+    source._repo_event.find_all_rows_by_uid.return_value = [stranger]
     answered = CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)
 
     source.propagate_partstat_to_copies(replace(stranger, calendar_key="cal-k", attendees=[answered]),
@@ -234,10 +276,7 @@ def test_propagate_partstat_of_occurrence_not_detached_in_a_series_without_the_a
     stranger = _event(_dt(2026, 6, 18, 8), _dt(2026, 6, 18, 9), calendar_key="other-k", recurrence_rule=weekly,
                       attendees=[CalAttendee(email="alice@example.com")])
 
-    def copies(uid, exclude_organizer_calendar_key=None, recurrence_id=None):
-        return [] if recurrence_id else [stranger]
-
-    source._repo_event.find_all_by_uid.side_effect = copies
+    source._repo_event.find_all_rows_by_uid.return_value = [stranger]
     source._source_of = MagicMock(return_value=None)
     slot = _dt(2026, 6, 25, 8)
     occurrence = _event(slot, _dt(2026, 6, 25, 9), recurrence_id=slot,
@@ -257,8 +296,7 @@ def test_propagate_partstat_leaves_the_rows_unchanged():
     answer = CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED,
                          reply_sequence=1, reply_dtstamp=_dt(2026, 6, 25, 10))
     copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k", attendees=[replace(answer)])
-    source._repo_event.find_all_by_uid.return_value = [copy]
-    source._repo_event.find_detached_occurrences.return_value = []
+    source._repo_event.find_all_rows_by_uid.return_value = [copy]
 
     source.propagate_partstat_to_copies(
         _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), attendees=[replace(answer)]),
@@ -419,7 +457,7 @@ def test_propagate_partstat_carries_proposal():
     source._repo_calendar = MagicMock()
     copy = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), calendar_key="org-k",
                   attendees=[CalAttendee(email="bob@example.com")])
-    source._repo_event.find_all_by_uid.return_value = [copy]
+    source._repo_event.find_all_rows_by_uid.return_value = [copy]
     origin_att = CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE, reply_sequence=0,
                              reply_dtstamp=_dt(2026, 6, 25, 7), proposed_date_start=_dt(2026, 6, 25, 10))
     origin = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), attendees=[origin_att])
@@ -450,8 +488,7 @@ def test_propagate_partstat_proposal_alone_leaves_the_occurrences():
                   attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE)])
     occurrence = replace(copy, key="occ-k", recurrence_id=_dt(2026, 6, 26, 8),
                          attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE)])
-    source._repo_event.find_all_by_uid.return_value = [copy]
-    source._repo_event.find_detached_occurrences.return_value = [occurrence]
+    source._repo_event.find_all_rows_by_uid.return_value = [copy, occurrence]
     origin = _event(_dt(2026, 6, 25, 8), _dt(2026, 6, 25, 9), attendees=[
         CalAttendee(email="bob@example.com", status=AttendeeStatus.TENTATIVE, proposed_date_start=_dt(2026, 6, 25, 10))
     ])
