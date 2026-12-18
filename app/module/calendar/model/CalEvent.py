@@ -522,12 +522,18 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         """Return True if a field that requires attendees to re-confirm differs (RFC 5546 significant change).
 
         A reschedule of the start/end, all-day flag, timezone or recurrence pattern invalidates prior
-        replies; cosmetic edits (title, description, ...) do not.
+        replies; cosmetic edits (title, description, ...) do not. Nor does an instance taken out of the series, by an
+        EXDATE or by an earlier end: only an instance added, moved or reinstated is rescheduled (RFC 6638 section
+        3.2.8).
         """
-        scheduling_fields: tuple[str, ...] = (
-            "date_start", "date_end", "all_day", "timezone", "recurrence_rule", "recurrence_exceptions",
-        )
-        return any(getattr(self, field_name) != getattr(other, field_name) for field_name in scheduling_fields)
+        scheduling_fields: tuple[str, ...] = ("date_start", "date_end", "all_day", "timezone")
+        if any(getattr(self, field_name) != getattr(other, field_name) for field_name in scheduling_fields):
+            return True
+        if not set(self.recurrence_exceptions or []) <= set(other.recurrence_exceptions or []):
+            return True
+        if self.recurrence_rule is None or other.recurrence_rule is None:
+            return self.recurrence_rule != other.recurrence_rule
+        return not other.recurrence_rule.only_shortens(self.recurrence_rule)
 
     def reset_attendee_responses(self) -> None:
         """Reset every non-organizer attendee's PARTSTAT to NEEDS-ACTION and request a fresh reply.

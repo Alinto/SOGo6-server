@@ -393,7 +393,8 @@ class CalendarSources:
         _gets_copy), the other ones never getting nor losing one:
         - original is None (event creation): create a copy for every such attendee.
         - Attendee added, or now getting a copy: create a copy in their calendar, unless they hold it.
-        - Attendee removed, or no longer getting a copy: delete their copy.
+        - Attendee removed, or no longer getting a copy: delete their copy, or only the occurrence updated when it is
+          one: their series stays.
 
         Existing attendee copies are NOT updated here - content propagation is handled
         separately by propagate().
@@ -431,8 +432,20 @@ class CalendarSources:
             if source is None:
                 continue
             try:
-                source.delete_event(updated.require_uid)
-                logger_calendar.info("Removed event uid=%s from local attendee %s", updated.uid, email)
+                if updated.recurrence_id is None:
+                    source.delete_event(updated.require_uid)
+                else:
+                    occurrence: CalEvent | None = source.get_event_by_recurrence_id(
+                        updated.require_uid, updated.recurrence_id
+                    )
+                    if occurrence is None:
+                        source.add_exdate(updated.require_uid, updated.recurrence_id)
+                    else:
+                        source.delete_occurrence(occurrence)
+                logger_calendar.info(
+                    "Removed event uid=%s recurrence_id=%s from local attendee %s",
+                    updated.uid, updated.recurrence_id, email,
+                )
             except Exception as exc:  # pylint: disable=broad-except
                 logger_calendar.warning("Could not remove event uid=%s from attendee %s: %s", updated.uid, email, exc)
 

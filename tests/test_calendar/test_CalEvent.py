@@ -1,4 +1,5 @@
 """Unit tests for CalEvent model."""
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -9,10 +10,12 @@ from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalOrganizer import CalOrganizer
+from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
+from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -210,6 +213,31 @@ def test_has_scheduling_changes_false_for_cosmetic_edit():
     event = _make_event(title="Old")
     renamed = _make_event(title="New")
     assert event.has_scheduling_changes(renamed) is False
+
+
+def test_has_scheduling_changes_false_for_an_occurrence_excluded():
+    """RFC 6638 section 3.2.8: excluding an instance reschedules none, reinstating one does."""
+    series = _make_event(recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY),
+                         recurrence_exceptions=[_dt(2026, 6, 8, 9)])
+    excluded = dataclasses.replace(series, recurrence_exceptions=[_dt(2026, 6, 8, 9), _dt(2026, 6, 15, 9)])
+    assert series.has_scheduling_changes(excluded) is False
+    assert excluded.has_scheduling_changes(series) is True
+
+
+def test_has_scheduling_changes_false_for_a_series_ended_earlier():
+    series = _make_event(recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, count=10))
+    shortened = dataclasses.replace(
+        series, recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, count=4)
+    )
+    assert series.has_scheduling_changes(shortened) is False
+    assert shortened.has_scheduling_changes(series) is True
+
+
+def test_has_scheduling_changes_when_the_series_starts_or_stops():
+    single = _make_event()
+    series = dataclasses.replace(single, recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY))
+    assert single.has_scheduling_changes(series) is True
+    assert series.has_scheduling_changes(single) is True
 
 
 # ========== reset_attendee_responses ==========

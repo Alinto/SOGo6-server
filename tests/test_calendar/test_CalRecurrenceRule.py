@@ -1,4 +1,4 @@
-"""Unit tests for CalRecurrenceRule.to_dict()."""
+"""Unit tests for CalRecurrenceRule."""
 from datetime import datetime, timezone
 
 import pytest
@@ -58,3 +58,27 @@ def test_optional_fields_absent_when_none(daily):
         assert key not in d
 
 
+# ========== only_shortens ==========
+
+def _rule(**kwargs):
+    return CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, by_day=["MO"], **kwargs)
+
+
+def test_only_shortens_when_ended_earlier():
+    assert _rule(until=datetime(2026, 6, 1, tzinfo=_UTC)).only_shortens(_rule(until=datetime(2026, 9, 1, tzinfo=_UTC)))
+    assert _rule(count=4).only_shortens(_rule(count=10))
+    assert _rule(count=4).only_shortens(_rule())
+    assert _rule(additional_dates=[]).only_shortens(_rule(additional_dates=[datetime(2026, 6, 3, tzinfo=_UTC)]))
+
+
+def test_only_shortens_false_when_instances_added_or_moved():
+    assert not _rule(until=datetime(2026, 9, 1, tzinfo=_UTC)).only_shortens(
+        _rule(until=datetime(2026, 6, 1, tzinfo=_UTC))
+    )
+    assert not _rule().only_shortens(_rule(count=10))
+    assert not _rule(count=4, interval=2).only_shortens(_rule(count=10))
+    assert not _rule(additional_dates=[datetime(2026, 6, 3, tzinfo=_UTC)]).only_shortens(_rule())
+
+
+def test_only_shortens_false_from_a_count_to_an_until():
+    assert not _rule(until=datetime(2026, 6, 1, tzinfo=_UTC)).only_shortens(_rule(count=10))

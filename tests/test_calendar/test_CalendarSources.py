@@ -224,6 +224,51 @@ def test_sync_attendee_list_removes_copy_for_dropped_attendee():
     drop_src.delete_event.assert_called_once_with("e9")
 
 
+def test_sync_attendee_list_removed_from_a_detached_occurrence_keeps_the_series():
+    """An attendee taken off one occurrence loses that occurrence only, its series stays in their calendar."""
+    sources = object.__new__(CalendarSources)
+    bob_occurrence = _event(9)
+    drop_src = MagicMock()
+    drop_src.get_event_by_recurrence_id.return_value = bob_occurrence
+    sources._resolve_attendee_source = MagicMock(return_value=drop_src)
+    rid = datetime(2026, 6, 8, 9, tzinfo=timezone.utc)
+    original = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", recurrence_id=rid)
+    updated = _organized_event(attendees=("boss@x",), organizer="boss@x", recurrence_id=rid)
+    sources._sync_attendee_list(original=original, updated=updated)
+    drop_src.get_event_by_recurrence_id.assert_called_once_with("e9", rid)
+    drop_src.delete_occurrence.assert_called_once_with(bob_occurrence)
+    drop_src.delete_event.assert_not_called()
+
+
+def test_sync_attendee_list_removed_from_an_occurrence_not_detached_excludes_it():
+    """The occurrence detached by the organizer without an attendee is excluded from the series of their copy."""
+    sources = object.__new__(CalendarSources)
+    drop_src = MagicMock()
+    drop_src.get_event_by_recurrence_id.return_value = None
+    sources._resolve_attendee_source = MagicMock(return_value=drop_src)
+    rid = datetime(2026, 6, 8, 9, tzinfo=timezone.utc)
+    series = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x")
+    occurrence = _organized_event(attendees=("boss@x",), organizer="boss@x", recurrence_id=rid)
+    sources._sync_attendee_list(original=series, updated=occurrence)
+    drop_src.add_exdate.assert_called_once_with("e9", rid)
+    drop_src.delete_event.assert_not_called()
+
+
+def test_occurrence_removed_stays_excluded_when_the_series_changes():
+    """The series of the organizer holds the slot of its detached occurrence in its EXDATE: the copy keeps it."""
+    sources = object.__new__(CalendarSources)
+    rid = datetime(2026, 6, 8, 9, tzinfo=timezone.utc)
+    bob_copy = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", recurrence_exceptions=[rid])
+    att_source = MagicMock()
+    att_source.get_master_event_by_uid.return_value = bob_copy
+    sources._resolve_attendee_source = MagicMock(return_value=att_source)
+    series = _organized_event(attendees=("boss@x", "bob@x"), organizer="boss@x", recurrence_exceptions=[rid])
+    series.title = "Renamed"
+    sources.propagate(ScopeResult(result=series, touched=[(series, EventAction.UPDATE)]))
+    assert bob_copy.title == "Renamed"
+    assert bob_copy.recurrence_exceptions == [rid]
+
+
 # ========== require_event ==========
 
 def test_require_event_returns_source_and_event():

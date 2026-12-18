@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -49,6 +49,23 @@ class CalRecurrenceRule:  # pylint: disable=too-many-instance-attributes
         if self.until is not None:
             self.until = to_utc(self.until)
         self.additional_dates = [to_utc(d) for d in self.additional_dates]
+
+    def only_shortens(self, previous: CalRecurrenceRule) -> bool:
+        """True when this rule gives no instance the previous one did not give at the same time: the same rule, ended
+        earlier by its UNTIL or its COUNT, with fewer additional dates. Such a change reschedules no instance (RFC 6638
+        section 3.2.8). A COUNT turned into an UNTIL, or the reverse, is not compared and counts as a change."""
+        bounds: dict[str, Any] = {"until": self.until, "count": self.count, "additional_dates": self.additional_dates}
+        if replace(previous, **bounds) != self or not set(self.additional_dates) <= set(previous.additional_dates):
+            return False
+        if (self.until, self.count) == (previous.until, previous.count):
+            return True
+        if previous.until is None and previous.count is None:
+            return True
+        if self.count is not None and previous.count is not None:
+            return self.count <= previous.count
+        if self.until is not None and previous.until is not None:
+            return self.until <= previous.until
+        return False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dict representation of this rule.
