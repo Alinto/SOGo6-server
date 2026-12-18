@@ -12,8 +12,11 @@ from marshmallow import ValidationError
 from app.api.v1.calendar.schemas.calendar import (
     CalendarCreateSchema, CalendarSharePatchSchema, CalendarShareUserSchema, SharedCalendarSubscribeSchema,
 )
-from app.api.v1.calendar.schemas.event import CalendarEventQueryArgsSchema
+from app.api.v1.calendar.schemas.event import (
+    CalendarEventCreateSchema, CalendarEventPatchSchema, CalendarEventQueryArgsSchema,
+)
 from app.api.v1.calendar.schemas.freebusy import FreeBusyRequestSchema
+from app.module.calendar.CalendarConst import MAX_EVENT_CATEGORIES, MAX_EVENT_CATEGORY_LENGTH
 
 _UTC = timezone.utc
 
@@ -85,6 +88,64 @@ def test_query_absent_fields_are_none():
     result = CalendarEventQueryArgsSchema().load({})
     assert result["start_date_time"] is None
     assert result["end_date_time"] is None
+    assert result["categories"] is None
+
+
+def test_query_categories_list():
+    result = CalendarEventQueryArgsSchema().load({"categories": ["CAL_MEETING", "Perso"]})
+    assert result["categories"] == ["CAL_MEETING", "Perso"]
+
+
+def test_query_categories_rejects_empty_label():
+    with pytest.raises(ValidationError) as exc:
+        CalendarEventQueryArgsSchema().load({"categories": [""]})
+    assert "categories" in exc.value.messages
+
+
+# ========== Event labels (categories) ==========
+
+_EVENT_BODY = {"title": "Standup", "date_start": "2026-04-22T09:30:00.000Z", "date_end": "2026-04-22T10:00:00.000Z"}
+
+
+def test_create_categories_default_empty():
+    assert CalendarEventCreateSchema().load(_EVENT_BODY)["categories"] == []
+
+
+def test_create_categories_normalized():
+    body = {**_EVENT_BODY, "categories": ["  CAL_MEETING ", "", "Perso", "perso", "   ", "CAL_CALLS"]}
+    assert CalendarEventCreateSchema().load(body)["categories"] == ["CAL_MEETING", "Perso", "CAL_CALLS"]
+
+
+def test_create_categories_label_too_long():
+    body = {**_EVENT_BODY, "categories": ["x" * (MAX_EVENT_CATEGORY_LENGTH + 1)]}
+    with pytest.raises(ValidationError) as exc:
+        CalendarEventCreateSchema().load(body)
+    assert "categories" in exc.value.messages
+
+
+def test_create_categories_too_many():
+    body = {**_EVENT_BODY, "categories": [f"label{i}" for i in range(MAX_EVENT_CATEGORIES + 1)]}
+    with pytest.raises(ValidationError) as exc:
+        CalendarEventCreateSchema().load(body)
+    assert "categories" in exc.value.messages
+
+
+def test_create_categories_limit_counts_after_dedup():
+    labels = [f"label{i}" for i in range(MAX_EVENT_CATEGORIES)] + ["LABEL0", " label1 "]
+    body = {**_EVENT_BODY, "categories": labels}
+    assert len(CalendarEventCreateSchema().load(body)["categories"]) == MAX_EVENT_CATEGORIES
+
+
+def test_patch_categories_normalized():
+    assert CalendarEventPatchSchema().load({"categories": [" Perso", "PERSO"]})["categories"] == ["Perso"]
+
+
+def test_patch_categories_absent_stays_absent():
+    assert "categories" not in CalendarEventPatchSchema().load({"title": "x"})
+
+
+def test_patch_categories_can_be_cleared():
+    assert CalendarEventPatchSchema().load({"categories": []})["categories"] == []
 
 
 # ========== Calendar share - subscribe flag ==========
