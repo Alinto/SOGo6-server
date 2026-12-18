@@ -23,9 +23,9 @@ class CalendarUser:
 
     def organizes(self, event: CalEvent) -> bool:
         """True when the owner of the calendar is the organizer of the event (see owner_organizes), or the acting user
-        by its exact address. A client writes as organizer the address it chose among the ones the server announces,
-        aliases included (calendar-user-address-set, RFC 6638 section 2.4.1); the aliases of a delegate do not make it
-        the organizer of the objects of the calendar it acts on (RFC 6638 section 3.1)."""
+        by its own address, whatever its case. A client writes as organizer the address it chose among the ones the
+        server announces, aliases included (calendar-user-address-set, RFC 6638 section 2.4.1); the aliases of a
+        delegate do not make it the organizer of the objects of the calendar it acts on (RFC 6638 section 3.1)."""
         return self.owner_organizes(event) or event.is_organized_by(self.user.mail)
 
     def owner_organizes(self, event: CalEvent) -> bool:

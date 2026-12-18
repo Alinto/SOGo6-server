@@ -128,6 +128,11 @@ def lower_addresses(*mails: str | None) -> frozenset[str]:
     return frozenset(mail.lower() for mail in mails if mail)
 
 
+def same_address(left: str | None, right: str | None) -> bool:
+    """Return whether two mail addresses are the same, compared without their case; an empty one matches none."""
+    return bool(left and right and left.lower() == right.lower())
+
+
 def readable_size(octets: int) -> str:
     """Return a size as a person reads it: octets below 1 KB, else KB or MB with one decimal, 1024-based."""
     if octets < 1024:

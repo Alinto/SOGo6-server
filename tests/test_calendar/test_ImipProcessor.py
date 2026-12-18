@@ -179,6 +179,23 @@ def test_reply_updates_partstat():
     assert len(source.updated) == 1
 
 
+def test_reply_from_a_sender_writing_its_address_in_another_case():
+    org_event = _make_event(
+        organizer=_organizer(),
+        attendees=[_attendee("John.Doe@Example.com", AttendeeStatus.NEEDS_ACTION)],
+    )
+    source = _make_source(events=[org_event])
+    module = _build_module({"cal-key": source})
+    reply_event = _make_event(
+        organizer=_organizer(),
+        attendees=[_attendee("John.Doe@Example.com", AttendeeStatus.ACCEPTED)],
+    )
+
+    result = module.process_imip_reply(_fake_user(), _build_imip_bytes(reply_event, "REPLY"), "JOHN.DOE@example.com")
+
+    assert result.attendees[0].status == AttendeeStatus.ACCEPTED
+
+
 def test_reply_sender_not_the_replying_attendee_is_rejected():
     """A sender answering for someone else is refused - the From: is all we have to bind them."""
     org_event = _make_event(

@@ -151,6 +151,16 @@ def test_update_keeps_last_answers_of_attendees():
     assert series.attendees == [answered]
 
 
+def test_update_keeps_last_answers_of_attendees_written_in_another_case():
+    answered = CalAttendee(
+        email="Bob@Example.org", status=AttendeeStatus.ACCEPTED, reply_sequence=2, reply_dtstamp=_at(1, 8)
+    )
+    stored = replace(SERIES, attendees=[answered])
+    ics = _ics(_component("VEVENT", "series@example.org", _RRULE, "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.org"))
+    (series,) = _deserializer().deserialize_with_update([stored], ics)
+    assert (series.attendees[0].reply_sequence, series.attendees[0].reply_dtstamp) == (2, _at(1, 8))
+
+
 def test_update_takes_transparency():
     ics = _ics(_component("VEVENT", "series@example.org", _RRULE, "TRANSP:TRANSPARENT"))
     (series,) = _deserializer().deserialize_with_update([SERIES], ics)

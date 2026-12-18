@@ -16,7 +16,7 @@ from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
-from app.utils.strings import lower_addresses
+from app.utils.strings import lower_addresses, same_address
 
 if TYPE_CHECKING:
     from app.auth.User import User
@@ -191,7 +191,9 @@ class ImipProcessor:
             if occurrence is not None:
                 guest_list = occurrence
         answering: list[CalAttendee] = [
-            att for att in guest_list.attendees if from_email in (att.email, att.sent_by)
+            att
+            for att in guest_list.attendees
+            if same_address(from_email, att.email) or same_address(from_email, att.sent_by)
         ]
         if len(answering) != 1:
             raise RequestException(error=err.ERROR_CALENDAR_IMIP_REPLY_SENDER_MISMATCH)

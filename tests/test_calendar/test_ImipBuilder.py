@@ -267,6 +267,11 @@ def test_build_reply_organizer_replying_to_self_returns_none():
     assert ImipBuilder.build_reply(event, _fake_user("alice@example.com")) is None
 
 
+def test_build_reply_none_for_the_organizer_whose_account_writes_another_case():
+    event = _make_event(organizer=_organizer("alice@example.com"), attendees=[_attendee("alice@example.com")])
+    assert ImipBuilder.build_reply(event, _fake_user("Alice@Example.com")) is None
+
+
 def test_build_reply_delegated_replies_for_owner_not_acting_user():
     # A delegate (carol) responds on the owner (bob)'s calendar - bob is the invitee.
     owner = MagicMock(uid="bob@example.com", mail="bob@example.com")
@@ -323,6 +328,19 @@ def test_build_decline():
     assert "PARTSTAT=DECLINED" in msg.ical_content
     # The event deleted is left as is
     assert event.attendance_status_for("bob@example.com") == AttendeeStatus.ACCEPTED
+
+
+def test_build_request_not_to_the_organizer_listed_in_another_case():
+    attendees = [_attendee(), CalAttendee(email="Alice@Example.com")]
+    event = _make_event(organizer=_organizer(), attendees=attendees)
+    msg = _request(event, _fake_user("alice@example.com"))
+    assert msg.to_emails == ["bob@example.com"]
+
+
+def test_build_decline_of_an_attendee_whose_account_writes_another_case():
+    event = _make_event(organizer=_organizer(), attendees=[_attendee("bob@example.com", AttendeeStatus.ACCEPTED)])
+    msg = ImipBuilder.build_decline(event, _fake_user("Bob@Example.com"))
+    assert "PARTSTAT=DECLINED" in msg.ical_content
 
 
 # ========== Tests for ImipBuilder.build_proposal ==========
@@ -401,6 +419,12 @@ def test_build_proposal_decline():
 
 def test_build_proposal_decline_none_without_the_attendee():
     assert ImipBuilder.build_proposal_decline(_proposed(), "dave@example.com") is None
+
+
+def test_build_proposal_decline_none_for_the_organizer_listed_in_another_case():
+    attendees = [CalAttendee(email="Alice@Example.com", proposed_date_start=_PROPOSED)]
+    event = _make_event(organizer=_organizer(), attendees=attendees, sequence=2)
+    assert ImipBuilder.build_proposal_decline(event, "alice@example.com") is None
 
 
 def test_build_proposal_of_a_series_moves_its_exceptions():

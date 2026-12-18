@@ -175,7 +175,7 @@ def test_example2_attendee(deserializer):
     event = deserializer.deserialize(ICAL_EXAMPLE_2)
     assert len(event.attendees) == 1
     attendee = event.attendees[0]
-    assert attendee.email == "employee-A@example.com"
+    assert attendee.email == "employee-a@example.com"
     assert attendee.role == AttendeeRole.REQUIRED
     assert attendee.cutype == CalUserType.GROUP
     assert attendee.rsvp is True

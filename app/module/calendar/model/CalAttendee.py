@@ -49,3 +49,10 @@ class CalAttendee:  # pylint: disable=too-many-instance-attributes
     # The start of the event this attendee proposes instead (iTIP COUNTER, RFC 5546 section 3.2.7), in UTC: Apple
     # Calendar writes it on the line of the attendee of its copy. Travels with the answer, stored only when set
     proposed_date_start: datetime | None = None
+
+    def __post_init__(self) -> None:
+        """Keep the addresses in lowercase, the case a client or a directory writes them in changing no attendee."""
+        self.email = self.email.lower()
+        self.sent_by = self.sent_by.lower() if self.sent_by else self.sent_by
+        self.delegated_from = self.delegated_from.lower() if self.delegated_from else self.delegated_from
+        self.delegated_to = self.delegated_to.lower() if self.delegated_to else self.delegated_to

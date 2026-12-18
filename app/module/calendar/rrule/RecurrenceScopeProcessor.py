@@ -12,6 +12,7 @@ from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
 from app.utils.maths.sogo_hash import generate_uuid
+from app.utils.strings import same_address
 
 if TYPE_CHECKING:
     from app.module.calendar.model.CalAttendee import CalAttendee
@@ -222,7 +223,7 @@ class RecurrenceScopeProcessor:
                     attendee,
                     status=(
                         stored_answer
-                        if stored_answer is not None and attendee.email == attendee_email
+                        if stored_answer is not None and same_address(attendee.email, attendee_email)
                         else attendee.status
                     ),
                     cutype_explicit=stored_attendees[attendee.email].cutype_explicit,

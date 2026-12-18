@@ -477,3 +477,10 @@ def test_import_drops_files_of_another_organizer():
     engine.apply_ics(_make_calendar(), "ics", delete_missing=False, keep_files=True)
     assert mock_source.update_event.call_args[0][0].files == []
 
+
+def test_import_keeps_files_of_the_organizer_written_in_another_case():
+    stored = [CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)]
+    engine, mock_source = _replacing(stored, organizer=CalOrganizer(email="Alice@Example.com"))
+    engine._deserializer.deserialize.return_value.events[0].organizer = CalOrganizer(email="alice@example.com")
+    engine.apply_ics(_make_calendar(), "ics", delete_missing=False, keep_files=True)
+    assert mock_source.update_event.call_args[0][0].files == stored

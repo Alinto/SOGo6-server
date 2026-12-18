@@ -237,6 +237,38 @@ def test_process_attendee_edit_ignores_the_answer_of_the_attendee():
     assert result.attendees[0].status == AttendeeStatus.NEEDS_ACTION
 
 
+def test_process_attendee_edit_ignores_the_answer_of_the_attendee_whose_account_writes_another_case():
+    attendees = [CalAttendee(email="me@example.com")]
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=attendees)
+    update = _merge_update(
+        master, attendees=[CalAttendee(email="me@example.com", status=AttendeeStatus.ACCEPTED)]
+    )
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="Me@Example.com"
+    )
+    assert result.attendees[0].status == AttendeeStatus.NEEDS_ACTION
+
+
+def test_process_attendee_edit_ignores_the_case_a_client_rewrites():
+    attendees = [CalAttendee(email="Me@Example.com"), CalAttendee(email="Other@Example.com")]
+    master = _make_event(organizer=CalOrganizer(email="Boss@Example.com"), attendees=attendees)
+    update = _merge_update(
+        master,
+        organizer=CalOrganizer(email="boss@example.com"),
+        attendees=[
+            CalAttendee(email="me@example.com", status=AttendeeStatus.ACCEPTED),
+            CalAttendee(email="other@example.com"),
+        ],
+    )
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert (result.organizer, result.attendees) == (
+        CalOrganizer(email="boss@example.com"),
+        [CalAttendee(email="me@example.com"), CalAttendee(email="other@example.com")],
+    )
+
+
 def test_process_attendee_edit_ignores_the_email_parameters_a_client_drops():
     """Outlook and Thunderbird answer without the EMAIL parameters and the CUTYPE Apple Calendar wrote on the copy."""
     organizer = CalOrganizer(email="boss@example.com", email_param="boss@example.com")

@@ -28,3 +28,8 @@ class CalOrganizer:  # pylint: disable=too-many-instance-attributes
     schedule_agent: ScheduleAgent = ScheduleAgent.SERVER
     # RFC 7986 §6.2 EMAIL parameter - the address of the organizer as its client wrote it, Apple Calendar always does
     email_param: str | None = None
+
+    def __post_init__(self) -> None:
+        """Keep the addresses in lowercase, the case a client or a directory writes them in changing no organizer."""
+        self.email = self.email.lower()
+        self.sent_by = self.sent_by.lower() if self.sent_by else self.sent_by

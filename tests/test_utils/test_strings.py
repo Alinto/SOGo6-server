@@ -12,6 +12,7 @@ from app.utils.strings import (
     parse_url_str,
     quote,
     readable_size,
+    same_address,
     sogo5_identifier,
     strip_accents,
     unquote,
@@ -33,6 +34,12 @@ def test_lower_addresses():
         {"alice@example.org", "a.b@example.org"}
     )
     assert lower_addresses() == frozenset()
+
+def test_same_address():
+    assert same_address("John.Doe@Example.org", "john.doe@example.org") is True
+    assert same_address("john@example.org", "jane@example.org") is False
+    assert same_address(None, None) is False
+    assert same_address("", "") is False
 
 def test_strip_accents_diacritics():
     assert strip_accents("Réunion Joël") == "reunion joel"

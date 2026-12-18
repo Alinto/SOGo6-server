@@ -135,6 +135,11 @@ def test_is_organized_by_matches():
     assert event.is_organized_by("alice@example.com") is False
 
 
+def test_is_organized_by_ignores_case():
+    event = _make_event(organizer=CalOrganizer(email="bob@example.com"))
+    assert event.is_organized_by("Bob@Example.com") is True
+
+
 def test_is_organized_by_false_without_organizer():
     event = _make_event(organizer=None)
     assert event.is_organized_by("bob@example.com") is False
@@ -186,6 +191,12 @@ def test_set_attendance_returns_false_when_not_an_attendee():
     event = _make_event(attendees=[_att("bob@example.com", AttendeeStatus.NEEDS_ACTION)])
     assert event.set_attendance("someone@example.com", AttendeeStatus.ACCEPTED) is False
     assert event.attendees[0].status == AttendeeStatus.NEEDS_ACTION
+
+
+def test_set_attendance_ignores_case():
+    event = _make_event(attendees=[_att("john.doe@example.com", AttendeeStatus.NEEDS_ACTION)])
+    assert event.set_attendance("John.Doe@Example.com", AttendeeStatus.ACCEPTED) is True
+    assert event.attendees[0].status == AttendeeStatus.ACCEPTED
 
 
 # ========== accepts_revision ==========
@@ -255,6 +266,24 @@ def test_reset_attendee_responses_resets_attendees_but_not_organizer():
     assert by_email["bob@example.com"].status == AttendeeStatus.NEEDS_ACTION
     assert by_email["bob@example.com"].rsvp is True
     assert by_email["boss@example.com"].status == AttendeeStatus.ACCEPTED
+
+
+def test_reset_attendee_responses_keeps_the_organizer_listed_in_another_case():
+    event = _make_event(
+        organizer=CalOrganizer(email="Boss@Example.com"),
+        attendees=[_att("boss@example.com", AttendeeStatus.ACCEPTED)],
+    )
+    event.reset_attendee_responses()
+    assert event.attendees[0].status == AttendeeStatus.ACCEPTED
+
+
+def test_with_attendees_of_lists_once_an_attendee_written_in_another_case():
+    series = _make_event(attendees=[_att("bob@example.com", AttendeeStatus.ACCEPTED)])
+    occurrence = _make_event(
+        recurrence_id=_dt(2026, 6, 8, 9),
+        attendees=[_att("Bob@Example.com", AttendeeStatus.ACCEPTED), _att("eve@example.com", AttendeeStatus.ACCEPTED)],
+    )
+    assert [a.email for a in series.with_attendees_of([occurrence]).attendees] == ["bob@example.com", "eve@example.com"]
 
 
 # ========== apply_defaults - calendar-level defaults ==========

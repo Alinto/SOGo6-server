@@ -97,6 +97,15 @@ def test_copy_of_an_attendee_keeps_what_outlook_rewrites():
     assert event.date_start == _START
 
 
+def test_copy_of_an_attendee_keeps_the_organizer_written_in_another_case():
+    organizer = CalAttendee(email="Bob@Example.org", status=AttendeeStatus.ACCEPTED)
+    stored = replace(
+        STORED, organizer=CalOrganizer(email="Bob@Example.org"), attendees=[organizer, STORED.attendees[1]]
+    )
+    (event,) = _deserializer("alice@example.org").deserialize_with_update([stored], _rewritten_by_outlook())
+    assert event.attendees[0] == organizer
+
+
 def test_copy_of_an_attendee_passes_on_the_answer_of_another_attendee():
     """The answer of another attendee is not given back: the calendar module refuses its change."""
     stored = replace(STORED, attendees=[*STORED.attendees, CalAttendee(email="carol@example.org")])

@@ -23,6 +23,7 @@ from app.module.calendar.CalendarConst import (DEFAULT_REMINDER_MINUTES, MAX_EVE
                                                MAX_EVENT_LOCATION_LENGTH, MAX_EVENT_TITLE_LENGTH, MAX_EVENT_UID_LENGTH)
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
+from app.utils.strings import same_address
 
 
 @dataclass
@@ -254,8 +255,8 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         return self.recurrence_id is not None and self.recurrence_rule is None
 
     def is_organized_by(self, email: str) -> bool:
-        """True when this event's ORGANIZER matches the given email (False when no organizer)."""
-        return self.organizer is not None and self.organizer.email == email
+        """True when this event's ORGANIZER matches the given email, its case ignored (False when no organizer)."""
+        return self.organizer is not None and same_address(self.organizer.email, email)
 
     def accepts_revision(self, incoming_sequence: int) -> bool:
         """True when incoming_sequence is not older than this event's revision (RFC 5546 §3.2.2).
@@ -269,9 +270,9 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         return incoming_sequence >= self.sequence
 
     def attendee_for(self, email: str) -> CalAttendee | None:
-        """Return the attendee matching email, or None when not on the guest list."""
+        """Return the attendee matching email, its case ignored, or None when not on the guest list."""
         for attendee in self.attendees:
-            if attendee.email == email:
+            if same_address(attendee.email, email):
                 return attendee
         return None
 

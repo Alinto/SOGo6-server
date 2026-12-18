@@ -178,6 +178,14 @@ def test_propagate_skips_organizer_and_external_attendees():
     assert sources._resolve_attendee_source.call_count == 2
 
 
+def test_propagate_skips_the_organizer_listed_in_another_case():
+    sources = object.__new__(CalendarSources)
+    sources._resolve_attendee_source = MagicMock(return_value=None)
+    ev = _organized_event(attendees=("Boss@X", "alice@x"), organizer="boss@x")
+    sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
+    sources._resolve_attendee_source.assert_called_once_with("alice@x")
+
+
 def test_propagate_no_attendees_is_noop():
     sources = object.__new__(CalendarSources)
     sources._resolve_attendee_source = MagicMock()
@@ -222,6 +230,16 @@ def test_sync_attendee_list_removes_copy_for_dropped_attendee():
     sources._sync_attendee_list(original=original, updated=updated)
     sources._resolve_attendee_source.assert_called_once_with("bob@x")
     drop_src.delete_event.assert_called_once_with("e9")
+
+
+def test_sync_attendee_list_compares_the_addresses_without_their_case():
+    """An attendee whose address a client writes in another case keeps its copy, and the organizer gets none."""
+    sources = object.__new__(CalendarSources)
+    sources._resolve_attendee_source = MagicMock()
+    original = _organized_event(attendees=("bob@x",), organizer="boss@x")
+    updated = _organized_event(attendees=("Boss@X", "Bob@X"), organizer="boss@x")
+    sources._sync_attendee_list(original=original, updated=updated)
+    sources._resolve_attendee_source.assert_not_called()
 
 
 def test_sync_attendee_list_removed_from_a_detached_occurrence_keeps_the_series():

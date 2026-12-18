@@ -16,6 +16,7 @@ from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerial
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
+from app.utils.strings import same_address
 
 if TYPE_CHECKING:
     from datetime import datetime, timedelta
@@ -141,7 +142,7 @@ class ImipBuilder:
             return None
         owner_mail: str = calendar_user.owner.mail
         # The organizer does not reply to their own event (RFC 5546): there is no one to notify.
-        if event.organizer.email == owner_mail:
+        if event.is_organized_by(owner_mail):
             return None
         replying_attendee = event.attendee_for(owner_mail)
         if replying_attendee is None:
@@ -165,7 +166,7 @@ class ImipBuilder:
             event,
             attendees=[
                 dataclasses.replace(attendee, status=AttendeeStatus.DECLINED)
-                if attendee.email == owner_mail
+                if same_address(attendee.email, owner_mail)
                 else attendee
                 for attendee in event.attendees
             ],

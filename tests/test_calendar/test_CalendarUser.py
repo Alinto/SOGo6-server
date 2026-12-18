@@ -40,7 +40,12 @@ def test_delegate_organizes_by_its_exact_address_only():
     calendar_user = CalendarUser(user=delegate, owner=owner)
     assert calendar_user.organizes(_organized_by("bob@example.org"))
     assert not calendar_user.organizes(_organized_by("robert@example.org"))
-    assert not calendar_user.organizes(_organized_by("BOB@example.org"))
+
+
+def test_delegate_organizes_whatever_the_case_of_its_address():
+    owner = _user("team@example.org")
+    delegate = _user("Bob@Example.org")
+    assert CalendarUser(user=delegate, owner=owner).organizes(_organized_by("bob@example.org"))
 
 
 def test_does_not_organize_another_address():
