@@ -33,7 +33,7 @@ def test_organizes_through_the_aliases_of_the_owner_acting():
     assert calendar_user.owner_organizes(_organized_by("al@example.org"))
 
 
-def test_delegate_organizes_by_its_exact_address_only():
+def test_delegate_organizes_by_its_own_address_only():
     """A delegate is not the owner: its aliases do not make it the organizer (RFC 6638 section 3.1)."""
     owner = _user("team@example.org")
     delegate = _user("bob@example.org", "robert@example.org")

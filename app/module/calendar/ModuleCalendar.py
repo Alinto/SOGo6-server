@@ -886,8 +886,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         """Process an incoming iMIP REPLY. Delegates to ImipProcessor (acts on the calendar owner)."""
         return self._imip.process_reply(calendar_user.owner, ical_bytes, from_email)
 
-    def process_imip_request(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent:
-        """Process an incoming iMIP REQUEST. Delegates to ImipProcessor (acts on the calendar owner)."""
+    def process_imip_request(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:
+        """Process an incoming iMIP REQUEST. Delegates to ImipProcessor (acts on the calendar owner), None when the
+        owner organizes the event."""
         #TODO : If no calendar provided, use default one
         return self._imip.process_request(calendar_user.owner, ical_bytes, from_email)
 

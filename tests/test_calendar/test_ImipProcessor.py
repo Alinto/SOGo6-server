@@ -151,8 +151,8 @@ def _build_module(sources: dict, default_key: str = "cal-key"):
     return module
 
 
-def _make_source(key="cal-key", events=None, writable=True, is_default=True):
-    cal = CalCalendar(key=key, user_uid="organizer@example.com", name="Cal", ctag=0, is_default=is_default)
+def _make_source(key="cal-key", events=None, writable=True, is_default=True, user_uid="organizer@example.com"):
+    cal = CalCalendar(key=key, user_uid=user_uid, name="Cal", ctag=0, is_default=is_default)
     return FakeImipSource(cal, events=events, writable=writable)
 
 
@@ -528,7 +528,7 @@ def test_request_with_recurrence_id_lands_on_the_occurrence_not_the_master():
         sequence=1, organizer=_organizer(),
         recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, count=10),
     )
-    source = _make_source(events=[master])
+    source = _make_source(events=[master], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     update = _make_event(
@@ -537,7 +537,7 @@ def test_request_with_recurrence_id_lands_on_the_occurrence_not_the_master():
     )
     raw = _build_imip_bytes(update, "REQUEST")
 
-    result = module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    result = module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert result.recurrence_id == _dt(2037, 6, 8, 9)
     assert result.title == "Moved instance"
@@ -570,13 +570,13 @@ def test_reply_from_an_occurrence_only_attendee_is_accepted():
 # ========== Tests for process_imip_request ==========
 
 def test_request_inserts_new_event():
-    source = _make_source(events=[])
+    source = _make_source(events=[], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     event = _make_event(organizer=_organizer(), attendees=[_attendee()])
     raw = _build_imip_bytes(event, "REQUEST")
 
-    result = module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    result = module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert len(source.inserted) == 1
     assert result.uid == "evt@example.com"
@@ -584,13 +584,13 @@ def test_request_inserts_new_event():
 
 def test_request_updates_existing_event():
     existing = _make_event(title="Old Title", sequence=1, organizer=_organizer())
-    source = _make_source(events=[existing])
+    source = _make_source(events=[existing], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     updated = _make_event(title="New Title", sequence=2)
     raw = _build_imip_bytes(updated, "REQUEST")
 
-    result = module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    result = module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert result.title == "New Title"
     assert len(source.updated) == 1
@@ -598,13 +598,13 @@ def test_request_updates_existing_event():
 
 def test_request_stale_sequence_ignored():
     existing = _make_event(title="Current", sequence=5, organizer=_organizer())
-    source = _make_source(events=[existing])
+    source = _make_source(events=[existing], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     stale = _make_event(title="Stale", sequence=3)
     raw = _build_imip_bytes(stale, "REQUEST")
 
-    result = module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    result = module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert result.title == "Current"
     assert len(source.updated) == 0
@@ -613,7 +613,7 @@ def test_request_stale_sequence_ignored():
 def test_request_does_not_overwrite_reminders():
     personal_reminder = CalReminder(method=ReminderMethod.POPUP, minutes_before=15)
     existing = _make_event(sequence=1, reminders=[personal_reminder], organizer=_organizer())
-    source = _make_source(events=[existing])
+    source = _make_source(events=[existing], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     organizer_event = _make_event(
@@ -623,7 +623,7 @@ def test_request_does_not_overwrite_reminders():
     )
     raw = _build_imip_bytes(organizer_event, "REQUEST")
 
-    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     saved = source.updated[0]
     assert len(saved.reminders) == 1
@@ -632,11 +632,11 @@ def test_request_does_not_overwrite_reminders():
 
 def test_request_does_not_overwrite_show_as():
     existing = _make_event(sequence=1, show_as=ShowAs.FREE, organizer=_organizer())
-    source = _make_source(events=[existing])
+    source = _make_source(events=[existing], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
     raw = _build_imip_bytes(_make_event(title="Updated", sequence=2, show_as=ShowAs.BUSY), "REQUEST")
 
-    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert source.updated[0].show_as == ShowAs.FREE
 
@@ -647,7 +647,7 @@ def test_request_no_default_calendar_raises():
     event = _make_event(organizer=_organizer(), attendees=[_attendee()])
     raw = _build_imip_bytes(event, "REQUEST")
     with pytest.raises(RequestException) as exc_info:
-        module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+        module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
     assert exc_info.value.error == err.ERROR_CALENDAR_NOT_FOUND
 
 
@@ -665,13 +665,13 @@ def test_request_wrong_method_raises():
 
 def test_cancel_full_deletes_event():
     event = _make_event(organizer=_organizer())
-    source = _make_source(events=[event])
+    source = _make_source(events=[event], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     cancel_event = _make_event()
     raw = _build_imip_bytes(cancel_event, "CANCEL")
 
-    module.process_imip_cancel(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_cancel(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert "evt@example.com" in source.deleted_uids
 
@@ -679,13 +679,13 @@ def test_cancel_full_deletes_event():
 def test_cancel_partial_adds_exdate():
     recid = _dt(2026, 6, 8, 9)
     master = _make_event(recurrence_exceptions=[], organizer=_organizer())
-    source = _make_source(events=[master])
+    source = _make_source(events=[master], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     cancel_event = _make_event(recurrence_id=recid)
     raw = _build_imip_bytes(cancel_event, "CANCEL")
 
-    module.process_imip_cancel(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_cancel(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     saved = source.updated[0]
     assert recid in saved.recurrence_exceptions
@@ -696,13 +696,13 @@ def test_cancel_partial_idempotent():
     """Sending the same partial CANCEL twice should not duplicate the EXDATE."""
     recid = _dt(2026, 6, 8, 9)
     master = _make_event(recurrence_exceptions=[recid], organizer=_organizer())
-    source = _make_source(events=[master])
+    source = _make_source(events=[master], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
 
     cancel_event = _make_event(recurrence_id=recid)
     raw = _build_imip_bytes(cancel_event, "CANCEL")
 
-    module.process_imip_cancel(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_cancel(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     # Already in EXDATE - should not update
     assert len(source.updated) == 0
@@ -776,11 +776,11 @@ def test_process_imip_dispatches_reply():
 
 def test_process_imip_dispatches_cancel():
     event = _make_event(organizer=_organizer(), attendees=[_attendee()])
-    source = _make_source(events=[event])
+    source = _make_source(events=[event], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
     raw = _build_imip_bytes(event, "CANCEL")
 
-    result = module.process_imip(_fake_user(), raw, "organizer@example.com")
+    result = module.process_imip(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert result is None
     assert source.deleted_uids == [event.uid]
@@ -864,7 +864,7 @@ def _proposing_copy():
 
 def test_declinecounter_drops_the_proposal():
     copy = _proposing_copy()
-    source = _make_source(events=[copy])
+    source = _make_source(events=[copy], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
     declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
 
@@ -880,7 +880,7 @@ def test_declinecounter_drops_the_proposal():
 
 def test_declinecounter_from_another_sender_is_rejected():
     copy = _proposing_copy()
-    module = _build_module({"cal-key": _make_source(events=[copy])})
+    module = _build_module({"cal-key": _make_source(events=[copy], user_uid="attendee@example.com")})
     declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
 
     with pytest.raises(RequestException):
@@ -894,7 +894,7 @@ def test_declinecounter_older_than_the_last_answer_is_ignored():
     copy = _proposing_copy()
     # The new proposal is later than the decline, stamped with the time it is written
     copy.attendees[0].reply_dtstamp = _dt(2099, 1, 1)
-    source = _make_source(events=[copy])
+    source = _make_source(events=[copy], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
     declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
 
@@ -947,11 +947,11 @@ def _moved(**kwargs):
 def test_request_writes_the_occurrences_of_a_new_series():
     """The occurrence a REQUEST carries with its series is written: read alone, the series would show it at its
     former time."""
-    source = _make_source(events=[])
+    source = _make_source(events=[], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
     raw = _serializer.build_imip([_series(), _moved()], "REQUEST").encode("utf-8")
 
-    result = module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    result = module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert (result.recurrence_id, len(source.inserted)) == (None, 1)
     occurrence = source.occurrences[("evt@example.com", _dt(2026, 6, 3, 9))]
@@ -961,21 +961,21 @@ def test_request_writes_the_occurrences_of_a_new_series():
 def test_request_occurrence_older_than_its_series_written():
     """An occurrence whose SEQUENCE is lower than the one of the series it comes with is as current as that series:
     it is compared with the occurrence already detached only."""
-    source = _make_source(events=[_series(sequence=1)])
+    source = _make_source(events=[_series(sequence=1)], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
     raw = _serializer.build_imip([_series(sequence=3), _moved(sequence=2)], "REQUEST").encode("utf-8")
 
-    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert source.occurrences[("evt@example.com", _dt(2026, 6, 3, 9))].title == "Moved"
 
 
 def test_request_stale_series_ignores_its_occurrences():
-    source = _make_source(events=[_series(sequence=5)])
+    source = _make_source(events=[_series(sequence=5)], user_uid="attendee@example.com")
     module = _build_module({"cal-key": source})
     raw = _serializer.build_imip([_series(sequence=3), _moved(sequence=3)], "REQUEST").encode("utf-8")
 
-    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert not source.occurrences
     assert not source.updated
@@ -983,13 +983,13 @@ def test_request_stale_series_ignores_its_occurrences():
 
 def test_request_occurrence_older_than_the_one_detached_ignored():
     """An occurrence coming with its series is compared with the occurrence already detached."""
-    source = _make_source(events=[_series(sequence=5)])
+    source = _make_source(events=[_series(sequence=5)], user_uid="attendee@example.com")
     detached = dataclasses.replace(_moved(key="occ-key", sequence=6), title="Detached")
     source.occurrences[("evt@example.com", _dt(2026, 6, 3, 9))] = detached
     module = _build_module({"cal-key": source})
     raw = _serializer.build_imip([_series(sequence=5), _moved(sequence=5)], "REQUEST").encode("utf-8")
 
-    module.process_imip_request(_fake_user(), raw, "organizer@example.com")
+    module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
 
     assert detached.title == "Detached"
 
@@ -1022,7 +1022,9 @@ def test_message_applied_under_the_lock_of_the_event(method):
     """An answer received is written into the copy of the organizer, an invitation into the one of the attendee, under
     the lock of the event: the answers of the other attendees are written into the same copies."""
     stored = _make_event(organizer=_organizer(), attendees=[_attendee("attendee@example.com")])
-    source = _make_source(events=[stored])
+    # The organizer receives the answer, the attendee the invitation
+    owner = "organizer@example.com" if method == "REPLY" else "attendee@example.com"
+    source = _make_source(events=[stored], user_uid=owner)
     module = _build_module({"cal-key": source})
     cache = _FakeCache()
     module._imip = ImipProcessor(module._sources, cache=cache)
@@ -1034,7 +1036,7 @@ def test_message_applied_under_the_lock_of_the_event(method):
     )
     sender = "attendee@example.com" if method == "REPLY" else "organizer@example.com"
 
-    module.process_imip(_fake_user(), _build_imip_bytes(received, method), sender)
+    module.process_imip(_fake_user(owner), _build_imip_bytes(received, method), sender)
 
     assert writes and all(held == {"calendar_event_lock:evt@example.com"} for held in writes)
     assert not cache.keys
@@ -1109,3 +1111,59 @@ def test_cancel_not_applied_to_the_copy_of_a_calendar_shared_with_the_owner():
                                "organizer@example.com")
 
     assert shared.deleted_uids == []
+
+
+def test_declinecounter_not_applied_to_the_copy_of_a_calendar_shared_with_the_owner():
+    shared = _calendar_of("boss@example.com", "boss-cal", events=[_proposing_copy()])
+    module = _build_module({"boss-cal": shared, "cal-key": _calendar_of("attendee@example.com", "cal-key")})
+    declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
+
+    result = module.process_imip(_fake_user("attendee@example.com"), _build_imip_bytes(declined, "DECLINECOUNTER"),
+                                 "organizer@example.com")
+
+    assert (result, shared.updated) == (None, [])
+
+
+# ========== Messages opened by the organizer that sent them ==========
+
+def test_request_opened_by_its_organizer_leaves_its_event():
+    """The organizer opens the invitation it sent: its event, changed since, is not rewritten."""
+    held = _make_event(title="Renamed since", organizer=_organizer(), attendees=[_attendee()])
+    source = _make_source(events=[held])
+    module = _build_module({"cal-key": source})
+    sent = _make_event(organizer=_organizer(), attendees=[_attendee()])
+
+    result = module.process_imip_request(_fake_user(), _build_imip_bytes(sent, "REQUEST"), "organizer@example.com")
+
+    assert (result, source.updated, held.title) == (None, [], "Renamed since")
+
+
+def test_request_opened_by_its_organizer_after_deleting_its_event():
+    source = _make_source(events=[])
+    module = _build_module({"cal-key": source})
+    sent = _make_event(organizer=_organizer(), attendees=[_attendee()])
+
+    result = module.process_imip_request(_fake_user(), _build_imip_bytes(sent, "REQUEST"), "organizer@example.com")
+
+    assert (result, source.inserted) == (None, [])
+
+
+def test_cancel_opened_by_its_organizer_leaves_its_event():
+    """The cancellation sent to an attendee taken off the event, opened by the organizer, deletes nothing."""
+    event = _make_event(organizer=_organizer(), attendees=[_attendee()])
+    source = _make_source(events=[event])
+    module = _build_module({"cal-key": source})
+
+    module.process_imip_cancel(_fake_user(), _build_imip_bytes(event, "CANCEL"), "organizer@example.com")
+
+    assert source.deleted_uids == []
+
+
+def test_declinecounter_opened_by_its_organizer_is_ignored():
+    copy = _proposing_copy()
+    module = _build_module({"cal-key": _make_source(events=[copy])})
+    declined = _make_event(organizer=_organizer(), attendees=[_attendee()])
+
+    result = module.process_imip(_fake_user(), _build_imip_bytes(declined, "DECLINECOUNTER"), "organizer@example.com")
+
+    assert (result, copy.proposed_start_for("attendee@example.com")) == (None, _dt(2026, 6, 1, 11))

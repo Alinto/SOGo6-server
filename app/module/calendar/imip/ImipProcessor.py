@@ -77,6 +77,18 @@ class ImipProcessor:
         if not event.is_organized_by(from_email):
             raise RequestException(error=err.ERROR_CALENDAR_IMIP_SENDER_MISMATCH)
 
+    @staticmethod
+    def _organized_by_owner(owner: User, event: CalEvent, method: ImipMethod) -> bool:
+        """Tell whether the owner organizes ``event``, under any of its addresses, and log it: the organizer that opens
+        a REQUEST, a CANCEL or a DECLINECOUNTER it sent holds its event as it is, which the message never changes. A
+        cancellation sent to an attendee taken off the event would delete it."""
+        if not CalendarUser(user=owner, owner=owner).owner_organizes(event):
+            return False
+        logger_calendar.info(
+            "iMIP %s for uid=%s opened by its organizer %s - ignored", method.value, event.uid, owner.mail
+        )
+        return True
+
     def _find_own_copy(self, owner: User, uid: str) -> tuple[CalendarSource, CalEvent] | None:
         """Find the copy of an event in the calendars of the owner, the attendee a message is sent to. The calendars
         shared with the owner, read after its own (CalendarSources.get_all), hold the copies of other people, which a
@@ -242,13 +254,14 @@ class ImipProcessor:
             )
             raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
 
-    def process_request(self, owner: User, ical_bytes: bytes, from_email: str) -> CalEvent:
+    def process_request(self, owner: User, ical_bytes: bytes, from_email: str) -> CalEvent | None:
         """Process an incoming iMIP REQUEST, adding or updating the event in the owner's calendar.
 
         When the event already exists (matched by UID in the calendars of the owner), its mutable content fields are
         updated; a REQUEST of the revision held, opened again, keeps the answers given since (see _keep_answers).
         When it does not exist, it is inserted into the owner's default calendar.
-        Called when an attendee's mailbox receives an invitation or update.
+        Called when an attendee's mailbox receives an invitation or update. Ignored when the owner organizes the
+        event, opening the invitation it sent: its event is neither rewritten nor, deleted since, created again.
 
         The detached occurrences the message carries with its series are written after it, unless the series held
         is newer than the one of the message (RFC 5546 section 3.2.2.1): read alone, the series would show them at
@@ -257,13 +270,13 @@ class ImipProcessor:
         :param owner: The attendee (calendar owner) receiving the invitation.
         :param ical_bytes: Raw iCalendar bytes from the iMIP email body.
         :param from_email: Sender (From: header); must match the event organizer or the message is rejected.
-        :return: The created or updated event.
+        :return: The created or updated event, None when the owner organizes it.
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.REQUEST)
         # The answers of the other attendees are written into the same copy
         with CacheLock(self._cache, CALENDAR_EVENT_LOCK_PREFIX + message.event.require_uid):
-            event: CalEvent = self._apply_request(owner=owner, event=message.event, from_email=from_email)
-            if event.accepts_revision(message.event.sequence):
+            event: CalEvent | None = self._apply_request(owner=owner, event=message.event, from_email=from_email)
+            if event is not None and event.accepts_revision(message.event.sequence):
                 for occurrence in message.occurrences:
                     self._apply_request(
                         owner=owner,
@@ -273,12 +286,15 @@ class ImipProcessor:
                     )
         return event
 
-    def _apply_request(self, owner: User, event: CalEvent, from_email: str, with_series: bool = False) -> CalEvent:
+    def _apply_request(
+        self, owner: User, event: CalEvent, from_email: str, with_series: bool = False
+    ) -> CalEvent | None:
         """Add or update one component of a REQUEST in the calendars of its attendee, a series, a single event or an
         occurrence. An occurrence that comes ``with_series``, not detached yet, is as current as that series, applied
         before: it is compared with the occurrence already detached only.
 
-        :return: The created or updated event, or the one held when the component is stale
+        :return: The created or updated event, the one held when the component is stale, or None when the owner
+            organizes it
         """
         result: tuple[CalendarSource, CalEvent] | None = self._find_own_copy(owner, event.require_uid)
 
@@ -288,6 +304,8 @@ class ImipProcessor:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
             # Only the existing event's organizer may update it (the incoming organizer is untrusted).
             self._require_sender_is_organizer(existing, from_email)
+            if self._organized_by_owner(owner=owner, event=existing, method=ImipMethod.REQUEST):
+                return None
             # A REQUEST carrying RECURRENCE-ID updates one instance: it must land on the detached
             # occurrence, never on the master - its component has no RRULE and single-instance
             # dates, so applying it to the master would collapse the whole series.
@@ -317,6 +335,8 @@ class ImipProcessor:
 
         # New invitation: the sender must be the organizer it claims in the payload.
         self._require_sender_is_organizer(event, from_email)
+        if self._organized_by_owner(owner=owner, event=event, method=ImipMethod.REQUEST):
+            return None
         # Event not in the owner's calendars - insert into the default calendar
         default_source: CalendarSource | None = self._sources.get_default(owner.uid)
         if default_source is None:
@@ -341,7 +361,7 @@ class ImipProcessor:
         For a full cancellation (no RECURRENCE-ID), soft-deletes the event series.
         For a partial cancellation (RECURRENCE-ID present), adds the date to EXDATE on the
         master event rather than looking for a detached occurrence row that may not exist.
-        Silently ignores CANCELs for events not found in the owner's calendars.
+        Silently ignores CANCELs for events not found in the owner's calendars, or that the owner organizes.
 
         :param owner: The attendee (calendar owner) receiving the cancellation.
         :param ical_bytes: Raw iCalendar bytes from the iMIP email body.
@@ -361,6 +381,8 @@ class ImipProcessor:
             raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
         # Only the existing event's organizer may cancel it (the incoming organizer is untrusted).
         self._require_sender_is_organizer(master, from_email)
+        if self._organized_by_owner(owner=owner, event=master, method=ImipMethod.CANCEL):
+            return
 
         try:
             if message.event.recurrence_id is not None:
@@ -380,19 +402,19 @@ class ImipProcessor:
 
     def process_proposal_decline(self, owner: User, ical_bytes: bytes, from_email: str) -> CalEvent | None:
         """Process an incoming iMIP DECLINECOUNTER (RFC 5546 section 3.2.8): the organizer declines the time the owner
-        proposed, removed from its copy, its answer kept. Ignored for an event not found in the owner's calendars.
+        proposed, removed from its copy, its answer kept. Ignored for an event not found in the owner's calendars, the
+        ones shared with it holding the copies of other people (see _find_own_copy), or that the owner organizes.
 
         :param owner: The attendee (calendar owner) whose proposal is declined.
         :param ical_bytes: Raw iCalendar bytes from the iMIP email body.
         :param from_email: Sender (From: header); must match the event organizer or the message is rejected.
-        :return: The event or occurrence updated, or None for an unknown event or nothing to remove.
+        :return: The event or occurrence updated, or None for an unknown event, one the owner organizes, or nothing to
+            remove.
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.DECLINECOUNTER)
         # The answer kept is written into the copies of the event, as the answers of the other attendees
         with CacheLock(self._cache, CALENDAR_EVENT_LOCK_PREFIX + message.event.require_uid):
-            result: tuple[CalendarSource, CalEvent] | None = self._sources.find_by_uid(
-                owner.uid, message.event.require_uid
-            )
+            result: tuple[CalendarSource, CalEvent] | None = self._find_own_copy(owner, message.event.require_uid)
             if result is None:
                 logger_calendar.info(
                     "iMIP DECLINECOUNTER for unknown event uid=%s from=%s - ignored", message.event.uid, from_email
@@ -403,6 +425,8 @@ class ImipProcessor:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
             # Only the organizer of the copy declines a proposal (the incoming organizer is untrusted)
             self._require_sender_is_organizer(event, from_email)
+            if self._organized_by_owner(owner=owner, event=event, method=ImipMethod.DECLINECOUNTER):
+                return None
             return AttendanceProcessor.drop_proposal(
                 source=source,
                 event=event,
