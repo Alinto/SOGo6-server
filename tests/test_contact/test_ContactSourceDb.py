@@ -59,19 +59,18 @@ def test_delete_addressbook_hard_removes_contacts():
 
 
 def test_insert_contact_bumps_ctag():
-    source = _build_source(_book(ctag=3))
+    source = _build_source()
     source._repo_contact.insert.side_effect = lambda c: c
     source.insert_contact(CardContact(display_name="X", uid="u", addressbook_key="ab-k"))
-    assert source._addressbook.ctag == 4
-    source._repo_addressbook.update.assert_called_once()
+    source._repo_addressbook.increment_ctag.assert_called_once_with("ab-k")
 
 
 def test_delete_contact_removes_it_from_all_lists():
-    source = _build_source(_book(key="ab-k", ctag=2))
+    source = _build_source(_book(key="ab-k"))
     source.delete_contact("ct-k")
     source._repo_contact.delete_by_key.assert_called_once_with("ab-k", "ct-k")
     source._repo_list.remove_contact_from_lists.assert_called_once_with("ct-k")
-    assert source._addressbook.ctag == 3
+    source._repo_addressbook.increment_ctag.assert_called_once_with("ab-k")
 
 
 def test_get_contacts_defaults_sort_to_display_name():
@@ -140,29 +139,29 @@ def test_get_list_by_key_returns_none_when_absent():
 
 
 def test_insert_list_persists_members_and_bumps_ctag():
-    source = _build_source(_book(ctag=3))
+    source = _build_source()
     created = CardList(name="Team", key="lst-1")
     source._repo_list.insert.return_value = created
     source._repo_list.find_member_keys.return_value = ["ct-1", "ct-2"]
     result = source.insert_list(CardList(name="Team", members=["ct-1", "ct-2"]))
     source._repo_list.replace_members.assert_called_once_with("lst-1", ["ct-1", "ct-2"])
     assert result.members == ["ct-1", "ct-2"]
-    assert source._addressbook.ctag == 4
+    source._repo_addressbook.increment_ctag.assert_called_once_with("ab-k")
 
 
 def test_update_list_replaces_members_and_bumps_ctag():
-    source = _build_source(_book(ctag=1))
+    source = _build_source()
     source.update_list(CardList(name="Team", key="lst-1", id=7, members=["ct-9"]))
     source._repo_list.replace_members.assert_called_once_with("lst-1", ["ct-9"])
-    assert source._addressbook.ctag == 2
+    source._repo_addressbook.increment_ctag.assert_called_once_with("ab-k")
 
 
 def test_delete_list_clears_members_and_bumps_ctag():
-    source = _build_source(_book(key="ab-k", ctag=2))
+    source = _build_source(_book(key="ab-k"))
     source.delete_list("lst-1")
     source._repo_list.delete_by_key.assert_called_once_with("ab-k", "lst-1")
     source._repo_list.delete_members.assert_called_once_with("lst-1")
-    assert source._addressbook.ctag == 3
+    source._repo_addressbook.increment_ctag.assert_called_once_with("ab-k")
 
 
 # ========== object names ==========

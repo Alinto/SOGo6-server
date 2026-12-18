@@ -164,6 +164,6 @@ class ContactSourceDb(ContactSource):
         self._bump_ctag()
 
     def _bump_ctag(self) -> None:
-        """Increment the address book ctag so CardDAV clients detect the change (RFC 6352)."""
-        self._addressbook.ctag = (self._addressbook.ctag or 0) + 1
-        self._repo_addressbook.update(self._addressbook)
+        """Increment the address book ctag so CardDAV clients detect the change (RFC 6352), in the database only: another
+        write may have incremented it since the address book was read."""
+        self._repo_addressbook.increment_ctag(self._addressbook.require_key)
