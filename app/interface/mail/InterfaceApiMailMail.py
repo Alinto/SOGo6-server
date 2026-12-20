@@ -81,13 +81,13 @@ class InterfaceApiMailMail:
         """
         try:
             mail_detail = self.mail_module.get_mail_detail(account_id, folder_name, mail_uid, with_rights=True)
-            self._process_inbound_imip(mail_detail)
+            self._process_inbound_imip(account_id, folder_name, mail_detail)
             return create_api_base_response(mail_detail)
         except RequestException as ex:
             logger_api.error("Request exception in get_mail_detail: %s", str(ex))
             return create_api_base_response(None, ex.error)
 
-    def _process_inbound_imip(self, mail_detail: dict[str, Any]) -> None:
+    def _process_inbound_imip(self, account_id: str, folder_name: str, mail_detail: dict[str, Any]) -> None:
         """Feed an opened mail's calendar part to the calendar module (iMIP inbound), if any.
 
         An iMIP REPLY updates the organizer's event with the attendee's response, a REQUEST adds or
@@ -95,6 +95,9 @@ class InterfaceApiMailMail:
         module - and the DB connection it opens - is built only when the mail actually holds a
         text/calendar part. Processing is best-effort: a failure must never prevent the mail from
         being displayed.
+
+        Nothing is processed for a mail opened in a folder shared by another user: the message is
+        addressed to the folder's owner, so reading it must not change the reader's calendars.
         """
         if "event" not in mail_detail.get("mail_type", []):
             return
@@ -107,6 +110,8 @@ class InterfaceApiMailMail:
             return
         from_email: str = (mail_detail.get("from") or {}).get("email", "")
         try:
+            if not self.mail_module.is_folder_owned(account_id, folder_name):
+                return
             user: User = self._user_with_aliases()
             calendar_user: CalendarUser = CalendarUser(user=user, owner=user)
             calendar: ModuleCalendar = ModuleCalendar(self.process_setting)

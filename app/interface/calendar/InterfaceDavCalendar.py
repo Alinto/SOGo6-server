@@ -196,11 +196,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         if refused:
             raise DavPropertyException(refused=refused)
         if updated.name != calendar.name:
-            self._user_module.update_folder_name(
+            self._user_module.update_folder_personal_settings(
                 uid=self.user.uid,
                 resource="CALENDAR",
                 folder_id=calendar.require_key,
-                name=updated.name,
+                settings={"name": updated.name},
                 owner_key="SUBS",
             )
 

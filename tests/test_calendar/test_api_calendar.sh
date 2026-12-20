@@ -3953,10 +3953,10 @@ acl_as_2 "POST a public task, public view-all" "201" POST "calendars/$ACL_CAL/ta
 
 
 step "S9. Sharing - deleting"
-info "Deleting needs can_erase_objects and the class of the event seen whole: an event shown masked or hidden is never deleted."
+info "Deleting needs can_erase_objects and the class of the event seen whole: an event shown masked is never deleted, a hidden one is unknown to the sharee (404, as when reading it)."
 
 ACL_DAY=14
-for ACL_CASE in "modify false 403" "view-all true 200" "modify true 200" "view-date-time true 403" "none true 403"; do
+for ACL_CASE in "modify false 403" "view-all true 200" "modify true 200" "view-date-time true 403" "none true 404"; do
     set -- $ACL_CASE
     CODE=$(acl_share "$ACL_CAL" "$1" none none false "$2" true)
     ACL_VICTIM=$(acl_event "$ACL_CAL" "ACL delete $1 $2" "public" "$ACL_DAY")
@@ -3966,7 +3966,7 @@ for ACL_CASE in "modify false 403" "view-all true 200" "modify true 200" "view-d
     check_code "the event as its owner after the DELETE" "$CODE" "$ACL_WANT"
 done
 CODE=$(acl_share "$ACL_CAL" view-all none none false true true)
-acl_as_2 "DELETE a private task, private none" "403" DELETE "tasks/$ACL_TASK_PRIV"
+acl_as_2 "DELETE a private task, private none" "404" DELETE "tasks/$ACL_TASK_PRIV"
 
 
 step "S10. Sharing - answering the invitations of the owner"
@@ -3987,14 +3987,15 @@ check_field "(.data.attendees[]? | select(.email == \"$LOGIN_1\") | .status)" "n
 
 
 step "S11. Sharing - the calendar itself"
-info "LOGIN_2 names the shared calendar for itself only; its color and description stay its owner's, and it cannot delete the calendar of LOGIN_1."
+info "LOGIN_2 names and colors the shared calendar for itself only; its description stays its owner's, a change of it refused, and it cannot delete the calendar of LOGIN_1."
 
 CODE=$(acl_share "$ACL_CAL" modify modify modify true true true)
 acl_as_2 "rename the shared calendar (own name)" "200" PATCH "calendars/$ACL_CAL" '{"name": "Agenda of LOGIN_1"}'
 check_field ".data.name" "Agenda of LOGIN_1"
 CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH")
 check_field ".data.name" "ACL Shared"
-acl_as_2 "change the color of the shared calendar" "403" PATCH "calendars/$ACL_CAL" '{"color": "#000000"}'
+acl_as_2 "change the color of the shared calendar (own color)" "200" PATCH "calendars/$ACL_CAL" '{"color": "#000000"}'
+check_field ".data.color" "#000000"
 acl_as_2 "change the description of the shared calendar" "403" PATCH "calendars/$ACL_CAL" '{"description": "taken"}'
 CODE=$(req "$BASE/calendars/$ACL_CAL" -H "$H_AUTH")
 check_field ".data.color" "#10B981"

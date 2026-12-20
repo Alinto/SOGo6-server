@@ -122,8 +122,8 @@ class FakeUserModule:
     def __init__(self, process_setting, user_domain_settings):
         self.renamed = []
 
-    def update_folder_name(self, uid, resource, folder_id, name, owner_key="SUBS"):
-        self.renamed.append((uid, resource, folder_id, name, owner_key))
+    def update_folder_personal_settings(self, uid, resource, folder_id, settings, owner_key="SUBS"):
+        self.renamed.append((uid, resource, folder_id, settings["name"], owner_key))
 
 
 ENTRIES = {

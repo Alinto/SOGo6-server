@@ -49,7 +49,9 @@ from app.module.user.ModuleUserProfile import ModuleUserProfile
 from app.service import sogo_agent, sogo_cache
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.datetime.DateTimeUtils import add_months
-from app.utils.errors import ERROR_CALENDAR_JSON_PARSE_FAILED, ERROR_SHARE_TARGET_USER_NOT_FOUND
+from app.utils.errors import (
+    ERROR_CALENDAR_ACCESS_DENIED, ERROR_CALENDAR_JSON_PARSE_FAILED, ERROR_SHARE_TARGET_USER_NOT_FOUND
+)
 from app.utils.exceptions import RequestException
 from app.utils.strings import get_domain_from_mail, lower_addresses
 from app.auth.User import User
@@ -206,24 +208,30 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
     def update_calendar(self, key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """Update an existing calendar.
 
-        On a calendar shared with the user, ``name`` is the user's own name for it: ModuleUserProfile
-        stores it in folders.CALENDAR.SUBS, the calendar row (seen by its owner and the other
-        subscribers) is not renamed. The other fields still go to the calendar row through ModuleCalendar,
-        which only its owner may write (CalendarPermissions.can_edit_calendar): the row is written first, so
-        that a refused update writes no personal name either.
+        Only the owner changes the calendar row. On a calendar shared with the user, ``name`` and
+        ``color`` are the user's own settings for it: ModuleUserProfile stores them in
+        folders.CALENDAR.SUBS, the calendar row (seen by its owner and the other subscribers) is left
+        untouched (see ModuleCalendar.split_personal_update). Its other fields are its owner's: sent unchanged, as by
+        an edit form sending them all, they are no change; changing one is refused, never ignored. The row is written
+        first, so that a refused update writes no personal setting either.
         """
         try:
             source: CalendarSource = self.module.get_calendar(self.user, key)
-            shared_update, personal_name = self.module.split_personal_update(self.user, source.calendar, body)
+            owner_update, personal = self.module.split_personal_update(self.user, source.calendar, body)
+            owner_fields: dict[str, Any] = {field: value for field, value in body.items() if field not in personal}
+            if source.calendar.user_uid != self.user.uid and (
+                self._calendar_deserializer.deserialize_with_update(source.calendar, owner_fields) != source.calendar
+            ):
+                raise RequestException(error=ERROR_CALENDAR_ACCESS_DENIED)
             updated: CalCalendar = source.calendar
-            if shared_update:
-                merged: CalCalendar = self._calendar_deserializer.deserialize_with_update(source.calendar, shared_update)
+            if owner_update:
+                merged: CalCalendar = self._calendar_deserializer.deserialize_with_update(source.calendar, owner_update)
                 updated = self.module.update_calendar(self.user, key, merged)
-            if personal_name is not None:
-                self.user.profile.folders = self._user_module.update_folder_name(
-                    self.user.uid, "CALENDAR", key, personal_name, owner_key="SUBS",
+            if personal:
+                self.user.profile.folders = self._user_module.update_folder_personal_settings(
+                    self.user.uid, "CALENDAR", key, personal, owner_key="SUBS",
                 )
-            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_name(self.user, updated)))
+            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_settings(self.user, updated)))
         except RequestException as ex:
             logger_api.error("update_calendar failed for user %s key %s: %s", self.user.uid, key, ex)
             return create_api_base_response(None, ex.error)
@@ -232,8 +240,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         """Delete a calendar."""
         try:
             shared_uids: list[str] = self.module.delete_calendar(self.user, key)
-            for shared_uid in shared_uids:
-                self._user_module.remove_folder_key(shared_uid, "CALENDAR", key, owner_key="SUBS")
+            self._remove_folder_subs_keys(shared_uids, key)
             return create_api_base_response(None)
         except RequestException as ex:
             logger_api.error("delete_calendar failed for user %s key %s: %s", self.user.uid, key, ex)
@@ -642,7 +649,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
 
         ModuleCalendar checks the right, ModuleUserProfile owns folders.CALENDAR.SUBS.
         Subscribing requires VIEW and stores ``{"display": true, "name": <calendar name>}``; an existing
-        subscription keeps its display toggle and the user's own name.
+        subscription keeps its display toggle and the user's own name and color.
         Unsubscribing has no access check, so a subscription whose share was revoked can still
         be cleaned up. Neither touches the ACL: a subscription grants nothing.
 
@@ -656,7 +663,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             calendar: CalCalendar = self.module.require_subscribable(self.user, key)
             self._user_module.add_folder_key(self.user.uid, "CALENDAR", key, owner_key="SUBS", keep_existing=True,
                                              value={"display": True, "name": calendar.name})
-            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_name(self.user, calendar)))
+            return create_api_base_response(self._calendar_serializer.serialize(self.module.with_personal_settings(self.user, calendar)))
         except RequestException as ex:
             logger_api.error("set_calendar_subscription failed for user %s key %s: %s", self.user.uid, key, ex)
             return create_api_base_response(None, ex.error)
@@ -1035,10 +1042,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             entries: list[AclEntry] = self.module.put_calendar_share(self.user, key, users)
             new_uids: set[str] = {u["uid"] for u in users}
             self._grant_folder_subs_keys(users, key)
-            for revoked_uid in previous_uids - new_uids:
-                if revoked_uid == cs.ANYONE_TO_USER:
-                    continue
-                self._user_module.remove_folder_key(revoked_uid, "CALENDAR", key, owner_key="SUBS")
+            self._remove_folder_subs_keys(previous_uids - new_uids, key)
             return create_api_base_response(self._serialize_share_entries(entries))
         except RequestException as ex:
             logger_api.error("put_calendar_share failed for user %s key %s: %s", self.user.uid, key, ex)
@@ -1121,6 +1125,20 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         for target_uid in targets:
             self._user_module.add_folder_key(target_uid, "CALENDAR", key, owner_key="SUBS", keep_existing=True,
                                              value={"display": True, "name": name})
+
+    def _remove_folder_subs_keys(self, uids: Iterable[str], key: str) -> None:
+        """Unsubscribe the given users from a calendar they lost access to (folders.CALENDAR.SUBS).
+
+        Best-effort: the share is already gone, and a subscription without its share grants nothing.
+        The "anyone" pseudo-user has no folders, and a user who never logged in has no profile yet.
+        """
+        for uid in uids:
+            if uid == cs.ANYONE_TO_USER:
+                continue
+            try:
+                self._user_module.remove_folder_key(uid, "CALENDAR", key, owner_key="SUBS")
+            except RequestException as ex:
+                logger_api.warning("Could not unsubscribe user %s from calendar %s: %s", uid, key, ex)
 
     def _serialize_share_entries(self, entries: list[AclEntry]) -> list[dict[str, Any]]:
         """Resolve each ACL entry's to_user into the API's CalendarShareUserSchema shape.

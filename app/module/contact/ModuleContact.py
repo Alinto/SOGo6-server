@@ -123,18 +123,20 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         return replace(book, name=personal_name) if personal_name else book
 
     @staticmethod
-    def split_personal_update(user: User, book: CardAddressBook, update: dict) -> tuple[dict, str | None]:
-        """Split an address book update into what is written on the book and the user's own name for it.
+    def split_personal_update(user: User, book: CardAddressBook, update: dict) -> tuple[dict, dict]:
+        """Split an address book update into what is written on the book and the user's own settings for it.
 
-        On a book shared with user, ``name`` is personal (stored in folders.ADDRESSBOOKS.SUBS by the
-        user profile module), so it is taken out of the update. The owner's update is returned as is.
+        The owner's update is returned as is, with no personal settings. On a book shared with user,
+        the book row belongs to its owner: ``name`` becomes the user's own name (stored in
+        folders.ADDRESSBOOKS.SUBS by the user profile module) and every other field is dropped, so a
+        client sending its whole edit form still renames a shared book for its user only.
 
-        :return: the update for the address book row, and the personal name (None when there is none).
+        :return: the update for the address book row (always empty for a sharee), and the personal
+            settings (``{"name": ...}`` or empty).
         """
-        if book.user_uid == user.uid or "name" not in update:
-            return update, None
-        shared_update: dict = {field: value for field, value in update.items() if field != "name"}
-        return shared_update, update["name"]
+        if book.user_uid == user.uid:
+            return update, {}
+        return {}, {"name": update["name"]} if "name" in update else {}
 
     def get_all_addressbooks(
         self, user: User, user_sources: dict[str, UserSourceSettingsObj] | None = None,

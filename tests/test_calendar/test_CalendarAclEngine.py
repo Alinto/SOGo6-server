@@ -633,3 +633,21 @@ def test_discovery_reads_the_share():
     assert engine.get_keys_shared_with("bob@test") == ["k1"]
     assert engine.get_keys_shared_with_anyone_in_domain("test") == ["k2"]
     assert engine.is_shared_with("bob@test", "owner@test", "k1") is False
+
+
+# ========== event-level checks use the event's visibility class ==========
+
+def test_check_permission_with_event_uses_event_class_not_best_class():
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.MODIFY, private=CalendarShareLevel.VIEW_ALL)
+    engine.check_permission(perms, CalendarPermissionAction.MODIFY, event=_make_event(EventVisibility.PUBLIC))
+    with pytest.raises(RequestException):
+        engine.check_permission(perms, CalendarPermissionAction.MODIFY, event=_make_event(EventVisibility.PRIVATE))
+    with pytest.raises(RequestException):
+        engine.check_permission(perms, CalendarPermissionAction.RESPOND, event=_make_event(EventVisibility.PRIVATE))
+
+
+def test_check_permission_without_event_keeps_best_class():
+    engine = CalendarAclEngine(share=_no_share())
+    perms = _perms(public=CalendarShareLevel.NONE, private=CalendarShareLevel.MODIFY)
+    engine.check_permission(perms, CalendarPermissionAction.MODIFY)

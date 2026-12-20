@@ -159,7 +159,7 @@ def test_request_exception_returns_error_envelope():
 def _shared_book(inter, name="Owner name"):
     book = CardAddressBook(user_uid="bob@example.com", name=name, key="k", source_type=CardSourceType.LOCAL)
     inter.module.get_addressbook.return_value.addressbook = book
-    inter._user_module.update_folder_name.return_value = {
+    inter._user_module.update_folder_personal_settings.return_value = {
         "ADDRESSBOOKS": {"SUBS": {"k": {"display": True, "name": "Mine"}}},
     }
     return book
@@ -185,25 +185,38 @@ def test_update_addressbook_shared_name_only_writes_folders_not_book():
     response, _ = inter.update_addressbook("k", {"name": "Mine"})
     assert response["error_code"] == "S000000"
     assert response["data"]["name"] == "Mine"
-    inter._user_module.update_folder_name.assert_called_once_with(
-        "alice@example.com", "ADDRESSBOOKS", "k", "Mine", owner_key="SUBS")
+    inter._user_module.update_folder_personal_settings.assert_called_once_with(
+        "alice@example.com", "ADDRESSBOOKS", "k", {"name": "Mine"}, owner_key="SUBS")
     inter.module.update_addressbook.assert_not_called()
 
 
-def test_update_addressbook_shared_other_fields_refused_before_renaming():
+def test_update_addressbook_shared_other_fields_ignored_name_still_personal():
+    # An edit form sends the description as read: the owner's, no change
     inter = _build_interface(subs={"k": {"display": True, "name": "Owner name"}})
     _shared_book(inter)
-    inter.module.update_addressbook.side_effect = RequestException(error=err.ERROR_CONTACT_ACCESS_DENIED)
-    response, _ = inter.update_addressbook("k", {"name": "Mine", "description": "x"})
+    response, _ = inter.update_addressbook("k", {"name": "Mine", "description": None})
+    assert response["error_code"] == "S000000"
+    assert response["data"]["name"] == "Mine"
+    inter._user_module.update_folder_personal_settings.assert_called_once_with(
+        "alice@example.com", "ADDRESSBOOKS", "k", {"name": "Mine"}, owner_key="SUBS")
+    inter.module.update_addressbook.assert_not_called()
+
+
+def test_update_addressbook_shared_owner_field_changed_is_refused():
+    """The description of the owner changed by the user it shares the book with is refused, never ignored: nothing is
+    written, its own name included."""
+    inter = _build_interface(subs={"k": {"display": True, "name": "Owner name"}})
+    _shared_book(inter)
+    response, _ = inter.update_addressbook("k", {"name": "Mine", "description": "taken"})
     assert response["error_code"] == err.ERROR_CONTACT_ACCESS_DENIED.c
-    assert inter.module.update_addressbook.call_args.args[2] == {"description": "x"}
-    inter._user_module.update_folder_name.assert_not_called()
+    inter.module.update_addressbook.assert_not_called()
+    inter._user_module.update_folder_personal_settings.assert_not_called()
 
 
 def test_update_addressbook_shared_not_subscribed_returns_folder_error():
     inter = _build_interface()
     _shared_book(inter)
-    inter._user_module.update_folder_name.side_effect = RequestException(error=err.ERROR_FOLDER_KEY_NOT_FOUND)
+    inter._user_module.update_folder_personal_settings.side_effect = RequestException(error=err.ERROR_FOLDER_KEY_NOT_FOUND)
     response, _ = inter.update_addressbook("k", {"name": "Mine"})
     assert response["error_code"] == err.ERROR_FOLDER_KEY_NOT_FOUND.c
 

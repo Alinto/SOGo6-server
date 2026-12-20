@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
@@ -33,6 +34,7 @@ from app.service import sogo_agent, sogo_cache
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.db.Condition import Order
 from app.utils.errors import (
+    ERROR_CONTACT_ACCESS_DENIED,
     ERROR_CONTACT_EXPORT_FORMAT_UNSUPPORTED,
     ERROR_CONTACT_JSON_PARSE_FAILED,
     ERROR_SHARE_TARGET_USER_NOT_FOUND,
@@ -141,18 +143,25 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
     def update_addressbook(self, key: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """Apply partial updates to an address book (mutable fields only).
 
-        On a book shared with the user, ``name`` is the user's own name for it: ModuleUserProfile
-        stores it in folders.ADDRESSBOOKS.SUBS, the book row (seen by its owner and the other
-        subscribers) is not renamed. Any other field stays owner-only (ModuleContact refuses it).
+        Only the owner changes the book row. On a book shared with the user, ``name`` is the user's
+        own name for it: ModuleUserProfile stores it in folders.ADDRESSBOOKS.SUBS, the book row (seen
+        by its owner and the other subscribers) is not renamed (see ModuleContact.split_personal_update). Its other
+        fields are its owner's: sent unchanged, as by an edit form sending them all, they are no change; changing one
+        is refused, never ignored, before anything is written.
         """
         try:
             book: CardAddressBook = self.module.get_addressbook(self.user, key).addressbook
-            shared_update, personal_name = self.module.split_personal_update(self.user, book, body)
-            if shared_update:
-                book = self.module.update_addressbook(self.user, key, shared_update)
-            if personal_name is not None:
-                self.user.profile.folders = self._user_module.update_folder_name(
-                    self.user.uid, "ADDRESSBOOKS", key, personal_name, owner_key="SUBS",
+            owner_update, personal = self.module.split_personal_update(self.user, book, body)
+            if book.user_uid != self.user.uid:
+                compared: CardAddressBook = dataclasses.replace(book)
+                compared.apply_update({field: value for field, value in body.items() if field not in personal})
+                if compared != book:
+                    raise RequestException(error=ERROR_CONTACT_ACCESS_DENIED)
+            if owner_update:
+                book = self.module.update_addressbook(self.user, key, owner_update)
+            if personal:
+                self.user.profile.folders = self._user_module.update_folder_personal_settings(
+                    self.user.uid, "ADDRESSBOOKS", key, personal, owner_key="SUBS",
                 )
             return create_api_base_response(self._addressbook_serializer.serialize(self.module.with_personal_name(self.user, book)))
         except RequestException as ex:
@@ -163,8 +172,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
         """Delete an address book and all its contacts."""
         try:
             shared_uids: list[str] = self.module.delete_addressbook(self.user, key)
-            for shared_uid in shared_uids:
-                self._user_module.remove_folder_key(shared_uid, "ADDRESSBOOKS", key, owner_key="SUBS")
+            self._remove_folder_subs_keys(shared_uids, key)
             return create_api_base_response(None)
         except RequestException as ex:
             logger_api.error("delete_addressbook failed for user %s key %s: %s", self.user.uid, key, ex)
@@ -298,10 +306,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             entries: list[AclEntry] = self.module.put_addressbook_share(self.user, key, users)
             new_uids: set[str] = {u["uid"] for u in users}
             self._grant_folder_subs_keys(users, key)
-            for revoked_uid in previous_uids - new_uids:
-                if revoked_uid == cs.ANYONE_TO_USER:
-                    continue
-                self._user_module.remove_folder_key(revoked_uid, "ADDRESSBOOKS", key, owner_key="SUBS")
+            self._remove_folder_subs_keys(previous_uids - new_uids, key)
             return create_api_base_response(self._serialize_share_entries(entries))
         except RequestException as ex:
             logger_api.error("put_addressbook_share failed for user %s key %s: %s", self.user.uid, key, ex)
@@ -383,6 +388,20 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
         for target_uid in targets:
             self._user_module.add_folder_key(target_uid, "ADDRESSBOOKS", key, owner_key="SUBS", keep_existing=True,
                                              value={"display": True, "name": name})
+
+    def _remove_folder_subs_keys(self, uids: Iterable[str], key: str) -> None:
+        """Unsubscribe the given users from an address book they lost access to (folders.ADDRESSBOOKS.SUBS).
+
+        Best-effort: the share is already gone, and a subscription without its share grants nothing.
+        The "anyone" pseudo-user has no folders, and a user who never logged in has no profile yet.
+        """
+        for uid in uids:
+            if uid == cs.ANYONE_TO_USER:
+                continue
+            try:
+                self._user_module.remove_folder_key(uid, "ADDRESSBOOKS", key, owner_key="SUBS")
+            except RequestException as ex:
+                logger_api.warning("Could not unsubscribe user %s from address book %s: %s", uid, key, ex)
 
     def _serialize_share_entries(self, entries: list[AclEntry]) -> list[dict[str, Any]]:
         """Resolve each ACL entry's to_user into the API's ContactShareUserSchema shape.

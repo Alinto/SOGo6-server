@@ -189,11 +189,11 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
         if refused:
             raise DavPropertyException(refused=refused)
         if updated.name != book.name:
-            self._user_module.update_folder_name(
+            self._user_module.update_folder_personal_settings(
                 uid=self.user.uid,
                 resource="ADDRESSBOOKS",
                 folder_id=book.require_key,
-                name=updated.name,
+                settings={"name": updated.name},
                 owner_key="SUBS",
             )
 

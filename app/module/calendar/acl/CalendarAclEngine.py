@@ -161,9 +161,9 @@ class CalendarAclEngine:
                          event: CalEvent | None = None, calendar_user: CalendarUser | None = None) -> None:
         """Raise ERROR_CALENDAR_ACCESS_DENIED if the action is not allowed.
 
-        VIEW is allowed if ANY visibility class has a sufficient level. RESPOND and MODIFY need the level on the class
-        of ``event``, on any class without one: an event the user sees masked is never answered nor written over.
-        CREATE, DELETE and EDIT_CALENDAR check their calendar-wide flag; CREATE and DELETE also need the class of
+        VIEW, RESPOND and MODIFY need the level on the class of ``event`` (an event-level action), the best level of
+        any class without one (a calendar-level action): an event the user sees masked is never answered nor written
+        over. CREATE, DELETE and EDIT_CALENDAR check their calendar-wide flag; CREATE and DELETE also need the class of
         ``event`` seen whole (VIEW_ALL): the user creates no event it would see masked, and deletes none it sees so.
 
         MODIFY_IF_ORG is conditional: it satisfies a MODIFY check only when ``event`` and
@@ -177,7 +177,7 @@ class CalendarAclEngine:
         if permissions is None:
             raise BugException("check_permission called before permissions were resolved")
         if action == CalendarPermissionAction.VIEW:
-            if not self._any_level_at_least(permissions, CalendarShareLevel.VIEW_DATETIME):
+            if not self._level_at_least(permissions, CalendarShareLevel.VIEW_DATETIME, event):
                 raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
         elif action == CalendarPermissionAction.RESPOND:
             if not self._level_at_least(permissions, CalendarShareLevel.RESPOND, event):
@@ -188,7 +188,7 @@ class CalendarAclEngine:
             # organizer; without that context (calendar-level checks) it is never enough.
             has_conditional_modify: bool = (
                 event is not None and calendar_user is not None
-                and permissions.level_for_visibility(event.visibility) >= CalendarShareLevel.MODIFY_IF_ORG
+                and self._level_at_least(permissions, CalendarShareLevel.MODIFY_IF_ORG, event)
                 and event.is_organized_by(calendar_user.user.mail)
             )
             if not has_full_modify and not has_conditional_modify:
@@ -228,6 +228,7 @@ class CalendarAclEngine:
 
     def sanitize_listing(
         self, calendar_user: CalendarUser, items: list[CalEvent], calendars: dict[str, CalCalendar],
+        drop_masked: bool = False,
     ) -> list[CalEvent]:
         """Apply per-calendar ACL masking to a flat, order-preserving list of events or tasks.
 
@@ -235,6 +236,9 @@ class CalendarAclEngine:
         masking entries the acting user may only partially see (a shared calendar granting
         VIEW_DATETIME only, etc.). Items whose calendar is not in ``calendars`` are passed through
         unchanged. Input order is preserved (sanitize is applied per item).
+
+        With ``drop_masked``, entries that would be masked are left out instead: a text search
+        matches the hidden fields, so returning a masked match would reveal what they contain.
         """
         if not items:
             return items
@@ -252,7 +256,10 @@ class CalendarAclEngine:
                     else CalendarUser(user=calendar_user.user, owner=User(uid=calendar.user_uid))
                 )
                 permissions_cache[calendar_key] = self.get_permissions(calendar, owner_calendar_user)
-            result.extend(self.sanitize_events([item], permissions_cache[calendar_key]))
+            permissions: CalendarPermissions = permissions_cache[calendar_key]
+            if drop_masked and permissions.level_for_visibility(item.visibility) == CalendarShareLevel.VIEW_DATETIME:
+                continue
+            result.extend(self.sanitize_events([item], permissions))
         return result
 
     @staticmethod

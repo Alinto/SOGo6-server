@@ -243,3 +243,40 @@ def test_post_share_grants_full_rights_and_honours_subscribe():
                                         "rights": _NO_VIEW_RIGHTS, "subscribe": True}])
     inter.module.grant_addressbook_share.assert_called_once_with(inter.user, "k", ["carol@example.com"])
     assert _subs_added(inter) == [("carol@example.com", "ADDRESSBOOKS", "k")]
+
+
+# ========== losing a share unsubscribes, best-effort ==========
+
+def _interface_with_profiles(*uids):
+    """Interface where only the given users have a profile, as remove_folder_key requires one."""
+    inter = object.__new__(InterfaceApiContactContact)
+    inter.user = MagicMock(uid="owner@example.com")
+    inter.module = MagicMock()
+    inter._user_module = MagicMock()
+    removed = []
+
+    def _remove(uid, *_args, **_kwargs):
+        if uid not in uids:
+            raise RequestException(error=err.ERROR_USER_PROFILE_NOT_FOUND)
+        removed.append(uid)
+
+    inter._user_module.remove_folder_key.side_effect = _remove
+    return inter, removed
+
+
+def test_delete_addressbook_shared_with_anyone_or_unknown_profile_succeeds():
+    inter, removed = _interface_with_profiles("bob@example.com")
+    inter.module.delete_addressbook.return_value = ["<default>", "never-logged@example.com", "bob@example.com"]
+    _, status = inter.delete_addressbook("key")
+    assert status == 200
+    assert removed == ["bob@example.com"]
+    assert "<default>" not in [call.args[0] for call in inter._user_module.remove_folder_key.call_args_list]
+
+
+def test_put_addressbook_share_revoking_unknown_profile_succeeds():
+    inter, removed = _interface_with_profiles("bob@example.com")
+    inter.module.get_addressbook_share.return_value = [MagicMock(to_user="never-logged@example.com"), MagicMock(to_user="bob@example.com")]
+    inter.module.put_addressbook_share.return_value = []
+    _, status = inter.put_addressbook_share("key", [])
+    assert status == 200
+    assert removed == ["bob@example.com"]

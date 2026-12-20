@@ -99,7 +99,7 @@ class CalendarSources:
     def get_all(self, user_uid: str) -> list[CalendarSource]:
         """Return a source for every calendar owned by, or shared with, user_uid.
 
-        This is the access-resolution set (event lookup by key, iMIP, ACL masking): it ignores
+        This is the access-resolution set (event lookup by key, ACL masking): it ignores
         subscriptions. Listings shown to the user go through :meth:`get_listed` instead.
         """
         owned: list[CalendarSource] = self.get_all_owned(user_uid)
@@ -135,12 +135,15 @@ class CalendarSources:
         return self.get(cal) if cal is not None else None
 
     def find_by_uid(self, user_uid: str, uid: str) -> tuple[CalendarSource, CalEvent] | None:
-        """Find a master event by RFC 5545 UID across all calendars of user_uid.
+        """Find a master event by RFC 5545 UID across the calendars owned by user_uid.
+
+        Calendars shared with the user are left out: the same invitation sent to both the user and the
+        owner of such a calendar must reach the user's own copy, never the owner's.
 
         Returns (source, event) for the first calendar containing a master row with that UID,
         or None if no such event exists.
         """
-        for source in self.get_all(user_uid):
+        for source in self.get_all_owned(user_uid):
             event: CalEvent | None = source.get_master_event_by_uid(uid)
             if event is not None:
                 return source, event
@@ -496,9 +499,9 @@ class CalendarSources:
         return not SCHEDULE_AGENT_DO_NOT_CREATE_EVENT or attendee.schedule_agent == ScheduleAgent.SERVER
 
     def _resolve_attendee_source(self, attendee_email: str) -> CalendarSource | None:
-        """Return the default writable calendar source for an attendee, or None if external."""
+        """Return the default writable calendar source owned by an attendee, or None if external."""
         source: CalendarSource | None = self.get_default(attendee_email)
         if source is None:
-            writable: list[CalendarSource] = [s for s in self.get_all(attendee_email) if s.is_writable()]
+            writable: list[CalendarSource] = [s for s in self.get_all_owned(attendee_email) if s.is_writable()]
             source = writable[0] if writable else None
         return source

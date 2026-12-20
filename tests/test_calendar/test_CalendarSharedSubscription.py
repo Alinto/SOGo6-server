@@ -222,19 +222,37 @@ def test_get_displayed_calendar_uses_personal_name():
     assert calendar.name == "My A"
 
 
-def test_split_personal_update_owner_keeps_name():
-    update = {"name": "New", "color": "#FFFFFF"}
-    assert ModuleCalendar.split_personal_update(_user(), _cal("mine", _ME), update) == (update, None)
+def test_get_displayed_calendar_uses_personal_color():
+    sources = _build_sources(by_key={"a": _cal("a")}, direct=[_entry("a")])
+    calendar = _build_module(sources).get_displayed_calendar(_user(subs={"a": {"display": True, "color": "#FF0000"}}), "a")
+    assert calendar.color == "#FF0000"
+    assert calendar.name == "a"
 
 
-def test_split_personal_update_shared_takes_name_out():
+def test_with_personal_settings_owner_ignores_subs():
+    user = _user(subs={"mine": {"display": True, "name": "Other", "color": "#FF0000"}})
+    calendar = _cal("mine", _ME)
+    assert ModuleCalendar.with_personal_settings(user, calendar) is calendar
+
+
+def test_split_personal_update_owner_keeps_everything():
+    update = {"name": "New", "color": "#FFFFFF", "description": "d"}
+    assert ModuleCalendar.split_personal_update(_user(), _cal("mine", _ME), update) == (update, {})
+
+
+def test_split_personal_update_shared_keeps_name_and_color_personal():
     update = {"name": "New", "color": "#FFFFFF"}
-    assert ModuleCalendar.split_personal_update(_user(), _cal("a"), update) == ({"color": "#FFFFFF"}, "New")
+    assert ModuleCalendar.split_personal_update(_user(), _cal("a"), update) == ({}, {"name": "New", "color": "#FFFFFF"})
     assert update == {"name": "New", "color": "#FFFFFF"}
 
 
-def test_split_personal_update_shared_without_name():
-    assert ModuleCalendar.split_personal_update(_user(), _cal("a"), {"color": "#FFFFFF"}) == ({"color": "#FFFFFF"}, None)
+def test_split_personal_update_shared_drops_owner_fields():
+    update = {"name": "New", "description": "d", "timezone": "Europe/Paris", "is_default": True}
+    assert ModuleCalendar.split_personal_update(_user(), _cal("a"), update) == ({}, {"name": "New"})
+
+
+def test_split_personal_update_shared_without_personal_field():
+    assert ModuleCalendar.split_personal_update(_user(), _cal("a"), {"description": "d"}) == ({}, {})
 
 
 def test_get_shared_calendars_lists_visible_shares_with_permissions():

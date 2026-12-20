@@ -238,8 +238,8 @@ class FakeUserProfile:
     def get_user_profile(self, user):
         self.profiles.append(user.uid)
 
-    def update_folder_name(self, uid, resource, folder_id, name, owner_key="SUBS"):
-        self.renamed = (uid, resource, folder_id, name, owner_key)
+    def update_folder_personal_settings(self, uid, resource, folder_id, settings, owner_key="SUBS"):
+        self.renamed = (uid, resource, folder_id, settings["name"], owner_key)
         return {}
 
     def get_partial_user_preferences(self, uid, part):

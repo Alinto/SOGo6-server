@@ -43,7 +43,7 @@ class InterfaceUserPreferences:
 
     def get_user_folders(self) -> tuple[dict, int]:
         """
-        Get the user's folders (calendars and addressbooks), without the personal names of the entries
+        Get the user's folders (calendars and addressbooks), without the personal settings (name, color) of the entries
 
         :return: Tuple containing response dict and HTTP status code
         :rtype: tuple[dict, int]
@@ -53,7 +53,7 @@ class InterfaceUserPreferences:
         except RequestException as ex:
             return create_api_base_response(None, ex.error)
 
-        return create_api_base_response(ModuleUserProfile.strip_folders_names(folders))
+        return create_api_base_response(ModuleUserProfile.strip_folders_personal_settings(folders))
 
     def update_folders_display(self, patch: dict) -> tuple[dict, int]:
         """
@@ -61,7 +61,7 @@ class InterfaceUserPreferences:
 
         :param patch: Folders entries to update, same format as the GET response
         :type patch: dict
-        :return: Tuple containing response dict (folders without personal names) and HTTP status code
+        :return: Tuple containing response dict (folders without personal settings) and HTTP status code
         :rtype: tuple[dict, int]
         """
         try:
@@ -69,7 +69,7 @@ class InterfaceUserPreferences:
         except RequestException as ex:
             return create_api_base_response(None, ex.error)
 
-        return create_api_base_response(ModuleUserProfile.strip_folders_names(folders))
+        return create_api_base_response(ModuleUserProfile.strip_folders_personal_settings(folders))
 
     def get_partial_preferences(self, subparent:str) -> tuple[dict, int]:
         """Get partial user preferences for a specific subparent
