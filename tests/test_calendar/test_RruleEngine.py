@@ -325,6 +325,26 @@ def test_hourly(engine):
     assert result[3].date_start == _dt(2026, 1, 5, 12)
 
 
+def test_secondly_candidates_bounded(engine):
+    # Once an hour, but every second is a candidate: no more candidates than an hourly series over the window
+    dtstart = datetime(2026, 1, 5, 0, 0, 0, tzinfo=_UTC)
+    master = _master(
+        dtstart, dtstart + timedelta(minutes=10),
+        rule=_rule(RecurrenceFrequency.SECONDLY, by_minute=[0], by_second=[0]),
+    )
+    result = engine.expand(master, dtstart, dtstart + timedelta(days=3))
+    assert result[-1].date_start < dtstart + timedelta(days=2)
+
+
+def test_hourly_large_interval(engine):
+    master = _master(
+        _dt(2026, 1, 5, 9), _dt(2026, 1, 5, 10),
+        rule=_rule(RecurrenceFrequency.HOURLY, interval=300000),
+    )
+    result = engine.expand(master, _dt(2026, 1, 1), _dt(2026, 12, 31))
+    assert [occurrence.date_start for occurrence in result] == [_dt(2026, 1, 5, 9)]
+
+
 # BYYEARDAY
 
 def test_byyearday_positive(engine):

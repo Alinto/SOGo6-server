@@ -344,7 +344,9 @@ class ImipProcessor:
         try:
             # Strip the reminders of the organizer before inserting its copy, which keeps its TRANSP until the
             # attendee changes it
-            attendee_event: CalEvent = dataclasses.replace(event, reminders=[])
+            attendee_event: CalEvent = dataclasses.replace(
+                event, reminders=[], calendar_key=default_source.calendar.key
+            )
             return default_source.insert_event(attendee_event)
         except RequestException:
             raise

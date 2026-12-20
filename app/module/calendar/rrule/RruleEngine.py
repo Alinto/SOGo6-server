@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 # Cap to avoid runaway expansion (daily occurrences over the maximum expansion window)
 _MAX_OCCURRENCES: int = 365 * MAX_RRULE_EXPANSION_YEARS
+# Candidates a sub-daily series examines, matching or not: an hourly series over the maximum expansion window
+_MAX_SUB_DAILY_CANDIDATES: int = 24 * _MAX_OCCURRENCES
 # A series stops at the end of the last day of the calendar, the 31/12/9999 at 23:59:59 (see CalEvent.normalize_all_day)
 _LAST_DATE: datetime = datetime(MAXYEAR, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
 
@@ -193,12 +195,19 @@ class RruleEngine:
         RFC 5545 §3.3.10 - SECONDLY, MINUTELY, HOURLY frequencies.
         BY* rules (BYDAY, BYMONTH, BYMONTHDAY, BYYEARDAY, BYWEEKNO,
         BYHOUR, BYMINUTE, BYSECOND) act as filters on the generated set.
+        Every candidate is examined, so a filter that never matches would walk the whole window second by second:
+        their number is bounded (_MAX_SUB_DAILY_CANDIDATES), a minutely or secondly series stopping earlier.
         """
         dates: list[datetime] = []
         current: datetime | None = dtstart
         target_days: set[int] | None = self._parse_byday_names(rule.by_day) if rule.by_day else None
+        examined: int = 0
 
-        while current is not None and current <= until and len(dates) < _MAX_OCCURRENCES:
+        while (
+            current is not None and current <= until and len(dates) < _MAX_OCCURRENCES
+            and examined < _MAX_SUB_DAILY_CANDIDATES
+        ):
+            examined += 1
             passes: bool = True
             if target_days is not None and current.weekday() not in target_days:
                 passes = False

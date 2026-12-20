@@ -87,12 +87,21 @@ def test_emit_then_parse_round_trip():
     assert parsed.param_values("type") == ["work"] and parsed.first_param("pref") == "1"
 
 
+def test_emit_drops_line_breaks():
+    cl = ContentLine(name="EMAIL", value="a@x.com\r\nEND:VCARD\nUID:v", params={"TYPE": ["work\r\nX"]})
+    assert FormatEngineVcard.emit_line(cl) == "EMAIL;TYPE=workX:a@x.comEND:VCARDUID:v"
+
+
 # ========== escaping ==========
 
 def test_escape_unescape_round_trip():
     raw = "a,b;c\nd\\e"
     assert FormatEngineVcard.escape_text(raw) == "a\\,b\\;c\\nd\\\\e"
     assert FormatEngineVcard.unescape_text(FormatEngineVcard.escape_text(raw)) == raw
+
+
+def test_escape_carriage_return_as_newline():
+    assert FormatEngineVcard.escape_text("a\rb\r\nc") == "a\\nb\\nc"
 
 
 # ========== structured / multi value ==========

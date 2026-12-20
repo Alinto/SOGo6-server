@@ -1,6 +1,7 @@
 """Unit tests for the vCard 3.0 / 4.0 contact serializers and deserializers."""
 from datetime import date
 
+from app.module.contact.format.vcard.FormatEngineVcard import FormatEngineVcard
 from app.module.contact.model.CardAddress import CardAddress
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardEmail import CardEmail
@@ -125,6 +126,18 @@ def test_vcard3_keeps_extended_date_and_bare_uid():
     text = CardContactSerializerVcard3().serialize(contact)
     assert "BDAY:1985-04-15" in text            # 3.0 ISO extended date form
     assert "UID:abc-123" in text
+
+
+def test_line_breaks_in_values_stay_in_one_card():
+    injected = "\r\nEND:VCARD\r\nBEGIN:VCARD\r\nUID:victim"
+    contact = CardContact(
+        uid="abc-123", display_name="Bob\rEND:VCARD\rBEGIN:VCARD\rUID:victim",
+        emails=[CardEmail(value="a@b.c" + injected)], extra_properties={"X-A" + injected: "v"},
+    )
+    for serializer in (CardContactSerializerVcard3(), CardContactSerializerVcard4()):
+        text = serializer.serialize(contact)
+        assert len(FormatEngineVcard.split_items(text)) == 1
+        assert "\nUID:victim" not in text
 
 
 def test_reader_accepts_foreign_type_pref_encoding():

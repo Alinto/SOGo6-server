@@ -72,8 +72,11 @@ class FormatEngineVcard(FormatEngine):
 
     @classmethod
     def emit_line(cls, content_line: ContentLine) -> str:
-        """Render a ContentLine to a folded vCard line. Parameter values are quoted when needed."""
-        return cls.fold(f"{cls.head(content_line)}:{content_line.value}")
+        """Render a ContentLine to a folded vCard line. Parameter values are quoted when needed. A line break left in
+        the line would end it and start another one: it is dropped, a TEXT value having its own escaped
+        (escape_text)."""
+        line: str = f"{cls.head(content_line)}:{content_line.value}"
+        return cls.fold(line.replace("\r", "").replace("\n", ""))
 
     @classmethod
     def head(cls, content_line: ContentLine) -> str:
@@ -90,8 +93,8 @@ class FormatEngineVcard(FormatEngine):
     #
     @staticmethod
     def escape_text(value: str) -> str:
-        """Escape a TEXT value: backslash, newline, comma and semicolon (RFC 6350 §3.4)."""
-        return (value.replace("\\", "\\\\").replace("\n", "\\n")
+        """Escape a TEXT value: backslash, newline (CRLF, CR or LF), comma and semicolon (RFC 6350 §3.4)."""
+        return (value.replace("\\", "\\\\").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
                 .replace(",", "\\,").replace(";", "\\;"))
 
     @staticmethod

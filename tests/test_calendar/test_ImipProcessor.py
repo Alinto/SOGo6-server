@@ -582,6 +582,18 @@ def test_request_inserts_new_event():
     assert result.uid == "evt@example.com"
 
 
+def test_request_inserts_new_event_in_default_calendar():
+    source = _make_source(key="default-key", events=[], user_uid="attendee@example.com")
+    module = _build_module({"default-key": source}, default_key="default-key")
+
+    event = _make_event(organizer=_organizer(), attendees=[_attendee()])
+    raw = _build_imip_bytes(event, "REQUEST")
+
+    module.process_imip_request(_fake_user("attendee@example.com"), raw, "organizer@example.com")
+
+    assert source.inserted[0].calendar_key == "default-key"
+
+
 def test_request_updates_existing_event():
     existing = _make_event(title="Old Title", sequence=1, organizer=_organizer())
     source = _make_source(events=[existing], user_uid="attendee@example.com")
