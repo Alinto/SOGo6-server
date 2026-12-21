@@ -184,6 +184,29 @@ class FullTextCondition(Condition):
         return re.findall(r"\w+", self.query)
 
 
+class JsonArrayContainsAnyCondition(Condition):
+    """Match a row whose JSON array holds at least one of the given values.
+
+    The array is the JSON column param_name itself, or its top-level key json_key when the column
+    is a JSON object (e.g. contact_data -> categories). The match is exact, or without case when
+    ignore_case is set (both sides lowered by the database). Rendered per dialect: ?| on the jsonb
+    value, or lower() of its elements (PostgreSQL); JSON_CONTAINS for each value joined with OR, or
+    LOWER() of the JSON_TABLE rows (MariaDB). A row without the key, or an empty list of values,
+    matches nothing.
+    """
+    def __init__(self, param_name: str, values: list[str], json_key: str | None = None, ignore_case: bool = False):
+        super().__init__()
+        self.param_name = param_name
+        self.values = list(values)
+        self.json_key = json_key
+        self.ignore_case = ignore_case
+
+    def __repr__(self) -> str:
+        target = f"{self.param_name}.{self.json_key}" if self.json_key else self.param_name
+        operator = "ANY ICASE" if self.ignore_case else "ANY"
+        return f"{self.__class__.__name__}({target} {operator} {self.values})"
+
+
 class JoinClause:
     """Describes an INNER JOIN between two tables.
 

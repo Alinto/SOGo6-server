@@ -20,7 +20,7 @@ from app.manager.db.ClientMySQL import (
 )
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
-from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
+from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause, JsonArrayContainsAnyCondition
 from app.utils.db.Table import Table, Column, Index
 
 
@@ -184,6 +184,45 @@ def test_condition_to_query_fulltext_injection():
     sql, params = condition_to_query(FullTextCondition("search_vector", "!!! ;; ()"))
     assert sql == "1 = 0"
     assert params == []
+
+
+def test_condition_to_query_json_array_contains_any():
+    """Each label is one JSON_CONTAINS on the key, joined with OR, the value bound as JSON."""
+    sql, params = condition_to_query(JsonArrayContainsAnyCondition("contact_data", ["CONTACT_FRIEND", "Pe\"rso"], json_key="categories"))
+    assert sql == ("(JSON_CONTAINS(`contact_data`, %s, '$.categories') OR "
+                   "JSON_CONTAINS(`contact_data`, %s, '$.categories'))")
+    assert params == ['"CONTACT_FRIEND"', '"Pe\\"rso"']
+
+    # On a JSON array column, no path
+    sql, params = condition_to_query(JsonArrayContainsAnyCondition("categories", ["A"]))
+    assert sql == "(JSON_CONTAINS(`categories`, %s))"
+    assert params == ['"A"']
+
+    # Nothing to match: always false, nothing bound
+    assert condition_to_query(JsonArrayContainsAnyCondition("contact_data", [], json_key="categories")) == ("1 = 0", [])
+
+    # The key is written in the JSON path: only a plain name is accepted
+    with pytest.raises(BugException):
+        condition_to_query(JsonArrayContainsAnyCondition("contact_data", ["A"], json_key="x') OR 1=1 --"))
+
+
+def test_condition_to_query_json_array_contains_any_ignore_case():
+    """Without case: LOWER() of the JSON_TABLE rows against LOWER() of each value, bound as plain text."""
+    sql, params = condition_to_query(JsonArrayContainsAnyCondition(
+        "contact_data", ["CONTACT_FRIEND", "Été"], json_key="categories", ignore_case=True))
+    assert sql == ("EXISTS (SELECT 1 FROM JSON_TABLE(`contact_data`, '$.categories[*]' COLUMNS (val TEXT PATH '$')) "
+                   "AS elem WHERE LOWER(elem.val) IN (LOWER(%s), LOWER(%s)))")
+    assert params == ["CONTACT_FRIEND", "Été"]
+
+    # On a JSON array column, the elements of the root
+    sql, params = condition_to_query(JsonArrayContainsAnyCondition("categories", ["A"], ignore_case=True))
+    assert "JSON_TABLE(`categories`, '$[*]'" in sql
+    assert params == ["A"]
+
+    assert condition_to_query(JsonArrayContainsAnyCondition(
+        "contact_data", [], json_key="categories", ignore_case=True)) == ("1 = 0", [])
+    with pytest.raises(BugException):
+        condition_to_query(JsonArrayContainsAnyCondition("contact_data", ["A"], json_key="x' --", ignore_case=True))
 
 
 class FakeMySQLCursor:
