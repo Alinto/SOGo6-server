@@ -128,6 +128,18 @@ def test_recurrence_interval_must_be_positive(interval):
         })
 
 
+@pytest.mark.parametrize("field, values", [
+    ("by_hour", [24]), ("by_hour", [-1]), ("by_minute", [60]), ("by_second", [60]), ("by_day", ["XMO"]),
+    ("by_day", ["+MO"]), ("by_day", ["MO\n"]),
+])
+def test_recurrence_by_value_out_of_range(field, values):
+    with pytest.raises(ValidationError):
+        CalendarEventCreateSchema().load({
+            "title": "T", "date_start": "2026-01-05T09:00:00Z", "date_end": "2026-01-05T10:00:00Z",
+            "recurrence_rule": {"frequency": "daily", field: values},
+        })
+
+
 # ========== Event files ==========
 
 

@@ -345,6 +345,57 @@ def test_hourly_large_interval(engine):
     assert [occurrence.date_start for occurrence in result] == [_dt(2026, 1, 5, 9)]
 
 
+_ALL_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+
+@pytest.mark.parametrize("freq, extra", [
+    (RecurrenceFrequency.DAILY, {}),
+    (RecurrenceFrequency.WEEKLY, {"by_day": _ALL_DAYS}),
+    (RecurrenceFrequency.MONTHLY, {"by_day": _ALL_DAYS}),
+])
+def test_candidates_bounded(engine, freq, extra):
+    # 1440 candidates a day, matching on the 100th day of the year only: the series stops before
+    dtstart = datetime(2027, 1, 1, 0, 0, 0, tzinfo=_UTC)
+    rule = _rule(freq, by_hour=list(range(24)), by_minute=list(range(60)), by_year_day=[100], **extra)
+    master = _master(dtstart, dtstart + timedelta(minutes=1), rule=rule)
+    assert engine.expand(master, dtstart, datetime(2027, 5, 1, tzinfo=_UTC)) == []
+
+
+def test_yearly_candidates_bounded(engine):
+    # Every minute of the year: its candidates outnumber the bound, the year is not computed
+    dtstart = datetime(2027, 1, 1, 0, 0, 0, tzinfo=_UTC)
+    rule = _rule(
+        RecurrenceFrequency.YEARLY, by_month=list(range(1, 13)), by_day=_ALL_DAYS,
+        by_hour=list(range(24)), by_minute=list(range(60)),
+    )
+    master = _master(dtstart, dtstart + timedelta(minutes=1), rule=rule)
+    assert engine.expand(master, dtstart, datetime(2027, 2, 1, tzinfo=_UTC)) == []
+
+
+def test_monthly_byday_walk_bounded(engine):
+    # Each weekday of a month walked for every BYDAY value: thousands of them outweigh the bound before any month
+    dtstart = datetime(2027, 1, 1, 9, 0, 0, tzinfo=_UTC)
+    rule = _rule(RecurrenceFrequency.MONTHLY, by_day=_ALL_DAYS * 500)
+    master = _master(dtstart, dtstart + timedelta(hours=1), rule=rule)
+    assert engine.expand(master, dtstart, datetime(2027, 2, 1, tzinfo=_UTC)) == []
+
+
+def test_hourly_filtered_horizon(engine):
+    # Working hours on weekdays: still computed ten months after the start
+    dtstart = datetime(2027, 1, 4, 9, 0, 0, tzinfo=_UTC)
+    rule = _rule(RecurrenceFrequency.HOURLY, by_day=_ALL_DAYS[:5], by_hour=list(range(9, 18)))
+    master = _master(dtstart, dtstart + timedelta(minutes=30), rule=rule)
+    assert engine.expand(master, datetime(2027, 11, 1, tzinfo=_UTC), datetime(2027, 11, 2, tzinfo=_UTC))
+
+
+@pytest.mark.parametrize("by_day", [["+MO"], ["-MO"]])
+def test_byday_sign_without_rank(engine, by_day):
+    # A sign with no rank names the weekday alone
+    master = _master(_dt(2027, 1, 4), _dt(2027, 1, 4, 10), rule=_rule(RecurrenceFrequency.MONTHLY, by_day=by_day))
+    result = engine.expand(master, _dt(2027, 1, 1), _dt(2027, 1, 31))
+    assert [occurrence.date_start.day for occurrence in result] == [4, 11, 18, 25]
+
+
 # BYYEARDAY
 
 def test_byyearday_positive(engine):

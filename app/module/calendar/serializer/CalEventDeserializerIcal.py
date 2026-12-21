@@ -674,9 +674,12 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         wkst_list = prop.get("WKST", [])
         week_start = str(wkst_list[0]).upper() if wkst_list else "MO"
 
-        def _int_list(key: str) -> list[int] | None:
-            vals = prop.get(key, [])
-            return [int(str(v)) for v in vals] if vals else None
+        def _int_list(key: str, last: int | None = None) -> list[int] | None:
+            values: list[int] = [int(str(v)) for v in prop.get(key, [])]
+            # A time of day (RFC 5545 section 3.3.10)
+            if last is not None and not all(0 <= value <= last for value in values):
+                raise ValueError(f"{key} out of range: {values}")
+            return values or None
 
         by_day = [str(d) for d in prop.get("BYDAY", [])] or None
 
@@ -691,9 +694,10 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             by_year_day=_int_list("BYYEARDAY"),
             by_week_no=_int_list("BYWEEKNO"),
             by_set_pos=_int_list("BYSETPOS"),
-            by_hour=_int_list("BYHOUR"),
-            by_minute=_int_list("BYMINUTE"),
-            by_second=_int_list("BYSECOND"),
+            by_hour=_int_list("BYHOUR", last=23),
+            by_minute=_int_list("BYMINUTE", last=59),
+            # The second 60 of a leap second read as 59, dates having none (RFC 5545 section 3.3.5)
+            by_second=list(dict.fromkeys(min(second, 59) for second in _int_list("BYSECOND", last=60) or [])) or None,
             week_start=week_start,
         )
 

@@ -30,6 +30,8 @@ _CUTYPE_VALUES = [c.value for c in CalUserType]
 _METHOD_VALUES = [m.value for m in ReminderMethod]
 _RELATION_VALUES = [r.value for r in RelationType]
 _FREQUENCY_VALUES = [f.value for f in RecurrenceFrequency]
+# A weekday, with the rank of the week it falls in (RFC 5545 section 3.3.10)
+_BY_DAY_PATTERN = r"^([+-]?([1-9]|[1-4][0-9]|5[0-3]))?(MO|TU|WE|TH|FR|SA|SU)(?!\n)$"
 
 
 class OrganizerSchema(Schema):
@@ -128,15 +130,19 @@ class RecurrenceRuleSchema(Schema):
     )
     until = fields.String(allow_none=True, metadata={"description": "ISO 8601 UTC datetime; mutually exclusive with count."})
     count = fields.Integer(allow_none=True, metadata={"description": "Number of occurrences; mutually exclusive with until."})
-    by_day = fields.List(fields.String(), allow_none=True, metadata={"description": "Days, e.g. [MO, WE, FR] or [2MO]."})
+    by_day = fields.List(
+        fields.String(validate=validate.Regexp(_BY_DAY_PATTERN)), allow_none=True,
+        metadata={"description": "Days, e.g. [MO, WE, FR] or [2MO]."},
+    )
     by_month_day = fields.List(fields.Integer(), allow_none=True)
     by_month = fields.List(fields.Integer(), allow_none=True)
     by_year_day = fields.List(fields.Integer(), allow_none=True)
     by_week_no = fields.List(fields.Integer(), allow_none=True)
     by_set_pos = fields.List(fields.Integer(), allow_none=True)
-    by_hour = fields.List(fields.Integer(), allow_none=True)
-    by_minute = fields.List(fields.Integer(), allow_none=True)
-    by_second = fields.List(fields.Integer(), allow_none=True)
+    by_hour = fields.List(fields.Integer(validate=validate.Range(min=0, max=23)), allow_none=True)
+    by_minute = fields.List(fields.Integer(validate=validate.Range(min=0, max=59)), allow_none=True)
+    # No leap second (60): a series is computed on dates that have none
+    by_second = fields.List(fields.Integer(validate=validate.Range(min=0, max=59)), allow_none=True)
     week_start = fields.String(allow_none=True, metadata={"description": "Week start day, e.g. MO."})
 
 

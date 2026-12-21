@@ -319,6 +319,22 @@ def test_rrule_interval_not_positive_is_dropped(deserializer, interval):
     assert deserializer.deserialize(ics).recurrence_rule is None
 
 
+@pytest.mark.parametrize("part", ["BYHOUR=24", "BYHOUR=-1", "BYMINUTE=60", "BYSECOND=61"])
+def test_rrule_time_out_of_range_is_dropped(deserializer, part):
+    ics = _component_ics(
+        "VEVENT", "DTSTART:20260105T090000Z", "DTEND:20260105T100000Z", f"RRULE:FREQ=DAILY;{part}",
+    )
+    assert deserializer.deserialize(ics).recurrence_rule is None
+
+
+@pytest.mark.parametrize("seconds, expected", [("0,60", [0, 59]), ("59,60", [59])])
+def test_rrule_leap_second_read_as_59(deserializer, seconds, expected):
+    ics = _component_ics(
+        "VEVENT", "DTSTART:20260105T090000Z", "DTEND:20260105T100000Z", f"RRULE:FREQ=DAILY;BYSECOND={seconds}",
+    )
+    assert deserializer.deserialize(ics).recurrence_rule.by_second == expected
+
+
 # ==========================================================================
 # VALARM
 # ==========================================================================
