@@ -117,6 +117,17 @@ def test_subscribe_is_required():
         SharedCalendarSubscribeSchema().load({})
 
 
+# ========== Recurrence rule ==========
+
+@pytest.mark.parametrize("interval", [0, -1])
+def test_recurrence_interval_must_be_positive(interval):
+    with pytest.raises(ValidationError):
+        CalendarEventCreateSchema().load({
+            "title": "T", "date_start": "2026-01-05T09:00:00Z", "date_end": "2026-01-05T10:00:00Z",
+            "recurrence_rule": {"frequency": "daily", "interval": interval},
+        })
+
+
 # ========== Event files ==========
 
 

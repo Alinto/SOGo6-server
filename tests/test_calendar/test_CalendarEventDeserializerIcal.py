@@ -310,6 +310,15 @@ def test_rrule_byday_and_count(deserializer):
     assert rule.until is None
 
 
+@pytest.mark.parametrize("interval", ["0", "-1"])
+def test_rrule_interval_not_positive_is_dropped(deserializer, interval):
+    ics = _component_ics(
+        "VEVENT", "DTSTART:20260105T090000Z", "DTEND:20260105T100000Z",
+        f"RRULE:FREQ=DAILY;INTERVAL={interval};BYMONTH=2;BYMONTHDAY=30",
+    )
+    assert deserializer.deserialize(ics).recurrence_rule is None
+
+
 # ==========================================================================
 # VALARM
 # ==========================================================================

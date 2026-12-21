@@ -667,6 +667,9 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         interval_list = prop.get("INTERVAL", [])
         interval = int(str(interval_list[0])) if interval_list else 1
+        # A positive integer (RFC 5545 section 3.3.10): another one would never move to the next occurrence
+        if interval < 1:
+            raise ValueError(f"INTERVAL must be positive, got {interval}")
 
         wkst_list = prop.get("WKST", [])
         week_start = str(wkst_list[0]).upper() if wkst_list else "MO"

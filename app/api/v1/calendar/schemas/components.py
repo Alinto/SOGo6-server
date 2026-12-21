@@ -123,7 +123,9 @@ class RecurrenceRuleSchema(Schema):
     """Recurrence rule (RFC 5545 RRULE)."""
 
     frequency = fields.String(required=True, validate=validate.OneOf(_FREQUENCY_VALUES))
-    interval = fields.Integer(metadata={"description": "Interval between occurrences (default 1)."})
+    interval = fields.Integer(
+        validate=validate.Range(min=1), metadata={"description": "Interval between occurrences (default 1)."}
+    )
     until = fields.String(allow_none=True, metadata={"description": "ISO 8601 UTC datetime; mutually exclusive with count."})
     count = fields.Integer(allow_none=True, metadata={"description": "Number of occurrences; mutually exclusive with until."})
     by_day = fields.List(fields.String(), allow_none=True, metadata={"description": "Days, e.g. [MO, WE, FR] or [2MO]."})
