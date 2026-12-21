@@ -1,47 +1,25 @@
 """Base validators for calendar schemas (events and tasks)."""
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from marshmallow import Schema, ValidationError, fields, validates_schema
+from marshmallow import Schema, ValidationError, validates_schema
 
 from app.module.calendar.CalendarConst import MAX_EVENT_CATEGORIES, MAX_EVENT_CATEGORY_LENGTH
+from app.utils.api.labels import LabelListField
 from app.utils.errors import ERROR_CALENDAR_END_BEFORE_START
 
 
-class CategoryListField(fields.List):
-    """List of event labels (iCal CATEGORIES), normalized on load.
+class CategoryListField(LabelListField):
+    """List of event labels (iCal CATEGORIES), normalized on load: see LabelListField.
 
-    Each label is trimmed, empty labels are dropped and duplicates (compared without case) are
-    removed, keeping the first spelling and the order. A label longer than
-    MAX_EVENT_CATEGORY_LENGTH, or more than MAX_EVENT_CATEGORIES labels, is a validation error.
-    The labels are free text: a built-in label is sent as its untranslated key (CAL_MEETING), a
-    user label as its name; they are not checked against the user preferences.
+    A built-in label is sent as its untranslated key (CAL_MEETING), a user label as its name.
     """
 
     def __init__(self, **kwargs: Any) -> None:
-        super().__init__(fields.String(), **kwargs)
-
-    def _deserialize(self, value: Any, attr: str | None, data: Mapping[str, Any] | None,
-                     **kwargs: Any) -> list[Any | None]:
-        raw: list[Any | None] = super()._deserialize(value, attr, data, **kwargs)
-        labels: list[Any | None] = []
-        seen: set[str] = set()
-        for label in (str(item).strip() for item in raw if item is not None):
-            if not label:
-                continue
-            if len(label) > MAX_EVENT_CATEGORY_LENGTH:
-                raise ValidationError(f"A label must not exceed {MAX_EVENT_CATEGORY_LENGTH} characters.")
-            folded: str = label.casefold()
-            if folded in seen:
-                continue
-            seen.add(folded)
-            labels.append(label)
-        if len(labels) > MAX_EVENT_CATEGORIES:
-            raise ValidationError(f"An event must not have more than {MAX_EVENT_CATEGORIES} labels.")
-        return labels
+        super().__init__(max_length=MAX_EVENT_CATEGORY_LENGTH, max_count=MAX_EVENT_CATEGORIES,
+                         item_name="An event", **kwargs)
 
 
 class DatesValidationSchema(Schema):

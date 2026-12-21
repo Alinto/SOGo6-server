@@ -10,7 +10,8 @@ from app.module.contact.serializer.CardContactDeserializerDict import CardContac
 from app.module.contact.serializer.CardContactSerializerDict import CardContactSerializerDict
 from app.utils import errors as err
 from app.utils.datetime.DateTimeUtils import to_utc
-from app.utils.db.Condition import AndCondition, Condition, EqualCondition, FullTextCondition, Order, OrCondition, TrueCondition
+from app.utils.db.Condition import (AndCondition, Condition, EqualCondition, FullTextCondition, JsonArrayContainsAnyCondition,
+                                    Order, OrCondition, TrueCondition)
 from app.utils.db.FullTextValue import FullTextValue
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_contact
@@ -26,6 +27,8 @@ _INSERT_COLS: tuple[str, ...] = tuple(col.name for col in tbl.ALL_CT_COL if col.
 
 _serializer = CardContactSerializerDict()
 _deserializer = CardContactDeserializerDict()
+# Key of the labels (vCard CATEGORIES) in the contact_data blob, written by CardContactSerializerDict
+CATEGORIES_KEY: str = "categories"
 
 
 class RepositoryContact:
@@ -197,7 +200,36 @@ class RepositoryContact:
             return None
         return self._row_to_contact(rows[0])
 
-    def find_by_addressbook(
+    @staticmethod
+    def _listing_conditions(
+        base: Condition, search: str | None, categories: list[str] | None,
+    ) -> tuple[Condition, FullTextCondition | None]:
+        """Add the optional search and label filters to the base condition of a listing.
+
+        :param base: Address book and is_deleted condition.
+        :param search: Optional full-text query, matched against the search_vector column.
+        :param categories: Optional labels: a contact is kept when its CATEGORIES hold at least one of
+            them (contact_data -> categories, compared without case). None means no label filter.
+        :return: The whole condition, and the full-text condition used to rank by relevance (or None).
+        """
+        condition: Condition = base
+        search_condition = FullTextCondition(tbl.COL_CT_SEARCH_VECTOR.name, strip_accents(search)) if search else None
+        if search_condition is not None:
+            condition = AndCondition(condition, search_condition)
+        if categories is not None:
+            condition = AndCondition(condition, JsonArrayContainsAnyCondition(
+                tbl.COL_CT_CONTACT_DATA.name, categories, json_key=CATEGORIES_KEY, ignore_case=True))
+        return condition, search_condition
+
+    @staticmethod
+    def _in_addressbook(addressbook_key: str) -> Condition:
+        """A condition matching the non-deleted rows of one address book."""
+        return AndCondition(
+            EqualCondition(tbl.COL_CT_ADDRESSBOOK_KEY.name, addressbook_key),
+            EqualCondition(tbl.COL_CT_IS_DELETED.name, False),
+        )
+
+    def find_by_addressbook(  # pylint: disable=too-many-arguments
         self,
         addressbook_key: str,
         search: str | None = None,
@@ -205,23 +237,17 @@ class RepositoryContact:
         limit: int = 0,
         sort_by: str = tbl.COL_CT_DISPLAY_NAME.name,
         order: Order = Order.ASC,
+        categories: list[str] | None = None,
     ) -> list[CardContact]:
         """Return non-deleted contacts of an address book, paginated and sorted.
 
         When search is provided, a full-text filter is applied against the search_vector column
         (token match via the database full-text index, not a substring match) and results are
-        ordered by relevance first, then by sort_by as a tiebreaker.
+        ordered by relevance first, then by sort_by as a tiebreaker. When categories is provided,
+        only the contacts carrying at least one of these labels are kept.
         """
-        condition = AndCondition(
-            EqualCondition(tbl.COL_CT_ADDRESSBOOK_KEY.name, addressbook_key),
-            EqualCondition(tbl.COL_CT_IS_DELETED.name, False),
-        )
-        search_condition = (
-            FullTextCondition(tbl.COL_CT_SEARCH_VECTOR.name, strip_accents(search))
-            if search else None
-        )
-        if search_condition is not None:
-            condition = AndCondition(condition, search_condition)
+        condition, search_condition = self._listing_conditions(
+            self._in_addressbook(addressbook_key), search, categories)
         rows = self._db.select_from_table(
             table=tbl.TABLE_CONTACT,
             columns=tbl.TABLE_CONTACT.columns,
@@ -234,14 +260,11 @@ class RepositoryContact:
         )
         return [self._row_to_contact(row) for row in rows]
 
-    def count_by_addressbook(self, addressbook_key: str, search: str | None = None) -> int:
+    def count_by_addressbook(
+        self, addressbook_key: str, search: str | None = None, categories: list[str] | None = None,
+    ) -> int:
         """Return the number of non-deleted contacts in an address book (for pagination total)."""
-        condition = AndCondition(
-            EqualCondition(tbl.COL_CT_ADDRESSBOOK_KEY.name, addressbook_key),
-            EqualCondition(tbl.COL_CT_IS_DELETED.name, False),
-        )
-        if search:
-            condition = AndCondition(condition, FullTextCondition(tbl.COL_CT_SEARCH_VECTOR.name, strip_accents(search)))
+        condition, _ = self._listing_conditions(self._in_addressbook(addressbook_key), search, categories)
         rows = self._db.select_from_table(
             table=tbl.TABLE_CONTACT,
             columns=[tbl.COL_CT_KEY],
@@ -251,38 +274,35 @@ class RepositoryContact:
 
     @staticmethod
     def _in_addressbooks(addressbook_keys: list[str]) -> Condition:
-        """A condition matching a row whose addressbook_key is any of the given keys (OR-chain)."""
+        """A condition matching the non-deleted rows whose addressbook_key is any of the given keys."""
         condition: Condition = EqualCondition(tbl.COL_CT_ADDRESSBOOK_KEY.name, addressbook_keys[0])
         for key in addressbook_keys[1:]:
             condition = OrCondition(condition, EqualCondition(tbl.COL_CT_ADDRESSBOOK_KEY.name, key))
-        return condition
+        return AndCondition(condition, EqualCondition(tbl.COL_CT_IS_DELETED.name, False))
 
-    def find_by_addressbooks(
+    def find_by_addressbooks(  # pylint: disable=too-many-arguments
         self, addressbook_keys: list[str], search: str | None = None, offset: int = 0, limit: int = 0,
         sort_by: str = tbl.COL_CT_DISPLAY_NAME.name, order: Order = Order.ASC,
+        categories: list[str] | None = None,
     ) -> list[CardContact]:
         """Transverse listing: non-deleted contacts across several books, paginated and sorted at the DB level."""
         if not addressbook_keys:
             return []
-        condition = AndCondition(self._in_addressbooks(addressbook_keys),
-                                 EqualCondition(tbl.COL_CT_IS_DELETED.name, False))
-        search_condition = FullTextCondition(tbl.COL_CT_SEARCH_VECTOR.name, strip_accents(search)) if search else None
-        if search_condition is not None:
-            condition = AndCondition(condition, search_condition)
+        condition, search_condition = self._listing_conditions(
+            self._in_addressbooks(addressbook_keys), search, categories)
         rows = self._db.select_from_table(
             table=tbl.TABLE_CONTACT, columns=tbl.TABLE_CONTACT.columns, condition=condition,
             offset=offset, limit=limit, sort_by=sort_by, order=order, rank_by=search_condition,
         )
         return [self._row_to_contact(row) for row in rows]
 
-    def count_by_addressbooks(self, addressbook_keys: list[str], search: str | None = None) -> int:
+    def count_by_addressbooks(
+        self, addressbook_keys: list[str], search: str | None = None, categories: list[str] | None = None,
+    ) -> int:
         """Return the number of non-deleted contacts across several books (transverse pagination total)."""
         if not addressbook_keys:
             return 0
-        condition = AndCondition(self._in_addressbooks(addressbook_keys),
-                                 EqualCondition(tbl.COL_CT_IS_DELETED.name, False))
-        if search:
-            condition = AndCondition(condition, FullTextCondition(tbl.COL_CT_SEARCH_VECTOR.name, strip_accents(search)))
+        condition, _ = self._listing_conditions(self._in_addressbooks(addressbook_keys), search, categories)
         rows = self._db.select_from_table(
             table=tbl.TABLE_CONTACT, columns=[tbl.COL_CT_KEY], condition=condition,
         )

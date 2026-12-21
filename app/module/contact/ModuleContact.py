@@ -366,7 +366,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         self, user: User, addressbook_key: str | None = None, search: str | None = None,
         offset: int = 0, limit: int = 0, sort_by: str | None = None, order: Order = Order.ASC,
         resolve_ab: bool = True, resolve_images: bool = True,
-        user_sources: dict[str, UserSourceSettingsObj] | None = None,
+        user_sources: dict[str, UserSourceSettingsObj] | None = None, categories: list[str] | None = None,
     ) -> tuple[list[CardContact], int]:
         """Return a page of contacts plus the total count.
 
@@ -380,6 +380,8 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         :param resolve_images: When True, inline stored photos as data URIs; when False, drop the managed
             references (keeping external URIs) so a listing does not load every photo blob from storage.
         :param user_sources: Domain user sources by source_uid (None = local DB).
+        :param categories: Labels to filter on: a contact is kept when it carries at least one of them
+            (None: no label filter).
         :return: A tuple (contacts page, total count matching the filter).
         """
         try:
@@ -389,6 +391,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
                 user.uid, search=search, offset=offset, limit=limit, sort_by=sort_by,
                 order=order, addressbook_key=addressbook_key, user_sources=user_sources, resolve_ab=resolve_ab,
                 listed_shared_keys=None if addressbook_key is not None else self._subscribed_shared_keys(user),
+                categories=categories,
             )
             for contact in contacts:
                 if resolve_images:

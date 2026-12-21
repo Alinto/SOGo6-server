@@ -63,19 +63,20 @@ class ContactSourceDb(ContactSource):
         self._repo_contact.delete_all(book_key, hard_delete=hard_delete)
         self._repo_addressbook.delete(self._addressbook.require_id)
 
-    def get_contacts(
+    def get_contacts(  # pylint: disable=too-many-arguments
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, categories: list[str] | None = None,
     ) -> list[CardContact]:
-        """Return non-deleted contacts of the book, paginated, sorted (display_name by default) and searched."""
+        """Return non-deleted contacts of the book, paginated, sorted (display_name by default), searched
+        and filtered by label."""
         sort_column: str = sort_by if sort_by in SORTABLE_COLUMNS else tbl.COL_CT_DISPLAY_NAME.name
         return self._repo_contact.find_by_addressbook(
-            self._addressbook.require_key, search, offset, limit, sort_column, order,
+            self._addressbook.require_key, search, offset, limit, sort_column, order, categories,
         )
 
-    def count_contacts(self, search: str | None = None) -> int:
-        """Return the number of non-deleted contacts matching the optional full-text filter."""
-        return self._repo_contact.count_by_addressbook(self._addressbook.require_key, search)
+    def count_contacts(self, search: str | None = None, categories: list[str] | None = None) -> int:
+        """Return the number of non-deleted contacts matching the optional filters."""
+        return self._repo_contact.count_by_addressbook(self._addressbook.require_key, search, categories)
 
     def get_contact_by_key(self, key: str) -> CardContact | None:
         """Return a contact by its opaque key within this book, or None."""

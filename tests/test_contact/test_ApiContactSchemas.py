@@ -5,7 +5,7 @@ from marshmallow import ValidationError
 from app.api.v1.contact.schemas.addressbook import (
     ContactSharePatchSchema, ContactShareUserSchema, SharedAddressBookSubscribeSchema,
 )
-from app.api.v1.contact.schemas.contact import ContactCreateSchema, ContactPatchSchema
+from app.api.v1.contact.schemas.contact import ContactCreateSchema, ContactPatchSchema, ContactSearchQueryArgsSchema
 
 
 def test_patch_schema_does_not_inject_defaults_for_absent_fields():
@@ -47,3 +47,40 @@ def test_subscribe_accepts_int_and_bool(value, expected):
 def test_subscribe_is_required():
     with pytest.raises(ValidationError):
         SharedAddressBookSubscribeSchema().load({})
+
+
+# ========== labels (categories) ==========
+
+def test_contact_labels_are_trimmed_deduplicated_and_ordered():
+    loaded = ContactCreateSchema().load({"display_name": "Alice",
+                                         "categories": [" CONTACT_FRIEND ", "", "Perso", "perso", "CONTACT_FRIEND"]})
+    assert loaded["categories"] == ["CONTACT_FRIEND", "Perso"]
+
+
+def test_contact_patch_normalizes_labels():
+    assert ContactPatchSchema().load({"categories": ["  Perso", "PERSO"]}) == {"categories": ["Perso"]}
+
+
+def test_contact_label_too_long_is_rejected():
+    with pytest.raises(ValidationError):
+        ContactCreateSchema().load({"display_name": "Alice", "categories": ["x" * 101]})
+
+
+def test_contact_too_many_labels_are_rejected():
+    ContactCreateSchema().load({"display_name": "Alice", "categories": [f"L{i}" for i in range(20)]})
+    with pytest.raises(ValidationError):
+        ContactCreateSchema().load({"display_name": "Alice", "categories": [f"L{i}" for i in range(21)]})
+
+
+def test_search_query_categories_default_to_none():
+    assert ContactSearchQueryArgsSchema().load({})["categories"] is None
+
+
+def test_search_query_accepts_several_categories():
+    loaded = ContactSearchQueryArgsSchema().load({"categories": ["CONTACT_FRIEND", "Perso"]})
+    assert loaded["categories"] == ["CONTACT_FRIEND", "Perso"]
+
+
+def test_search_query_rejects_an_empty_category():
+    with pytest.raises(ValidationError):
+        ContactSearchQueryArgsSchema().load({"categories": [""]})

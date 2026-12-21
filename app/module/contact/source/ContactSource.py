@@ -44,15 +44,19 @@ class ContactSource(ABC):
         """Delete the address book; its contacts are tombstoned (soft) or physically removed (hard)."""
 
     @abstractmethod
-    def get_contacts(
+    def get_contacts(  # pylint: disable=too-many-arguments
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, categories: list[str] | None = None,
     ) -> list[CardContact]:
-        """Return the address book's contacts, paginated, sorted and optionally full-text filtered."""
+        """Return the address book's contacts, paginated, sorted and optionally filtered.
+
+        search is a full-text query; categories keeps the contacts carrying at least one of these
+        labels (None: no label filter).
+        """
 
     @abstractmethod
-    def count_contacts(self, search: str | None = None) -> int:
-        """Return the number of contacts matching the optional full-text filter (for pagination)."""
+    def count_contacts(self, search: str | None = None, categories: list[str] | None = None) -> int:
+        """Return the number of contacts matching the optional filters (for pagination)."""
 
     @abstractmethod
     def get_contact_by_key(self, key: str) -> CardContact | None:

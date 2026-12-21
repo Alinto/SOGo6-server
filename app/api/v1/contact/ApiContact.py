@@ -276,7 +276,8 @@ class ApiAddressBookContactList(MethodView):
         """List the contacts of an address book, with search, sort and pagination."""
         logger_api.debug("GET /addressbooks/%s/contacts user=%s params=%s", key, g.user.uid, collection_param)
         interface: InterfaceApiContactContact = g.inter
-        return interface.get_contacts(key, collection_param, search=query_args.get("search"))
+        return interface.get_contacts(key, collection_param, search=query_args.get("search"),
+                                      categories=query_args.get("categories"))
 
     @blp.arguments(ContactCreateSchema)
     @blp.response(201, ContactResponseSchema)
@@ -303,6 +304,8 @@ class ApiContactList(MethodView):
 
         Query parameters:
         - ``search``: optional full-text query (minimum 2 non-whitespace characters, otherwise 422).
+        - ``categories``: optional labels, repeated (``?categories=CONTACT_FRIEND&categories=Perso``): a
+          contact is kept when it carries at least one of them, compared without case.
         - ``sort_by``: ``display_name`` (default), ``last_name``, ``first_name``, ``organization``,
           ``created_at`` or ``updated_at``. An unknown value falls back to ``display_name``.
         - ``sort_order``: ``asc`` (default) or ``desc``.
@@ -313,7 +316,8 @@ class ApiContactList(MethodView):
         """
         logger_api.debug("GET /contacts user=%s params=%s", g.user.uid, collection_param)
         interface: InterfaceApiContactContact = g.inter
-        return interface.get_contacts(None, collection_param, search=query_args.get("search"))
+        return interface.get_contacts(None, collection_param, search=query_args.get("search"),
+                                      categories=query_args.get("categories"))
 
 
 @blp.route("/contacts/autocomplete")

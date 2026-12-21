@@ -50,15 +50,19 @@ class ContactSourceDirectory(ContactSource):  # pylint: disable=unused-argument
     def delete_addressbook(self, hard_delete: bool = False) -> None:
         raise NotImplementedError("TODO: the directory address book is synthetic")
 
-    def get_contacts(
+    def get_contacts(  # pylint: disable=too-many-arguments
         self, search: str | None = None, offset: int = 0, limit: int = 0,
-        sort_by: str | None = None, order: Order = Order.ASC,
+        sort_by: str | None = None, order: Order = Order.ASC, categories: list[str] | None = None,
     ) -> list[CardContact]:
+        if categories is not None:
+            return []  # directory entries carry no label
         # TODO: query the directory (require a search term for large
         # directories) and map each entry to a CardContact.
         raise NotImplementedError("TODO: directory contact search not implemented")
 
-    def count_contacts(self, search: str | None = None) -> int:
+    def count_contacts(self, search: str | None = None, categories: list[str] | None = None) -> int:
+        if categories is not None:
+            return 0  # directory entries carry no label
         raise NotImplementedError("TODO: directory contact count not implemented")
 
     def get_contact_by_key(self, key: str) -> CardContact | None:
