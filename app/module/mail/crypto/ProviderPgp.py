@@ -3,7 +3,7 @@ OpenPGP provider (PGP/MIME RFC 3156, OpenPGP RFC 9580 / RFC 4880), built on ``py
 
 pysequoia is a binding of Sequoia-PGP: stateless (no keyring, no GNUPGHOME), no subprocess, and it
 refuses by itself the messages without integrity protection (no SEIPD / MDC).
-Its API is declared unstable: the version is pinned in pyproject.toml.
+Its API is declared unstable: read its changelog and run the tests with warnings shown on each update.
 
 Known limit: pysequoia has no option to bound the size of a decompressed message, the size of the
 decrypted content is only checked once decrypted.
@@ -18,6 +18,7 @@ from email.message import Message
 from typing import Any
 
 import pysequoia
+from pysequoia.packet import PacketPile, Tag
 
 from app.module.mail.crypto.MailCryptoProvider import (
     CryptoError, DecryptResult, KeyMaterial, MailCryptoProvider, SignatureResult, VerifyContext,
@@ -29,6 +30,7 @@ from app.module.mail.crypto.mimeUtils import build_leaf, build_multipart, normal
 from app.utils.logger.logger import logger_mail_server
 
 _RE_UID_EMAIL = re.compile(r"<([^<>]+)>\s*$")
+_SECRET_TAGS = (Tag.SecretKey, Tag.SecretSubkey)  # Tag is not hashable
 
 
 def _uid_emails(cert: pysequoia.Cert) -> list[str]:
@@ -112,10 +114,11 @@ class ProviderPgp(MailCryptoProvider):
             # Never keep a secret key sent as a contact key
             raise CryptoError("bad_file", "this is a secret key, send the public key only")
         try:
+            packets = PacketPile.from_bytes(data)
             cert = pysequoia.Cert.from_bytes(data)
         except (RuntimeError, ValueError) as e:
             raise CryptoError("bad_file", f"not an OpenPGP public key: {e}") from e
-        if cert.has_secret_keys:
+        if any(packet.tag in _SECRET_TAGS for packet in packets):
             # Never keep a secret key sent as a contact key
             raise CryptoError("bad_file", "this is a secret key, send the public key only")
         return _key_material(cert, None)
