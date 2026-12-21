@@ -267,12 +267,15 @@ IDX_EVT_CALENDAR_KEY = Index(name="idx_evt_calendar_key", columns=(COL_EVT_CALEN
 IDX_EVT_DATE_RANGE = Index(name="idx_evt_date_range", columns=(COL_EVT_CALENDAR_KEY.name, COL_EVT_DATE_START.name, COL_EVT_DATE_END.name))
 IDX_EVT_UID = Index(name="idx_evt_uid", columns=(COL_EVT_UID.name,))
 IDX_EVT_OBJECT_NAME = Index(name="idx_evt_object_name", columns=(COL_EVT_CALENDAR_KEY.name, COL_EVT_OBJECT_NAME.name))
+# The running series, whose reminders the sweep reads (RepositoryReminder.find_pending)
+IDX_EVT_RECURRING = Index(name="idx_evt_recurring", columns=(COL_EVT_IS_RECURRING.name, COL_EVT_DATE_END_RECUR.name))
 # Dedicated full-text structure, not a btree: GIN on the tsvector column (PostgreSQL) / FULLTEXT
 # on the TEXT column (MariaDB, where MATCH ... AGAINST requires it).
 IDX_EVT_SEARCH = Index(name="idx_evt_search_vector", columns=(COL_EVT_SEARCH_VECTOR.name,), fulltext=True)
 
 TABLE_EVENT = Table(name=process_config.SOGO_P_TABLE_EVENTS, columns=ALL_EVT_COL, primary_keys=(COL_ID.name, COL_EVT_KEY.name),
-                    indexes=[IDX_EVT_CALENDAR_KEY, IDX_EVT_DATE_RANGE, IDX_EVT_UID, IDX_EVT_OBJECT_NAME, IDX_EVT_SEARCH])
+                    indexes=[IDX_EVT_CALENDAR_KEY, IDX_EVT_DATE_RANGE, IDX_EVT_UID, IDX_EVT_OBJECT_NAME, IDX_EVT_SEARCH,
+                             IDX_EVT_RECURRING])
 
 ##############################
 # Table sogo_calendar_reminders #
