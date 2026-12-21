@@ -121,6 +121,11 @@ class ConferenceDataSchema(Schema):
     entry_points = fields.List(fields.Nested(ConferenceEntryPointSchema), load_default=list)
 
 
+def _signed(last: int) -> list[validate.Validator]:
+    """Return the validators of a signed value of a recurrence rule, from -last to last but 0."""
+    return [validate.Range(-last, last), validate.NoneOf([0])]
+
+
 class RecurrenceRuleSchema(Schema):
     """Recurrence rule (RFC 5545 RRULE)."""
 
@@ -129,21 +134,32 @@ class RecurrenceRuleSchema(Schema):
         validate=validate.Range(min=1), metadata={"description": "Interval between occurrences (default 1)."}
     )
     until = fields.String(allow_none=True, metadata={"description": "ISO 8601 UTC datetime; mutually exclusive with count."})
-    count = fields.Integer(allow_none=True, metadata={"description": "Number of occurrences; mutually exclusive with until."})
+    count = fields.Integer(
+        allow_none=True, validate=validate.Range(min=1),
+        metadata={"description": "Number of occurrences; mutually exclusive with until."},
+    )
     by_day = fields.List(
         fields.String(validate=validate.Regexp(_BY_DAY_PATTERN)), allow_none=True,
         metadata={"description": "Days, e.g. [MO, WE, FR] or [2MO]."},
     )
-    by_month_day = fields.List(fields.Integer(), allow_none=True)
-    by_month = fields.List(fields.Integer(), allow_none=True)
-    by_year_day = fields.List(fields.Integer(), allow_none=True)
-    by_week_no = fields.List(fields.Integer(), allow_none=True)
-    by_set_pos = fields.List(fields.Integer(), allow_none=True)
+    # A signed value counts from the end of the month or of the year (RFC 5545 section 3.3.10)
+    by_month_day = fields.List(fields.Integer(validate=_signed(31)), allow_none=True)
+    by_month = fields.List(fields.Integer(validate=validate.Range(min=1, max=12)), allow_none=True)
+    by_year_day = fields.List(fields.Integer(validate=_signed(366)), allow_none=True)
+    by_week_no = fields.List(fields.Integer(validate=_signed(53)), allow_none=True)
+    by_set_pos = fields.List(fields.Integer(validate=_signed(366)), allow_none=True)
     by_hour = fields.List(fields.Integer(validate=validate.Range(min=0, max=23)), allow_none=True)
     by_minute = fields.List(fields.Integer(validate=validate.Range(min=0, max=59)), allow_none=True)
     # No leap second (60): a series is computed on dates that have none
     by_second = fields.List(fields.Integer(validate=validate.Range(min=0, max=59)), allow_none=True)
     week_start = fields.String(allow_none=True, metadata={"description": "Week start day, e.g. MO."})
+
+    @pre_load
+    def upper_days(self, data: Any, **kwargs: Any) -> Any:  # pylint: disable=unused-argument
+        """Read the days of BYDAY whatever their case, as the iCalendar text does (RFC 5545 section 3.3.10)."""
+        if isinstance(data, dict) and isinstance(data.get("by_day"), list):
+            return {**data, "by_day": [day.upper() if isinstance(day, str) else day for day in data["by_day"]]}
+        return data
 
 
 class DatesWithTzSchema(Schema):

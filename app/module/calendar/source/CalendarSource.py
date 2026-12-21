@@ -281,7 +281,13 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         result: list[CalEvent] = list(singles)
         for master in masters:
             overrides: list[CalEvent] = overrides_by_uid.pop(master.require_uid, [])
-            occurrences: list[CalEvent] = self._rrule_engine.expand(master, start, end, overrides)
+            try:
+                occurrences: list[CalEvent] = self._rrule_engine.expand(master, start, end, overrides)
+            except (OverflowError, ValueError) as ex:
+                # A rule stored before its values were checked: the series is listed as stored, with the others
+                logger_calendar.warning("Series %s listed unexpanded, expansion failed: %s", master.uid, ex)
+                result.extend([master, *overrides])
+                continue
             result.extend(occurrences)
             expanded: set[int] = {id(occurrence) for occurrence in occurrences}
             result.extend(self._in_series(master, [override for override in overrides if id(override) not in expanded]))
@@ -432,6 +438,15 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
 
     def get_event_by_recurrence_id(self, uid: str, recurrence_id: datetime) -> CalEvent | None:
         """Return the detached occurrence matching uid + recurrence_id, or None."""
+        return None
+
+    def get_events_by_keys(self, keys: list[str]) -> list[CalEvent]:
+        """Return the events of this calendar of the given keys: none on a source without rows."""
+        return []
+
+    def get_removed(self, uid: str) -> CalEvent | None:
+        """Return the copy of an event removed from this calendar of the highest revision, deleted last, or None:
+        none on a source without rows."""
         return None
 
     def get_all_occurrences_by_uid(self, uid: str) -> list[CalEvent]:

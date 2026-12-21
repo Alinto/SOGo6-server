@@ -32,6 +32,10 @@ NS_PREFIXES: dict[str, str] = {
 # a few dozens of each; the same href or property named twice is counted once.
 DAV_MAX_HREFS: int = 1000
 DAV_MAX_PROPERTIES: int = 200
+# Most conditions of the filter of an addressbook-query, each one evaluated on each card of the address book, and
+# longest text of a text-match, folded for each property of each card
+DAV_MAX_FILTERS: int = 100
+DAV_MAX_TEXT_MATCH: int = 1000
 
 # Elements of a PROPFIND request (RFC 4918 section 14).
 DAV_PROPFIND: str = "{DAV:}propfind"

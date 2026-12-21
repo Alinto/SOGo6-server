@@ -788,3 +788,124 @@ def test_attendee_without_own_calendar_never_resolves_to_a_shared_one():
     sources, _ = _build_sources_with_shared()
     sources._repo_calendar.find_all.return_value = []
     assert sources._resolve_attendee_source("bob@x") is None
+
+
+# ========== copy of an attendee out of its default calendar ==========
+
+def _moved_copy():
+    """Alice holds her copy in a calendar that is no longer her default one: (sources, default, holder, copy)."""
+    sources = _build_sources()
+    default = MagicMock(calendar=CalCalendar(key="new", user_uid="alice@x", name="New",
+                                             source_type=CalendarSourceType.LOCAL))
+    default.get_master_event_by_uid.return_value = None
+    holder = MagicMock(calendar=CalCalendar(key="old", user_uid="alice@x", name="Old",
+                                            source_type=CalendarSourceType.LOCAL))
+    copy = _event(9)
+    holder.get_master_event_by_uid.return_value = copy
+    sources._resolve_attendee_source = MagicMock(return_value=default)
+    sources.get_all_owned = MagicMock(return_value=[default, holder])
+    return sources, default, holder, copy
+
+
+def test_propagate_update_reaches_the_copy_out_of_the_default_calendar():
+    sources, default, holder, copy = _moved_copy()
+    updated = _organized_event()
+    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]), owner_uid="boss@x")
+    holder.update_event.assert_called_once_with(copy)
+    default.update_event.assert_not_called()
+
+
+def test_propagate_delete_reaches_the_copy_out_of_the_default_calendar():
+    sources, default, holder, _ = _moved_copy()
+    deleted = _organized_event()
+    sources.propagate(ScopeResult(result=deleted, touched=[(deleted, EventAction.DELETE)]), owner_uid="boss@x")
+    holder.delete_event.assert_called_once_with("e9")
+    default.delete_event.assert_not_called()
+
+
+def test_sync_attendee_list_removes_the_copy_out_of_the_default_calendar():
+    sources, default, holder, _ = _moved_copy()
+    original = _organized_event(attendees=("boss@x", "alice@x"), organizer="boss@x")
+    updated = _organized_event(attendees=("boss@x",), organizer="boss@x")
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
+    holder.delete_event.assert_called_once_with("e9")
+    default.delete_event.assert_not_called()
+
+
+# ========== a failing copy does not stop the others ==========
+
+def _two_attendees(failing):
+    """Alice's calendar fails on ``failing``, Bob's records: (sources, alice, bob)."""
+    sources = object.__new__(CalendarSources)
+    alice, bob = MagicMock(), MagicMock()
+    getattr(alice, failing).side_effect = RuntimeError("database down")
+    bob.get_master_event_by_uid.return_value = None
+    sources._resolve_attendee_source = MagicMock(side_effect=lambda email: alice if email == "alice@x" else bob)
+    return sources, alice, bob
+
+
+def test_propagate_goes_on_after_a_failing_copy():
+    sources, _, bob = _two_attendees("update_event")
+    updated = _organized_event(attendees=("alice@x", "bob@x"))
+    bob.get_master_event_by_uid.return_value = _event(9)
+    sources.propagate(ScopeResult(result=updated, touched=[(updated, EventAction.UPDATE)]), owner_uid="boss@x")
+    bob.update_event.assert_called_once()
+
+
+def test_propagate_goes_on_after_a_failing_realignment():
+    sources, _, bob = _two_attendees("realign_detached_occurrences")
+    moved = _organized_event(attendees=("alice@x", "bob@x"))
+    bob.get_master_event_by_uid.return_value = _event(9)
+    scope = ScopeResult(result=moved, touched=[], realign_from=datetime(2026, 6, 1, 9, tzinfo=timezone.utc),
+                        realign_to=datetime(2026, 6, 1, 10, tzinfo=timezone.utc))
+    sources.propagate(scope, owner_uid="boss@x")
+    bob.realign_detached_occurrences.assert_called_once()
+
+
+def test_sync_attendee_list_goes_on_after_a_failing_copy():
+    sources, alice, bob = _two_attendees("insert_event")
+    alice.get_master_event_by_uid.return_value = None
+    original = _organized_event(attendees=("boss@x",), organizer="boss@x")
+    updated = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
+    bob.insert_event.assert_called_once()
+
+
+def test_sync_attendee_list_goes_on_after_a_failing_removal():
+    sources, _, bob = _two_attendees("delete_event")
+    bob.get_master_event_by_uid.return_value = _event(9)
+    original = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
+    updated = _organized_event(attendees=("boss@x",), organizer="boss@x")
+    sources._sync_attendee_list(original=original, updated=updated, owner_uid="boss@x")
+    bob.delete_event.assert_called_once_with("e9")
+
+
+def test_propagate_occurrence_lands_next_to_the_series():
+    """An occurrence the organizer detaches goes to the calendar holding the series of the attendee."""
+    sources, default, holder, _ = _moved_copy()
+    occurrence = _organized_event(recurrence_id=datetime(2026, 6, 1, 9, tzinfo=timezone.utc))
+    sources.propagate(ScopeResult(result=occurrence, touched=[(occurrence, EventAction.INSERT)]), owner_uid="boss@x")
+    holder.insert_event.assert_called_once()
+    default.insert_event.assert_not_called()
+
+
+def test_propagate_split_series_lands_next_to_the_original():
+    """The following occurrences cut from a series go where the attendee holds the series, with its reminders."""
+    sources, default, holder, copy = _moved_copy()
+    copy.reminders = [CalReminder(method=ReminderMethod.POPUP, minutes_before=10)]
+    following = _event(10, organizer=CalOrganizer(email="boss@x"), attendees=[CalAttendee(email="alice@x")],
+                       uid_parent_split="e9")
+    sources.propagate(ScopeResult(result=following, touched=[(following, EventAction.INSERT)]), owner_uid="boss@x")
+    inserted = holder.insert_event.call_args[0][0]
+    assert (inserted.calendar_key, inserted.reminders) == ("old", copy.reminders)
+    default.insert_event.assert_not_called()
+
+
+def test_propagate_realigns_the_copy_out_of_the_default_calendar():
+    sources, default, holder, _ = _moved_copy()
+    moved = _organized_event()
+    scope = ScopeResult(result=moved, touched=[], realign_from=datetime(2026, 6, 1, 9, tzinfo=timezone.utc),
+                        realign_to=datetime(2026, 6, 1, 10, tzinfo=timezone.utc))
+    sources.propagate(scope, owner_uid="boss@x")
+    holder.realign_detached_occurrences.assert_called_once()
+    default.realign_detached_occurrences.assert_not_called()

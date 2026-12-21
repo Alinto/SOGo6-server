@@ -553,3 +553,44 @@ def test_find_by_calendar_of_object_names_by_batches(monkeypatch):
     RepositoryEvent(db).find_by_calendar("cal-key-1", start, end, object_names=["a.ics", "b.ics", "c.ics"])
     by_names = [condition.conditions[1] for condition in db.conditions]
     assert [[c.param_value for c in by_names[0].conditions], by_names[1].param_value] == [["a.ics", "b.ics"], "c.ics"]
+
+
+# ========== find_removed ==========
+
+def test_find_removed_the_last_revision_deleted():
+    db = FakeDB()
+    db.select_result = [_build_row(_make_event(key="k3", sequence=3)), _build_row(_make_event(key="k5", sequence=5))]
+    assert RepositoryEvent(db).find_removed("cal-k", "evt@example.com").key == "k5"
+    assert repr(db.last_select_condition) == (
+        "AndCondition(EqualCondition(calendar_key == 'cal-k') AND EqualCondition(uid == 'evt@example.com')"
+        " AND EqualCondition(is_deleted == True))"
+    )
+
+
+def test_find_removed_without_deleted_row():
+    assert RepositoryEvent(FakeDB()).find_removed("cal-k", "evt@example.com") is None
+
+
+def test_find_by_keys_in_one_query():
+    db = FakeDB()
+    db.select_result = [_build_row(_make_master(key="k1"))]
+    result = RepositoryEvent(db).find_by_keys("cal-k", ["k1", "k2"])
+    assert repr(db.last_select_condition) == (
+        "AndCondition(EqualCondition(calendar_key == 'cal-k') AND EqualCondition(is_deleted == False)"
+        " AND OrCondition(EqualCondition(key == 'k1') OR EqualCondition(key == 'k2')))"
+    )
+    assert [event.key for event in result] == ["k1"]
+
+
+def test_find_by_keys_by_batches():
+    db = FakeDB()
+    queries = []
+    select = db.select_from_table
+
+    def counted(*args, **kwargs):
+        queries.append(kwargs["condition"])
+        return select(*args, **kwargs)
+
+    db.select_from_table = counted
+    RepositoryEvent(db).find_by_keys("cal-k", [f"k{index}" for index in range(250)])
+    assert len(queries) == 2

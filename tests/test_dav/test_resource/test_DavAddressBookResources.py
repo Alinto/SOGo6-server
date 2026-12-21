@@ -14,6 +14,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
     DAV_WRITE,
+    DAV_WRITE_PROPERTIES,
 )
 from app.manager.dav.protocol.model.AddressDataRequest import AddressDataRequest
 from app.manager.dav.protocol.model.DavHref import DavHref
@@ -236,3 +237,51 @@ def test_body_with_a_nul_character_refused():
     with pytest.raises(RequestException) as exc_info:
         DavAddressObjectResource.read_body(body=b"BEGIN:VCARD\x00", media_type="text/vcard", charset=None)
     assert exc_info.value.error == err.ERROR_DAV_ADDRESS_DATA_INVALID
+
+
+# ========== Tests for PROPPATCH on an address book ==========
+
+
+class _RenamingInterface(FakeContactInterface):
+    """The contacts module refusing or recording the change of the properties of an address book."""
+
+    def __init__(self, error=None):
+        super().__init__()
+        self.error = error
+        self.updated = None
+
+    def update_addressbook(self, addressbook_name, props):
+        if self.error is not None:
+            raise RequestException(error=self.error)
+        self.updated = (addressbook_name, props)
+
+
+_RENAMED = DavProps(values={DavName(namespace="DAV:", name="displayname"): DavText(value="Work")})
+
+
+def _book_granted(interface, privileges):
+    properties = DavProps(values={DAV_CURRENT_USER_PRIVILEGE_SET: DavPrivilegeSet(privileges=privileges)})
+    return DavAddressBookResource(account=ACCOUNT, name="personal", properties=properties, contact_interface=interface)
+
+
+def test_address_book_properties_lacking_privilege():
+    """A user not granted write-properties is refused before anything is written (RFC 3744 section 7.1.1)."""
+    interface = _RenamingInterface()
+    with pytest.raises(DavPrivilegeException) as ex:
+        _book_granted(interface, (DAV_READ,)).update_properties(_RENAMED)
+    assert (ex.value.error, ex.value.privilege.name.name) == (err.ERROR_CONTACT_ACCESS_DENIED, "write-properties")
+    assert ex.value.href.path.endswith("/Contacts/personal/")
+    assert interface.updated is None
+
+
+def test_address_book_properties_refused_by_the_module():
+    interface = _RenamingInterface(error=err.ERROR_CONTACT_ACCESS_DENIED)
+    with pytest.raises(DavPrivilegeException) as ex:
+        _book_granted(interface, (DAV_READ, DAV_WRITE_PROPERTIES)).update_properties(_RENAMED)
+    assert ex.value.privilege.name.name == "write-properties"
+
+
+def test_address_book_properties_written():
+    interface = _RenamingInterface()
+    _book_granted(interface, (DAV_READ, DAV_WRITE_PROPERTIES)).update_properties(_RENAMED)
+    assert interface.updated == ("personal", _RENAMED)

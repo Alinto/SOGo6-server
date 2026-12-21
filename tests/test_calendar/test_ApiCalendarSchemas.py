@@ -173,3 +173,23 @@ def test_counter_date_start_after_the_last_date():
     """A start that passes 9999 once in UTC is refused as invalid, not a server error."""
     with pytest.raises(ValidationError):
         ProposalSchema().load({"date_start": "9999-12-31T23:59:59-05:00", "sequence": 0})
+
+
+@pytest.mark.parametrize("field, value", [
+    ("by_month", [13]), ("by_month", [0]), ("by_month_day", [0]), ("by_month_day", [32]), ("by_year_day", [367]),
+    ("by_week_no", [-54]), ("by_set_pos", [0]), ("count", 0),
+])
+def test_recurrence_part_out_of_range(field, value):
+    with pytest.raises(ValidationError):
+        CalendarEventCreateSchema().load({
+            "title": "T", "date_start": "2026-01-05T09:00:00Z", "date_end": "2026-01-05T10:00:00Z",
+            "recurrence_rule": {"frequency": "yearly", field: value},
+        })
+
+
+def test_recurrence_by_day_any_case():
+    loaded = CalendarEventCreateSchema().load({
+        "title": "T", "date_start": "2026-01-05T09:00:00Z", "date_end": "2026-01-05T10:00:00Z",
+        "recurrence_rule": {"frequency": "monthly", "by_day": ["mo", "-1Fr"]},
+    })
+    assert loaded["recurrence_rule"]["by_day"] == ["MO", "-1FR"]

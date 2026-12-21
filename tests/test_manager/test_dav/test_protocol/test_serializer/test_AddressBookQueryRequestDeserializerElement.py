@@ -188,3 +188,19 @@ def test_default_collation_and_elements_out_of_carddav_ignored():
         b"<C:text-match collation='default'>a</C:text-match></C:prop-filter></C:filter>"
     )
     assert query.addressbook_filter.prop_filters[0].text_matches[0].collation == DavCollation.UNICODE_CASEMAP
+
+
+def test_too_many_conditions_refused():
+    # Each condition is evaluated on each card of the address book: their number is bounded, as the hrefs
+    conditions = b"<C:prop-filter name='FN'><C:text-match>a</C:text-match></C:prop-filter>" * 60
+    with pytest.raises(RequestException) as raised:
+        _query(b"<C:filter>" + conditions + b"</C:filter>")
+    assert raised.value.error == err.ERROR_DAV_REQUEST_TOO_LARGE
+
+
+def test_too_long_text_refused():
+    # Each text is folded for each property of each card: its length is bounded
+    with pytest.raises(RequestException) as raised:
+        _query(b"<C:filter><C:prop-filter name='FN'><C:text-match>" + b"a" * 5000 + b"</C:text-match></C:prop-filter>"
+               b"</C:filter>")
+    assert raised.value.error == err.ERROR_DAV_REQUEST_TOO_LARGE

@@ -865,3 +865,14 @@ def test_parse_task_attendee_proposed_new_time_dropped():
     assert (task.component_type, task.attendees[0].email, task.attendees[0].proposed_date_start) == (
         ComponentType.TASK, "bob@example.org", None
     )
+
+
+@pytest.mark.parametrize("part", [
+    "BYMONTH=13", "BYMONTH=0", "BYMONTHDAY=0", "BYMONTHDAY=32", "BYMONTHDAY=-32", "BYYEARDAY=367",
+    "BYWEEKNO=54", "BYSETPOS=0", "BYSETPOS=367", "COUNT=0",
+])
+def test_rrule_part_out_of_range_is_dropped(deserializer, part):
+    ics = _component_ics(
+        "VEVENT", "DTSTART:20260105T090000Z", "DTEND:20260105T100000Z", f"RRULE:FREQ=YEARLY;{part}",
+    )
+    assert deserializer.deserialize(ics).recurrence_rule is None

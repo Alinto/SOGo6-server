@@ -7,6 +7,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CARDDAV_PARAM_FILTER,
     CARDDAV_PROP_FILTER,
     CARDDAV_TEXT_MATCH,
+    DAV_MAX_FILTERS,
     NS_CARDDAV,
 )
 from app.manager.dav.protocol.model.AddressBookFilter import AddressBookFilter
@@ -35,10 +36,15 @@ class AddressBookFilterDeserializerElement(Deserializer[Element, AddressBookFilt
         :param data: The filter element
         :type data: Element
         :raises RequestException: ERROR_DAV_XML_INVALID for an unknown test, a condition misplaced or without name,
-            is-not-defined with other conditions, or the errors of a text-match
+            is-not-defined with other conditions, or the errors of a text-match, ERROR_DAV_REQUEST_TOO_LARGE for more
+            than DAV_MAX_FILTERS conditions
         :return: The filter
         :rtype: AddressBookFilter
         """
+        # The filter element is one of CardDAV
+        conditions: int = sum(1 for element in data.iter() if element.tag.startswith(f"{{{NS_CARDDAV}}}")) - 1
+        if conditions > DAV_MAX_FILTERS:
+            raise RequestException(error=err.ERROR_DAV_REQUEST_TOO_LARGE)
         prop_filters: list[AddressBookPropFilter] = [
             self._prop_filter(condition) for condition in self._conditions(data, (CARDDAV_PROP_FILTER,))
         ]

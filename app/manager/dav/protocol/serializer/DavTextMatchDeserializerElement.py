@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from xml.etree.ElementTree import Element
 
+from app.manager.dav.protocol.DavProtocolConst import DAV_MAX_TEXT_MATCH
 from app.manager.dav.protocol.model.DavTextMatch import DavTextMatch
 from app.manager.dav.protocol.model.enums.DavCollation import DavCollation
 from app.manager.dav.protocol.model.enums.DavMatchType import DavMatchType
@@ -21,7 +22,8 @@ class DavTextMatchDeserializerElement(Deserializer[Element, DavTextMatch]):
         :param data: The text-match element
         :type data: Element
         :raises RequestException: ERROR_DAV_COLLATION_NOT_SUPPORTED for a collation other than i;ascii-casemap,
-            i;unicode-casemap and i;octet, ERROR_DAV_XML_INVALID for an unknown match type or negation
+            i;unicode-casemap and i;octet, ERROR_DAV_XML_INVALID for an unknown match type or negation,
+            ERROR_DAV_REQUEST_TOO_LARGE for a text longer than DAV_MAX_TEXT_MATCH characters
         :return: The text-match
         :rtype: DavTextMatch
         """
@@ -39,4 +41,6 @@ class DavTextMatchDeserializerElement(Deserializer[Element, DavTextMatch]):
             raise RequestException(error=err.ERROR_DAV_XML_INVALID) from ex
         if negate not in ("yes", "no"):
             raise RequestException(error=err.ERROR_DAV_XML_INVALID)
+        if len(data.text or "") > DAV_MAX_TEXT_MATCH:
+            raise RequestException(error=err.ERROR_DAV_REQUEST_TOO_LARGE)
         return DavTextMatch(text=data.text or "", match_type=match_type, collation=collation, negate=negate == "yes")

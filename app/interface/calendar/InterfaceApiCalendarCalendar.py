@@ -16,6 +16,7 @@ from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS, ShareCalendar
+from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.imip.ImipSender import ImipSender
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
@@ -290,6 +291,9 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             existing: CalEvent = self.module.get_event(calendar_user, event_key, action=CalendarPermissionAction.MODIFY)
             answer: AttendeeStatus | None = existing.attendance_status_for(calendar_user.owner.mail)
             event_update: CalEvent = self._event_deserializer.deserialize_with_update(existing, body)
+            if "attendees" in body:
+                # A form read before the answers of the attendees sends them back as they were
+                AttendanceProcessor.keep_answers(calendar_user=calendar_user, stored=[existing], events=[event_update])
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
             updated: CalEvent = self.module.update_event(calendar_user, event_key, event_update, organizer)
             messages: list[ImipMessage | None] = []
@@ -424,13 +428,36 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             return create_api_base_response(None, ex.error)
 
     def delete_event(self, event_key: str) -> tuple[dict[str, Any], int]:
-        """Delete an event, sending an iMIP cancellation to attendees when the organizer deletes it."""
+        """Delete an event, sending an iMIP cancellation to attendees when the organizer deletes it. An invitation its
+        attendee deletes is declined first (RFC 6638 section 3.2.2.4), as DAV does, the organizer receiving the REPLY
+        once it is deleted: a delegate allowed to delete the event but not to answer for its owner deletes it without
+        answering, another failure of the answer deletes nothing."""
         try:
-            cancelled: CalEvent | None = self.module.delete_event(self._event_user_for(event_key), event_key)
+            calendar_user: CalendarUser = self._event_user_for(event_key)
+            # Read as the user sees it: an event the share hides is unknown, 404, one shown masked declines nothing
+            event: CalEvent = self.module.get_event(calendar_user, event_key)
+            refused: bool = False
+            # A delegate not allowed to delete answers nothing: its deletion is refused below
+            if AttendanceProcessor.declined_by_removal(calendar_user=calendar_user, event=event) and (
+                self.module.get_event_permissions(calendar_user, event_key).can_delete
+            ):
+                try:
+                    self.module.set_attendance_status(
+                        calendar_user, event_key=event_key, status=AttendeeStatus.DECLINED, sequence=event.sequence
+                    )
+                except RequestException as ex:
+                    if ex.error is not ERROR_CALENDAR_ACCESS_DENIED:
+                        raise
+                    refused = True
+            cancelled: CalEvent | None = self.module.delete_event(calendar_user, event_key)
+            imip_msg: ImipMessage | None = None
             if cancelled is not None:
-                imip_msg: ImipMessage | None = ImipBuilder.build_cancel(cancelled)
-                if imip_msg is not None:
-                    ImipSender.send(self._mail_outgoing, imip_msg)
+                imip_msg = ImipBuilder.build_cancel(cancelled)
+            # The REPLY declining an invitation goes as the DAV server sends it, unless the answer is refused
+            elif not refused and not calendar_user.organizes(event):
+                imip_msg = ImipBuilder.build_decline(event, calendar_user)
+            if imip_msg is not None:
+                ImipSender.send(self._mail_outgoing, imip_msg)
             return create_api_base_response(None)
         except RequestException as ex:
             logger_api.error("delete_event failed for user %s event %s: %s", self.user.uid, event_key, ex)

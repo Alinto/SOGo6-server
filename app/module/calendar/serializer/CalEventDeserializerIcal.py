@@ -667,17 +667,17 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
 
         interval_list = prop.get("INTERVAL", [])
         interval = int(str(interval_list[0])) if interval_list else 1
-        # A positive integer (RFC 5545 section 3.3.10): another one would never move to the next occurrence
-        if interval < 1:
-            raise ValueError(f"INTERVAL must be positive, got {interval}")
+        # Positive integers (RFC 5545 section 3.3.10): another INTERVAL would never move to the next occurrence
+        if interval < 1 or (count is not None and count < 1):
+            raise ValueError(f"INTERVAL and COUNT must be positive, got {interval} and {count}")
 
         wkst_list = prop.get("WKST", [])
         week_start = str(wkst_list[0]).upper() if wkst_list else "MO"
 
-        def _int_list(key: str, last: int | None = None) -> list[int] | None:
+        def _int_list(key: str, first: int, last: int, signed: bool = False) -> list[int] | None:
             values: list[int] = [int(str(v)) for v in prop.get(key, [])]
-            # A time of day (RFC 5545 section 3.3.10)
-            if last is not None and not all(0 <= value <= last for value in values):
+            # The range of the part (RFC 5545 section 3.3.10), a signed value counting from the end
+            if not all(first <= (abs(value) if signed else value) <= last for value in values):
                 raise ValueError(f"{key} out of range: {values}")
             return values or None
 
@@ -689,15 +689,17 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
             until=until,
             count=count,
             by_day=by_day,
-            by_month_day=_int_list("BYMONTHDAY"),
-            by_month=_int_list("BYMONTH"),
-            by_year_day=_int_list("BYYEARDAY"),
-            by_week_no=_int_list("BYWEEKNO"),
-            by_set_pos=_int_list("BYSETPOS"),
-            by_hour=_int_list("BYHOUR", last=23),
-            by_minute=_int_list("BYMINUTE", last=59),
+            by_month_day=_int_list("BYMONTHDAY", first=1, last=31, signed=True),
+            by_month=_int_list("BYMONTH", first=1, last=12),
+            by_year_day=_int_list("BYYEARDAY", first=1, last=366, signed=True),
+            by_week_no=_int_list("BYWEEKNO", first=1, last=53, signed=True),
+            by_set_pos=_int_list("BYSETPOS", first=1, last=366, signed=True),
+            by_hour=_int_list("BYHOUR", first=0, last=23),
+            by_minute=_int_list("BYMINUTE", first=0, last=59),
             # The second 60 of a leap second read as 59, dates having none (RFC 5545 section 3.3.5)
-            by_second=list(dict.fromkeys(min(second, 59) for second in _int_list("BYSECOND", last=60) or [])) or None,
+            by_second=list(
+                dict.fromkeys(min(second, 59) for second in _int_list("BYSECOND", first=0, last=60) or [])
+            ) or None,
             week_start=week_start,
         )
 

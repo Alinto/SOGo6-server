@@ -280,3 +280,16 @@ def test_put_addressbook_share_revoking_unknown_profile_succeeds():
     _, status = inter.put_addressbook_share("key", [])
     assert status == 200
     assert removed == ["bob@example.com"]
+
+
+# ========== recipient of a share ==========
+
+def test_share_to_a_user_no_source_knows_refused():
+    """A uid no user source knows is never granted rights: nothing is written (S001101)."""
+    inter = _build_interface()
+    del inter._resolve_to_user
+    response, _ = inter.patch_addressbook_share(
+        "k", [{"uid": "ghost@example.com", "user_class": "user", "rights": _VIEW_RIGHTS}]
+    )
+    assert response["error_code"] == err.ERROR_SHARE_TARGET_USER_NOT_FOUND.c
+    inter.module.patch_addressbook_share.assert_not_called()

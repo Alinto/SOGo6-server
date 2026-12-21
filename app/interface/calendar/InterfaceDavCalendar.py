@@ -35,6 +35,7 @@ from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.CalendarConst import CALENDAR_EVENT_LOCK_PREFIX, MAX_FREEBUSY_DAYS
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
+from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.imip.ImipSender import ImipSender
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
@@ -68,7 +69,6 @@ if TYPE_CHECKING:
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
     from app.manager.dav.protocol.model.DavName import DavName
-    from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.CalEventFile import CalEventFile
@@ -711,7 +711,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :param body: The VCALENDAR of the event
         :type body: str
         :param keep_answers: Whether the client writes on the version of its schedule tag: the answers of the other
-            attendees the server applied since are kept (see _keep_answers)
+            attendees the server applied since are kept (see AttendanceProcessor.keep_answers)
         :type keep_answers: bool
         :raises RequestException: the errors of the deserializer, of CalEvent.validate for the components of their
             organizer or of _require_owner_organizer, before anything is written, or of the calendar module
@@ -725,7 +725,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         )
         events: list[CalEvent] = deserializer.deserialize_with_update(stored, body)
         if keep_answers:
-            InterfaceDavCalendar._keep_answers(calendar_user=calendar_user, stored=stored, events=events)
+            AttendanceProcessor.keep_answers(calendar_user=calendar_user, stored=stored, events=events)
         # The calendar module writes each component in turn: the ones of their organizer are checked before the first
         # write. The attendee of an invitation received by mail answers it whatever its content; the changes its
         # client keeps in its copy are checked by the module as each component is written
@@ -831,20 +831,25 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             self.module.delete_task(calendar_user, events[0].require_key)
         else:
             for event in events[:1] if events[0].recurrence_id is None else events:
-                if declines and InterfaceDavCalendar._declines(calendar_user=calendar_user, event=event):
-                    self._decline(calendar_user=calendar_user, event=event)
+                refused: bool = (
+                    declines
+                    and AttendanceProcessor.declined_by_removal(calendar_user=calendar_user, event=event)
+                    and not self._decline(calendar_user=calendar_user, event=event)
+                )
                 cancelled: CalEvent | None = self.module.delete_event(calendar_user, event.require_key)
                 if cancelled is not None:
                     self._send(ImipBuilder.build_cancel(cancelled))
                 # An event the user organizes, moved by its client to another of its calendars, is neither cancelled
-                # nor declined
-                elif reply and not calendar_user.organizes(event) and not self._client_sends_its_replies():
+                # nor declined; a delegate not allowed to answer deletes it without declining it
+                elif reply and not refused and not (
+                    calendar_user.organizes(event) or self._client_sends_its_replies()
+                ):
                     self._send(ImipBuilder.build_decline(event, calendar_user))
         del self._events_by_name[(calendar_name, object_name)]
 
-    def _decline(self, calendar_user: CalendarUser, event: CalEvent) -> None:
-        """Record the answer declining an invitation the user removes, as an answer written by PUT. A delegate allowed
-        to delete the event but not to answer for its owner deletes it without answering."""
+    def _decline(self, calendar_user: CalendarUser, event: CalEvent) -> bool:
+        """Record the answer declining an invitation the user removes, as an answer written by PUT. False for a
+        delegate allowed to delete the event but not to answer for its owner, which deletes it without answering."""
         try:
             self.module.set_attendance_status(
                 calendar_user=calendar_user,
@@ -855,43 +860,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         except RequestException as ex:
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise
-
-    @staticmethod
-    def _declines(calendar_user: CalendarUser, event: CalEvent) -> bool:
-        """Return whether removing an event declines it: an invitation of another organizer the owner of the calendar
-        has not declined yet. Whatever the SCHEDULE-AGENT of the organizer on the copy, as the answer an attendee writes
-        by PUT, which the calendar module records on the event of an organizer of the same server whatever this
-        parameter: a client handling its own scheduling, as Outlook does, still has its answer read by the organizer."""
-        answer: AttendeeStatus | None = event.attendance_status_for(calendar_user.owner.mail)
-        return (
-            event.organizer is not None
-            and not calendar_user.organizes(event)
-            and answer is not None
-            and answer != AttendeeStatus.DECLINED
-        )
-
-    @staticmethod
-    def _keep_answers(calendar_user: CalendarUser, stored: list[CalEvent], events: list[CalEvent]) -> None:
-        """Give back to each component the answers of its attendees but the owner of the calendar, as the server applied
-        them: a client writing on the version of its schedule tag has not read the answers arrived since (RFC 6638
-        section 3.2.10.1). A component is compared with the stored one of its RECURRENCE-ID, or the series for a new
-        occurrence; an attendee the client adds keeps the answer written.
-
-        :param calendar_user: The user writing the object and the owner of its calendar
-        :type calendar_user: CalendarUser
-        :param stored: The stored components of the object
-        :type stored: list[CalEvent]
-        :param events: The components the client writes, changed in place
-        :type events: list[CalEvent]
-        """
-        owner: frozenset[str] = lower_addresses(calendar_user.owner.mail, *calendar_user.owner.extra_mail)
-        by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
-        for event in events:
-            replaced: CalEvent = by_slot.get(event.recurrence_id, stored[0])
-            for attendee in event.attendees:
-                kept: CalAttendee | None = replaced.attendee_for(attendee.email)
-                if kept is not None and attendee.email.lower() not in owner:
-                    attendee.status = kept.status
+            return False
+        return True
 
     def _client_keeps_attendee_changes(self) -> bool:
         """Return whether the client keeps in the copy of an attendee the changes its user makes to the content of the

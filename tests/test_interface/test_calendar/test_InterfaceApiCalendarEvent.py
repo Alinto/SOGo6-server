@@ -460,3 +460,98 @@ def test_accept_new_time_sends_request():
     assert module.answer_proposal.call_args.kwargs["attendee_email"] == "bob@example.com"
     assert module.answer_proposal.call_args.kwargs["accept"] is True
     inter._mail_outgoing.send_raw_message.assert_called_once()
+
+
+# ========== answers of the attendees ==========
+
+def test_patch_event_keeps_the_answers_recorded_since():
+    """The organizer sends back the attendees of a form read before Bob answered: his answer stays, the one of the
+    user writing is the one sent."""
+    stored = _make_event(
+        organizer=CalOrganizer(email="user@example.com"),
+        attendees=[
+            CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED),
+            CalAttendee(email="user@example.com", status=AttendeeStatus.NEEDS_ACTION),
+        ],
+    )
+    module = MagicMock()
+    module.get_event.return_value = stored
+    module.update_event.return_value = stored
+    inter = _build_interface(module)
+    inter.patch_event("evt-key", {"title": "New", "attendees": [
+        {"email": "bob@example.com", "status": "needs-action"},
+        {"email": "user@example.com", "status": "accepted"},
+    ]})
+    written = module.update_event.call_args.args[2]
+    assert [attendee.status for attendee in written.attendees] == [AttendeeStatus.ACCEPTED, AttendeeStatus.ACCEPTED]
+
+
+@pytest.mark.parametrize("answer, declined", [(AttendeeStatus.ACCEPTED, True), (AttendeeStatus.DECLINED, False)])
+def test_delete_event_of_an_invitation_declines_it(answer, declined):
+    """An invitation its attendee deletes is declined first, as DAV does (RFC 6638 section 3.2.2.4)."""
+    invitation = _make_event(
+        organizer=CalOrganizer(email="bob@example.com"),
+        attendees=[CalAttendee(email="user@example.com", status=answer)],
+    )
+    module = MagicMock()
+    module.get_event.return_value = invitation
+    module.delete_event.return_value = None
+    module.set_attendance_status.return_value = replace(
+        invitation, attendees=[CalAttendee(email="user@example.com", status=AttendeeStatus.DECLINED)]
+    )
+    inter = _build_interface(module)
+    response, _ = inter.delete_event("evt-key")
+    assert response["error_code"] == "S000000"
+    assert module.set_attendance_status.called == declined
+    if declined:
+        assert module.set_attendance_status.call_args.kwargs["status"] == AttendeeStatus.DECLINED
+    # The REPLY declining it goes in both cases, as the DAV server sends it
+    sent = [call.args[1]["To"] for call in inter._mail_outgoing.send_raw_message.call_args_list]
+    assert sent == ["bob@example.com"]
+
+
+def test_delete_event_hidden_from_the_user_is_unknown():
+    """An event the share hides is unknown to the user deleting it: 404, as when reading it, not 403."""
+    module = MagicMock()
+    module.get_event.side_effect = RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
+    inter = _build_interface(module)
+    response, _ = inter.delete_event("evt-key")
+    assert "action" not in module.get_event.call_args.kwargs
+    assert response["error_code"] == err.ERROR_CALENDAR_EVENT_NOT_FOUND.c
+    module.delete_event.assert_not_called()
+
+
+@pytest.mark.parametrize("error, deleted", [
+    (err.ERROR_CALENDAR_ACCESS_DENIED, True),
+    (err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED, False),
+])
+def test_delete_event_whose_decline_fails(error, deleted):
+    """A delegate not allowed to answer deletes the invitation without answering; another failure deletes nothing."""
+    invitation = _make_event(
+        organizer=CalOrganizer(email="bob@example.com"),
+        attendees=[CalAttendee(email="user@example.com", status=AttendeeStatus.ACCEPTED)],
+    )
+    module = MagicMock()
+    module.get_event.return_value = invitation
+    module.delete_event.return_value = None
+    module.set_attendance_status.side_effect = RequestException(error=error)
+    inter = _build_interface(module)
+    response, _ = inter.delete_event("evt-key")
+    assert (response["error_code"] == "S000000", module.delete_event.called) == (deleted, deleted)
+    inter._mail_outgoing.send_raw_message.assert_not_called()
+
+
+def test_delete_event_without_the_right_to_delete_declines_nothing():
+    """A delegate who may answer but not delete: the deletion is refused, and no decline reaches the organizer."""
+    invitation = _make_event(
+        organizer=CalOrganizer(email="bob@example.com"),
+        attendees=[CalAttendee(email="user@example.com", status=AttendeeStatus.ACCEPTED)],
+    )
+    module = MagicMock()
+    module.get_event.return_value = invitation
+    module.get_event_permissions.return_value.can_delete = False
+    module.delete_event.side_effect = RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+    inter = _build_interface(module)
+    response, _ = inter.delete_event("evt-key")
+    assert response["error_code"] == err.ERROR_CALENDAR_ACCESS_DENIED.c
+    module.set_attendance_status.assert_not_called()

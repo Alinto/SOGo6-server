@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from collections import OrderedDict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.config.db import tables as tbl
 from app.module.calendar.model.CalEventReminder import CalEventReminder
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.utils.datetime.DateTimeUtils import to_utc
-from app.utils.db.Condition import (AndCondition, Condition, EqualCondition, GreaterOrEqualCondition, JoinClause,
-                                     LessOrEqualCondition)
+from app.utils.db.Condition import (AndCondition, Condition, EqualCondition, GreaterOrEqualCondition, IsNullCondition,
+                                     JoinClause, LessOrEqualCondition, OrCondition)
 
 if TYPE_CHECKING:
     from app.manager.db.ClientSQL import ClientSQL
@@ -76,35 +76,49 @@ class RepositoryReminder:
         user_uid: str | None = None,
         method: ReminderMethod | None = None,
     ) -> list[CalEventReminder]:
-        """Return non-deleted reminders with trigger_at in [start, end].
+        """Return non-deleted reminders with trigger_at in [start, end], and the ones of the series running at start
+        whose first trigger is before end, sorted by trigger.
 
-        Uses INNER JOIN on sogo_events and sogo_calendars to filter by user
-        and exclude soft-deleted events in a single SQL query.
+        Two queries, each one served by an index: the reminders of the window (idx_rem_trigger) and the ones of the
+        running series (idx_evt_recurring); one condition holding both would read every past reminder. A reminder of
+        a series in the window is returned once.
         Returned CalEventReminder objects have title, location, timezone and
         calendar_timezone set to None - the caller enriches them from the full CalEvent.
         """
+        q_trigger: str = f"{tbl.TABLE_REMINDER.name}.{tbl.COL_REM_TRIGGER_AT.name}"
+        window: list[tuple[Any, ...]] = self._select_pending(
+            condition=AndCondition(GreaterOrEqualCondition(q_trigger, start), LessOrEqualCondition(q_trigger, end)),
+            user_uid=user_uid,
+            method=method,
+        )
+        in_window: set[tuple[Any, ...]] = set(window)
+        # The series reminded before the window, sorted before it
+        earlier: list[tuple[Any, ...]] = [
+            row
+            for row in self._select_pending(
+                condition=self._running_series(start, end), user_uid=user_uid, method=method
+            )
+            if row not in in_window
+        ]
+        return [self._row_to_model(row) for row in earlier + window]
+
+    def _select_pending(
+        self, condition: Condition, user_uid: str | None, method: ReminderMethod | None
+    ) -> list[tuple[Any, ...]]:
+        """Return the rows of the non-deleted reminders of non-deleted events holding the condition, of the user and the
+        method when given, sorted by trigger: INNER JOIN on sogo_events and sogo_calendars."""
         rem: str = tbl.TABLE_REMINDER.name
         evt: str = tbl.TABLE_EVENT.name
         cal: str = tbl.TABLE_CALENDAR.name
-
-        q_trigger: str = f"{rem}.{tbl.COL_REM_TRIGGER_AT.name}"
-        q_rem_deleted: str = f"{rem}.{tbl.COL_REM_IS_DELETED.name}"
-        q_evt_deleted: str = f"{evt}.{tbl.COL_EVT_IS_DELETED.name}"
-
-        condition = AndCondition(
-            AndCondition(
-                GreaterOrEqualCondition(q_trigger, start),
-                LessOrEqualCondition(q_trigger, end),
-            ),
-            AndCondition(
-                EqualCondition(q_rem_deleted, False),
-                EqualCondition(q_evt_deleted, False),
-            ),
+        query: Condition = AndCondition(
+            condition,
+            EqualCondition(f"{rem}.{tbl.COL_REM_IS_DELETED.name}", False),
+            EqualCondition(f"{evt}.{tbl.COL_EVT_IS_DELETED.name}", False),
         )
         if user_uid is not None:
-            condition = AndCondition(condition, EqualCondition(f"{cal}.{tbl.COL_CAL_USER_UID.name}", user_uid))
+            query = AndCondition(query, EqualCondition(f"{cal}.{tbl.COL_CAL_USER_UID.name}", user_uid))
         if method is not None:
-            condition = AndCondition(condition, EqualCondition(f"{rem}.{tbl.COL_REM_METHOD.name}", method.value))
+            query = AndCondition(query, EqualCondition(f"{rem}.{tbl.COL_REM_METHOD.name}", method.value))
 
         find_cols: OrderedDict[str, list[Column]] = OrderedDict({
             rem: [tbl.COL_REM_EVENT_KEY, tbl.COL_REM_METHOD, tbl.COL_REM_MINUTES, tbl.COL_REM_TRIGGER_AT],
@@ -115,14 +129,26 @@ class RepositoryReminder:
             JoinClause(table=evt, left_col=f"{rem}.{tbl.COL_REM_EVENT_KEY.name}", right_col=f"{evt}.{tbl.COL_EVT_KEY.name}"),
             JoinClause(table=cal, left_col=f"{evt}.{tbl.COL_EVT_CALENDAR_KEY.name}", right_col=f"{cal}.{tbl.COL_CAL_KEY.name}"),
         ]
-        rows = self._db.select_from_several_table(
+        return list(self._db.select_from_several_table(
             table=tbl.TABLE_REMINDER,
             joins=joins,
             columns_dict=find_cols,
-            condition=condition,
-            sort_by=q_trigger,
+            condition=query,
+            sort_by=f"{rem}.{tbl.COL_REM_TRIGGER_AT.name}",
+        ))
+
+    @staticmethod
+    def _running_series(start: datetime, end: datetime) -> Condition:
+        """Return the condition of the reminders of the series running at start, their first trigger before end: the
+        reminder of a series is the one of its first occurrence, read as long as the series runs, its occurrences found
+        by expansion (see ReminderEngine)."""
+        evt: str = tbl.TABLE_EVENT.name
+        series_end: str = f"{evt}.{tbl.COL_EVT_DATE_END_RECUR.name}"
+        return AndCondition(
+            EqualCondition(f"{evt}.{tbl.COL_EVT_IS_RECURRING.name}", True),
+            LessOrEqualCondition(f"{tbl.TABLE_REMINDER.name}.{tbl.COL_REM_TRIGGER_AT.name}", end),
+            OrCondition(IsNullCondition(series_end), GreaterOrEqualCondition(series_end, start)),
         )
-        return [self._row_to_model(row) for row in rows]
 
     @staticmethod
     def _row_to_model(row: tuple) -> CalEventReminder:

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from app.module.calendar.model.CalEventReminder import CalEventReminder
 from app.module.calendar.rrule.RruleEngine import RruleEngine
+from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
     from app.module.calendar.model.CalEvent import CalEvent
@@ -72,7 +73,12 @@ class ReminderEngine:
         duration: timedelta = master.duration
         expand_end: datetime = now + duration + timedelta(minutes=reminder.minutes_before) + lookahead
 
-        occurrences: list[CalEvent] = self._rrule_engine.expand(master, expand_start, expand_end)
+        try:
+            occurrences: list[CalEvent] = self._rrule_engine.expand(master, expand_start, expand_end)
+        except (OverflowError, ValueError) as ex:
+            # A rule stored before its values were checked: the reminders of the other events are still computed
+            logger_calendar.warning("Reminders of series %s skipped, expansion failed: %s", master.uid, ex)
+            return []
         results: list[CalEventReminder] = []
         for occ in occurrences:
             occ_trigger: datetime = occ.require_date_start - timedelta(minutes=reminder.minutes_before)

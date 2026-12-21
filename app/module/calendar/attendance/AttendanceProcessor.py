@@ -4,14 +4,16 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
+from app.utils.strings import lower_addresses
 
 if TYPE_CHECKING:
     from app.module.calendar.model.CalAttendee import CalAttendee
+    from app.module.calendar.model.CalendarUser import CalendarUser
     from app.module.calendar.model.CalEvent import CalEvent
-    from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
@@ -62,6 +64,42 @@ class AttendanceProcessor:
         source.update_event_or_fail(target, "removing a proposed time")
         source.propagate_partstat_to_copies(event=target, attendee_email=attendee_email, status=attendee.status)
         return target
+
+    @staticmethod
+    def keep_answers(calendar_user: CalendarUser, stored: list[CalEvent], events: list[CalEvent]) -> None:
+        """Give back to each component written the answers of its attendees but the owner of the calendar, as the
+        server recorded them: a client writing on a version read before them has not read the answers arrived since
+        (RFC 6638 section 3.2.10.1). A component is compared with the stored one of its RECURRENCE-ID, or the series
+        for a new occurrence; an attendee the client adds keeps the answer written.
+
+        :param calendar_user: The user writing the components and the owner of their calendar
+        :type calendar_user: CalendarUser
+        :param stored: The stored components, the series first
+        :type stored: list[CalEvent]
+        :param events: The components written, changed in place
+        :type events: list[CalEvent]
+        """
+        owner: frozenset[str] = lower_addresses(calendar_user.owner.mail, *calendar_user.owner.extra_mail)
+        by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
+        for event in events:
+            replaced: CalEvent = by_slot.get(event.recurrence_id, stored[0])
+            for attendee in event.attendees:
+                kept: CalAttendee | None = replaced.attendee_for(attendee.email)
+                if kept is not None and attendee.email.lower() not in owner:
+                    attendee.status = kept.status
+
+    @staticmethod
+    def declined_by_removal(calendar_user: CalendarUser, event: CalEvent) -> bool:
+        """Return whether removing an event declines it: an invitation of another organizer the owner of the calendar
+        has not declined yet (RFC 6638 section 3.2.2.4). Whatever the SCHEDULE-AGENT of the organizer on the copy: a
+        client handling its own scheduling, as Outlook does, still has its answer read by the organizer."""
+        answer: AttendeeStatus | None = event.attendance_status_for(calendar_user.owner.mail)
+        return (
+            event.organizer is not None
+            and not calendar_user.organizes(event)
+            and answer is not None
+            and answer != AttendeeStatus.DECLINED
+        )
 
     @staticmethod
     def require_proposal(event: CalEvent, attendee_email: str) -> CalAttendee:

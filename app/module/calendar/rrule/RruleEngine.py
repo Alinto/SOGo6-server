@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+from dataclasses import dataclass
 from calendar import isleap as _isleap  # pylint: disable=no-name-in-module
 from calendar import monthrange as _monthrange  # pylint: disable=no-name-in-module
 from datetime import date as _date
@@ -13,6 +14,8 @@ from app.utils.datetime.DateTimeUtils import to_tz, to_utc
 from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 
@@ -24,6 +27,33 @@ _MAX_OCCURRENCES: int = 365 * MAX_RRULE_EXPANSION_YEARS
 _MAX_WORK: int = 24 * _MAX_OCCURRENCES
 # A series stops at the end of the last day of the calendar, the 31/12/9999 at 23:59:59 (see CalEvent.normalize_all_day)
 _LAST_DATE: datetime = datetime(MAXYEAR, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+# The span of the calendar: a period longer than it has no second one, and would overflow
+_CALENDAR_SECONDS: int = int((datetime.max - datetime.min).total_seconds())
+# The seconds of a period of the frequencies of a fixed length, an INTERVAL of 1
+_PERIOD_SECONDS: dict[RecurrenceFrequency, int] = {
+    RecurrenceFrequency.SECONDLY: 1,
+    RecurrenceFrequency.MINUTELY: 60,
+    RecurrenceFrequency.HOURLY: 3600,
+    RecurrenceFrequency.DAILY: 86400,
+    RecurrenceFrequency.WEEKLY: 7 * 86400,
+}
+_MONTHS: range = range(1, 13)
+
+
+@dataclass
+class _WorkBudget:
+    """The work a series may still take (see _MAX_WORK), and whether it ran out: the series then stopped early."""
+
+    left: int = _MAX_WORK
+    exhausted: bool = False
+
+    def spend(self, work: int) -> bool:
+        """Take work from the budget, or tell it ran out."""
+        if work > self.left:
+            self.exhausted = True
+            return False
+        self.left -= work
+        return True
 
 _WEEKDAY_MAP: dict[str, int] = {
     "MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6,
@@ -67,20 +97,27 @@ class RruleEngine:
         if master.recurrence_rule is None:
             return [master]
 
-        rule: CalRecurrenceRule = master.recurrence_rule
         duration: timedelta = master.duration
+        budget: _WorkBudget = _WorkBudget()
 
         override_map: dict[datetime, CalEvent] = {}
         if overrides:
             for ov in overrides:
                 if ov.recurrence_id is not None:
                     override_map[self._normalize_dt(ov.recurrence_id)] = ov
+        excluded: set[datetime] = {self._normalize_dt(exdate) for exdate in master.recurrence_exceptions}
 
         # Two local times may give one instant, as the hour skipped in spring and the next one: it is kept once
-        # (RFC 5545 section 3.8.5.3)
-        occurrence_starts: list[datetime] = list(
-            dict.fromkeys(self._normalize_dt(occ) for occ in self._generate_dates(rule, self._local_start(master), end))
-        )
+        # (RFC 5545 section 3.8.5.3). The periods ending before the range are not computed (see _periods_before)
+        occurrence_starts: list[datetime] = list(dict.fromkeys(
+            self._normalize_dt(occ)
+            for occ in self._generate_dates(
+                rule=master.recurrence_rule, dtstart=self._local_start(master), limit=end,
+                since=self._advance(start, -duration), budget=budget,
+            )
+        ))
+        if budget.exhausted:
+            logger_calendar.info("Series %s stopped early, at the bound of its work", master.uid)
 
         result: list[CalEvent] = []
         for occ_start in occurrence_starts:
@@ -101,7 +138,7 @@ class RruleEngine:
                     override_event.date_end is None or override_event.date_end >= start
                 ) and override_event.require_date_start <= end:
                     result.append(override_event)
-            elif self._is_excluded(occ_start, master.recurrence_exceptions):
+            elif occ_start in excluded:
                 continue
             else:
                 result.append(self._make_occurrence(master, occ_start, occ_end))
@@ -131,13 +168,18 @@ class RruleEngine:
             return master.date_end
         if rule.until is None and rule.count is None:
             return None
-        limit: datetime | None = rule.until
-        if limit is None:
-            # When only COUNT is set, cap the search window to a hard bound so an unbounded
-            # _generate_dates call cannot run away - COUNT will normally stop earlier.
-            span: timedelta = timedelta(days=365 * MAX_RRULE_EXPANSION_YEARS)
-            limit = self._advance(dt=master.require_date_start, step=span) or _LAST_DATE
-        dates: list[datetime] = self._generate_dates(rule, self._local_start(master), limit)
+        # A series of a COUNT alone is computed from its start up to its COUNT, the bounds of the occurrences and of the
+        # work stopping it as its expansion; the last occurrence before an UNTIL is looked for over the year before it,
+        # a series started long before not computed from its start
+        since: datetime | None = self._advance(rule.until, -timedelta(days=366)) if rule.until else None
+        budget: _WorkBudget = _WorkBudget()
+        dates: list[datetime] = self._generate_dates(
+            rule=rule, dtstart=self._local_start(master), limit=rule.until or _LAST_DATE, since=since, budget=budget
+        )
+        skipped: bool = since is not None and since > master.require_date_start
+        # Without an occurrence in that year, or stopped by a bound, the series ends at UNTIL at the latest
+        if rule.until is not None and (budget.exhausted or len(dates) >= _MAX_OCCURRENCES or (skipped and not dates)):
+            return self._advance(rule.until, master.duration) or _LAST_DATE
         if not dates:
             return master.date_end
         return self._advance(self._normalize_dt(dates[-1]), master.duration) or _LAST_DATE
@@ -149,41 +191,66 @@ class RruleEngine:
         rule: CalRecurrenceRule,
         dtstart: datetime,
         limit: datetime,
+        since: datetime | None = None,
+        budget: _WorkBudget | None = None,
     ) -> list[datetime]:
-        """Generate all candidate occurrence datetimes from dtstart up to min(UNTIL, limit).
+        """Generate the candidate occurrence datetimes up to min(UNTIL, limit), at most _MAX_OCCURRENCES of them, from
+        dtstart, or from the period before ``since`` for a series without COUNT (see _periods_before), within the work
+        of ``budget``.
 
         RFC 5545 §3.3.10 - FREQ dispatch, UNTIL, COUNT, INTERVAL;
         §3.8.5.2 - RDATE: additional dates appended after FREQ expansion.
         """
         until: datetime = rule.until if rule.until and rule.until < limit else limit
+        skip: int = 0
+        if since is not None and rule.count is None:
+            skip = self._periods_before(rule=rule, dtstart=dtstart, since=since)
+        spent: _WorkBudget = budget or _WorkBudget()
 
         freq: RecurrenceFrequency = rule.frequency
-        if freq == RecurrenceFrequency.SECONDLY:
-            dates: list[datetime] = self._gen_sub_daily(rule, dtstart, until, timedelta(seconds=rule.interval))
-        elif freq == RecurrenceFrequency.MINUTELY:
-            dates = self._gen_sub_daily(rule, dtstart, until, timedelta(minutes=rule.interval))
-        elif freq == RecurrenceFrequency.HOURLY:
-            dates = self._gen_sub_daily(rule, dtstart, until, timedelta(hours=rule.interval))
+        if freq in (RecurrenceFrequency.SECONDLY, RecurrenceFrequency.MINUTELY, RecurrenceFrequency.HOURLY):
+            dates: list[datetime] = self._gen_sub_daily(
+                rule=rule, dtstart=dtstart, until=until, step=self._period(rule), skip=skip, budget=spent
+            )
         elif freq == RecurrenceFrequency.DAILY:
-            dates = self._gen_daily(rule, dtstart, until)
+            dates = self._gen_daily(rule=rule, dtstart=dtstart, until=until, skip=skip, budget=spent)
         elif freq == RecurrenceFrequency.WEEKLY:
-            dates = self._gen_weekly(rule, dtstart, until)
+            dates = self._gen_weekly(rule=rule, dtstart=dtstart, until=until, skip=skip, budget=spent)
         elif freq == RecurrenceFrequency.MONTHLY:
-            dates = self._gen_monthly(rule, dtstart, until)
+            dates = self._gen_monthly(rule=rule, dtstart=dtstart, until=until, skip=skip, budget=spent)
         elif freq == RecurrenceFrequency.YEARLY:
-            dates = self._gen_yearly(rule, dtstart, until)
+            dates = self._gen_yearly(rule=rule, dtstart=dtstart, until=until, skip=skip, budget=spent)
         else:
             logger_calendar.warning("RruleEngine: unknown FREQ=%s - expansion skipped", freq)
             dates = []
 
         # RFC 5545 §3.8.5.2 - RDATE
+        known: set[datetime] = set(dates)
         for rdate in rule.additional_dates:
             rdate_utc: datetime = self._normalize_dt(rdate)
-            if dtstart <= rdate_utc <= limit and rdate_utc not in dates:
+            if dtstart <= rdate_utc <= limit and rdate_utc not in known:
+                known.add(rdate_utc)
                 dates.append(rdate_utc)
 
         dates.sort()
-        return dates
+        return dates[:_MAX_OCCURRENCES]
+
+    def _periods_before(self, rule: CalRecurrenceRule, dtstart: datetime, since: datetime) -> int:
+        """Return the whole periods of a series from its start to a date, but the last one: the ones before are not
+        computed, so that a series started long ago keeps its occurrences, beyond the bound of the occurrences counted
+        from its start. A period begins where the generator of its frequency begins its first one, INTERVAL apart."""
+        try:
+            local: datetime = since.astimezone(dtstart.tzinfo)
+        except OverflowError:
+            # Past the last day of the calendar in the time zone of the series: no period is skipped
+            return 0
+        if rule.frequency == RecurrenceFrequency.MONTHLY:
+            periods: int = ((local.year - dtstart.year) * 12 + local.month - dtstart.month) // rule.interval
+        elif rule.frequency == RecurrenceFrequency.YEARLY:
+            periods = (local.year - dtstart.year) // rule.interval
+        else:
+            periods = (local - dtstart) // self._period(rule)
+        return max(0, periods - 1)
 
     def _gen_sub_daily(
         self,
@@ -191,6 +258,8 @@ class RruleEngine:
         dtstart: datetime,
         until: datetime,
         step: timedelta,
+        skip: int,
+        budget: _WorkBudget,
     ) -> list[datetime]:
         """Common generator for SECONDLY, MINUTELY and HOURLY - applies BY* as filters.
 
@@ -201,16 +270,11 @@ class RruleEngine:
         the work is bounded (_MAX_WORK), a minutely or secondly series stopping earlier.
         """
         dates: list[datetime] = []
-        current: datetime | None = dtstart
+        current: datetime | None = self._advance(dtstart, step * skip)
         target_days: set[int] | None = self._parse_byday_names(rule.by_day) if rule.by_day else None
         walk: int = self._walk(rule)
-        examined: int = 0
 
-        while (
-            current is not None and current <= until and len(dates) < _MAX_OCCURRENCES
-            and examined + walk <= _MAX_WORK
-        ):
-            examined += walk
+        while current is not None and current <= until and len(dates) < _MAX_OCCURRENCES and budget.spend(walk):
             passes: bool = True
             if target_days is not None and current.weekday() not in target_days:
                 passes = False
@@ -230,7 +294,7 @@ class RruleEngine:
                 passes = False
             if passes:
                 dates.append(current)
-                if rule.count is not None and len(dates) >= rule.count:
+                if len(dates) >= self._wanted(rule):
                     break
             current = self._advance(current, step)
 
@@ -241,6 +305,8 @@ class RruleEngine:
         rule: CalRecurrenceRule,
         dtstart: datetime,
         until: datetime,
+        skip: int,
+        budget: _WorkBudget,
     ) -> list[datetime]:
         """RFC 5545 §3.3.10 - DAILY frequency.
 
@@ -254,23 +320,18 @@ class RruleEngine:
         seconds: list[int] = rule.by_second or [dtstart.second]
         target_days: set[int] | None = self._parse_byday_names(rule.by_day) if rule.by_day else None
         per_day: int = self._walk(rule) + self._cost(rule)
-        examined: int = 0
 
         # Anchor to midnight so time expansion can generate times earlier than dtstart's time
-        current: datetime | None = dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
+        current: datetime | None = self._advance(
+            dtstart.replace(hour=0, minute=0, second=0, microsecond=0), self._period(rule) * skip
+        )
 
-        while (
-            current is not None and current <= until and len(dates) < _MAX_OCCURRENCES
-            and examined + per_day <= _MAX_WORK
-        ):
-            examined += per_day
+        while current is not None and current <= until and len(dates) < _MAX_OCCURRENCES and budget.spend(per_day):
             day_matches: list[datetime] = []
             for h in hours:
                 for m in minutes:
                     for s in seconds:
                         c: datetime = current.replace(hour=h, minute=m, second=s)
-                        if c < dtstart or c > until:
-                            continue
                         if target_days is not None and c.weekday() not in target_days:
                             continue
                         if rule.by_month and c.month not in rule.by_month:
@@ -283,15 +344,20 @@ class RruleEngine:
                             continue
                         day_matches.append(c)
 
+            # A day given twice is one occurrence, counted once by COUNT and BYSETPOS (RFC 5545 section 3.8.5.3)
+            day_matches = sorted(set(day_matches))
             if rule.by_set_pos and day_matches:
-                day_matches = self._apply_bysetpos(sorted(day_matches), rule.by_set_pos)
+                day_matches = self._apply_bysetpos(day_matches, rule.by_set_pos)
 
+            # BYSETPOS chooses among the whole period, before its bounds
             for c in sorted(day_matches):
+                if c < dtstart or c > until:
+                    continue
                 dates.append(c)
-                if rule.count is not None and len(dates) >= rule.count:
+                if len(dates) >= self._wanted(rule):
                     return dates
 
-            current = self._advance(current, timedelta(days=rule.interval))
+            current = self._advance(current, self._period(rule))
 
         return dates
 
@@ -300,6 +366,8 @@ class RruleEngine:
         rule: CalRecurrenceRule,
         dtstart: datetime,
         until: datetime,
+        skip: int,
+        budget: _WorkBudget,
     ) -> list[datetime]:
         """RFC 5545 §3.3.10 - WEEKLY frequency.
 
@@ -312,48 +380,48 @@ class RruleEngine:
         hours: list[int] = rule.by_hour or [dtstart.hour]
         minutes: list[int] = rule.by_minute or [dtstart.minute]
         seconds: list[int] = rule.by_second or [dtstart.second]
-        examined: int = 0
 
         if not rule.by_day:
             per_week: int = self._walk(rule) + self._cost(rule)
-            current: datetime | None = dtstart.replace(hour=0, minute=0, second=0, microsecond=0)
-            while (
-                current is not None and current <= until and len(dates) < _MAX_OCCURRENCES
-                and examined + per_week <= _MAX_WORK
-            ):
-                examined += per_week
+            current: datetime | None = self._advance(
+                dtstart.replace(hour=0, minute=0, second=0, microsecond=0), self._period(rule) * skip
+            )
+            while current is not None and current <= until and len(dates) < _MAX_OCCURRENCES and budget.spend(per_week):
                 week_matches: list[datetime] = []
                 for h in hours:
                     for m in minutes:
                         for s in seconds:
                             c: datetime = current.replace(hour=h, minute=m, second=s)
-                            if c < dtstart or c > until:
+                            if rule.by_month and c.month not in rule.by_month:
                                 continue
                             if rule.by_year_day and not self._matches_byyearday(c, rule.by_year_day):
                                 continue
                             week_matches.append(c)
+                week_matches = sorted(set(week_matches))
                 if rule.by_set_pos and week_matches:
-                    week_matches = self._apply_bysetpos(sorted(week_matches), rule.by_set_pos)
+                    week_matches = self._apply_bysetpos(week_matches, rule.by_set_pos)
                 for c in sorted(week_matches):
+                    if c < dtstart or c > until:
+                        continue
                     dates.append(c)
-                    if rule.count is not None and len(dates) >= rule.count:
+                    if len(dates) >= self._wanted(rule):
                         return dates
-                current = self._advance(current, timedelta(weeks=rule.interval))
+                current = self._advance(current, self._period(rule))
             return dates
 
         target_days: set[int] = self._parse_byday_names(rule.by_day)
         wk_start_wd: int = _WEEKDAY_MAP.get(rule.week_start, 0)
         days_back: int = (dtstart.weekday() - wk_start_wd) % _WEEKDAY_COUNT
-        week_cursor: datetime | None = (dtstart - timedelta(days=days_back)).replace(
-            hour=0, minute=0, second=0, microsecond=0
+        week_cursor: datetime | None = self._advance(
+            (dtstart - timedelta(days=days_back)).replace(hour=0, minute=0, second=0, microsecond=0),
+            self._period(rule) * skip,
         )
         per_week = self._walk(rule) + len(target_days) * self._cost(rule)
 
         while (
             week_cursor is not None and week_cursor <= until and len(dates) < _MAX_OCCURRENCES
-            and examined + per_week <= _MAX_WORK
+            and budget.spend(per_week)
         ):
-            examined += per_week
             week_matches = []
             for day_off in range(_WEEKDAY_COUNT):
                 day_base: datetime | None = self._advance(week_cursor, timedelta(days=day_off))
@@ -365,23 +433,24 @@ class RruleEngine:
                     for m in minutes:
                         for s in seconds:
                             c = day_base.replace(hour=h, minute=m, second=s)
-                            if c < dtstart or c > until:
-                                continue
                             if rule.by_month and c.month not in rule.by_month:
                                 continue
                             if rule.by_year_day and not self._matches_byyearday(c, rule.by_year_day):
                                 continue
                             week_matches.append(c)
 
+            week_matches = sorted(set(week_matches))
             if rule.by_set_pos and week_matches:
-                week_matches = self._apply_bysetpos(sorted(week_matches), rule.by_set_pos)
+                week_matches = self._apply_bysetpos(week_matches, rule.by_set_pos)
 
             for c in sorted(week_matches):
+                if c < dtstart or c > until:
+                    continue
                 dates.append(c)
-                if rule.count is not None and len(dates) >= rule.count:
+                if len(dates) >= self._wanted(rule):
                     return dates
 
-            week_cursor = self._advance(week_cursor, timedelta(weeks=rule.interval))
+            week_cursor = self._advance(week_cursor, self._period(rule))
 
         return dates
 
@@ -390,6 +459,8 @@ class RruleEngine:
         rule: CalRecurrenceRule,
         dtstart: datetime,
         until: datetime,
+        skip: int,
+        budget: _WorkBudget,
     ) -> list[datetime]:
         """RFC 5545 §3.3.10 - MONTHLY frequency.
 
@@ -398,31 +469,27 @@ class RruleEngine:
         BYSETPOS selects within the month's set of matches.
         """
         dates: list[datetime] = []
-        month_cursor: datetime | None = dtstart.replace(day=1)
+        month_cursor: datetime | None = self._add_months(dtstart.replace(day=1), rule.interval * skip)
         walk: int = self._month_walk(rule)
         cost: int = self._cost(rule)
-        examined: int = 0
 
         while (
-            month_cursor is not None and month_cursor <= until and len(dates) < _MAX_OCCURRENCES
-            and examined + walk <= _MAX_WORK
+            month_cursor is not None and month_cursor <= until and len(dates) < _MAX_OCCURRENCES and budget.spend(walk)
         ):
-            examined += walk
             if not rule.by_month or month_cursor.month in rule.by_month:
-                matches: list[datetime] = self._month_matches(rule, month_cursor, dtstart)
-                examined += len(matches) * cost
-                if examined > _MAX_WORK:
+                matches: list[datetime] = self._month_matches(rule=rule, month_base=month_cursor, dtstart=dtstart)
+                if not budget.spend(len(matches) * cost):
                     break
-                matches = self._expand_by_time(matches, rule, dtstart)
+                matches = sorted(set(self._expand_by_time(matches=matches, rule=rule, dtstart=dtstart)))
                 if rule.by_set_pos and matches:
-                    matches = self._apply_bysetpos(sorted(matches), rule.by_set_pos)
+                    matches = self._apply_bysetpos(matches, rule.by_set_pos)
                 for c in sorted(matches):
                     if c < dtstart or c > until:
                         continue
                     if rule.by_year_day and not self._matches_byyearday(c, rule.by_year_day):
                         continue
                     dates.append(c)
-                    if rule.count is not None and len(dates) >= rule.count:
+                    if len(dates) >= self._wanted(rule):
                         return dates
             month_cursor = self._add_months(month_cursor, rule.interval)
 
@@ -452,33 +519,48 @@ class RruleEngine:
                         matches.append(month_base.replace(day=actual))
                     except ValueError:
                         pass
-            return matches
+            if not rule.by_day:
+                return matches
+            # BYDAY limits the days of BYMONTHDAY, a rank counted in the month: its days are computed once
+            named: set[int] = {
+                day.day for day in self._month_weekdays(rule=rule, month_base=month_base, dtstart=dtstart)
+            }
+            return [match for match in matches if match.day in named]
 
         if rule.by_day:
-            matches = []
-            for day_str in rule.by_day:
-                position: int | None
-                wd: int | None
-                position, wd = self._parse_byday_entry(day_str)
-                if wd is None:
-                    continue
-                if position is not None:
-                    c: datetime | None = self._nth_weekday_in_month(month_base, wd, position, dtstart)
-                    if c is not None:
-                        matches.append(c)
-                else:
-                    matches.extend(self._all_weekdays_in_month(month_base, wd, dtstart))
-            return matches
+            return self._month_weekdays(rule=rule, month_base=month_base, dtstart=dtstart)
 
         if dtstart.day <= days_in_month:
             return [month_base.replace(day=dtstart.day)]
         return []
+
+    def _month_weekdays(self, rule: CalRecurrenceRule, month_base: datetime, dtstart: datetime) -> list[datetime]:
+        """Return the days of month_base's month its BYDAY names, at the time of dtstart, a rank counted in the month.
+
+        RFC 5545 §3.3.10 - BYDAY with and without positional prefix.
+        """
+        matches: list[datetime] = []
+        for day_str in rule.by_day or []:
+            position: int | None
+            wd: int | None
+            position, wd = self._parse_byday_entry(day_str)
+            if wd is None:
+                continue
+            if position is not None:
+                c: datetime | None = self._nth_weekday_in_month(month_base, wd, position, dtstart)
+                if c is not None:
+                    matches.append(c)
+            else:
+                matches.extend(self._all_weekdays_in_month(month_base, wd, dtstart))
+        return matches
 
     def _gen_yearly(
         self,
         rule: CalRecurrenceRule,
         dtstart: datetime,
         until: datetime,
+        skip: int,
+        budget: _WorkBudget,
     ) -> list[datetime]:
         """RFC 5545 §3.3.10 - YEARLY frequency.
 
@@ -487,15 +569,13 @@ class RruleEngine:
         BYSETPOS selects within the year's set of matches.
         """
         dates: list[datetime] = []
-        year: int = dtstart.year
+        year: int = dtstart.year + rule.interval * skip
         # The local year of the limit may be the next one, east of UTC: the dates after it are filtered below
         last_year: int = min(until.year + 1, MAXYEAR)
-        walk: int = self._month_walk(rule) * len(rule.by_month or [1])
+        walk: int = self._month_walk(rule) * len(rule.by_month or _MONTHS)
         cost: int = self._cost(rule)
-        examined: int = 0
 
-        while year <= last_year and len(dates) < _MAX_OCCURRENCES and examined + walk <= _MAX_WORK:
-            examined += walk
+        while year <= last_year and len(dates) < _MAX_OCCURRENCES and budget.spend(walk):
             if rule.by_week_no:
                 year_matches: list[datetime] = self._year_matches_byweekno(rule, year, dtstart)
             elif rule.by_year_day:
@@ -503,18 +583,17 @@ class RruleEngine:
             else:
                 year_matches = self._year_matches_default(rule, year, dtstart)
 
-            examined += len(year_matches) * cost
-            if examined > _MAX_WORK:
+            if not budget.spend(len(year_matches) * cost):
                 break
-            year_matches = self._expand_by_time(year_matches, rule, dtstart)
+            year_matches = sorted(set(self._expand_by_time(matches=year_matches, rule=rule, dtstart=dtstart)))
             if rule.by_set_pos and year_matches:
-                year_matches = self._apply_bysetpos(sorted(year_matches), rule.by_set_pos)
+                year_matches = self._apply_bysetpos(year_matches, rule.by_set_pos)
 
             for c in sorted(year_matches):
                 if c < dtstart or c > until:
                     continue
                 dates.append(c)
-                if rule.count is not None and len(dates) >= rule.count:
+                if len(dates) >= self._wanted(rule):
                     return dates
 
             year += rule.interval
@@ -535,17 +614,19 @@ class RruleEngine:
         target_weekdays: set[int] = self._parse_byday_names(rule.by_day) if rule.by_day else {dtstart.weekday()}
         matches: list[datetime] = []
         assert rule.by_week_no is not None
+        weeks: int = RruleEngine._weeks_in_year(year)
         for week_no in rule.by_week_no:
             for wd in target_weekdays:
                 iso_day: int = wd + 1  # ISO: 1=Mon ... 7=Sun
                 try:
-                    d: _date = _date.fromisocalendar(year, week_no, iso_day)
+                    # A negative week counts from the last one of the year
+                    d: _date = _date.fromisocalendar(year, week_no if week_no > 0 else weeks + week_no + 1, iso_day)
                     matches.append(datetime(
                         d.year, d.month, d.day,
                         dtstart.hour, dtstart.minute, dtstart.second,
                         tzinfo=dtstart.tzinfo,
                     ))
-                except ValueError:
+                except (ValueError, OverflowError):
                     pass  # week_no does not exist in this year (e.g. week 53)
         return matches
 
@@ -594,21 +675,45 @@ class RruleEngine:
 
         RFC 5545 §3.3.10 - YEARLY with BYMONTH, BYMONTHDAY, BYDAY;
         falls back to the same month/day as dtstart when no BY* rules are set.
+        BYMONTHDAY without BYMONTH gives its days in every month; BYDAY alone, the days of the year it names.
         """
-        target_months: list[int] = rule.by_month if rule.by_month else [dtstart.month]
+        if rule.by_day and not rule.by_month and not rule.by_month_day:
+            return self._year_weekdays(rule, year, dtstart)
+        target_months: Iterable[int] = rule.by_month or (_MONTHS if rule.by_month_day else [dtstart.month])
         matches: list[datetime] = []
         for month in target_months:
             try:
                 month_base: datetime = dtstart.replace(year=year, month=month, day=1)
-            except ValueError:
+            except (ValueError, OverflowError):
                 continue
             if rule.by_month_day or rule.by_day:
-                matches.extend(self._month_matches(rule, month_base, dtstart))
+                matches.extend(self._month_matches(rule=rule, month_base=month_base, dtstart=dtstart))
             else:
                 try:
                     matches.append(dtstart.replace(year=year, month=month))
                 except ValueError:
                     pass
+        return matches
+
+    @staticmethod
+    def _year_weekdays(rule: CalRecurrenceRule, year: int, dtstart: datetime) -> list[datetime]:
+        """Return the days of a year its BYDAY names, at the time of dtstart, a rank counted in the year: a yearly
+        series without BYMONTH nor BYMONTHDAY (RFC 5545 section 3.3.10)."""
+        first: _date = _date(year, 1, 1)
+        days: list[_date] = [first + timedelta(days=offset) for offset in range(RruleEngine._days_in_year(year))]
+        matches: list[datetime] = []
+        for entry in rule.by_day or []:
+            position: int | None
+            weekday: int | None
+            position, weekday = RruleEngine._parse_byday_entry(entry)
+            named: list[_date] = [day for day in days if day.weekday() == weekday]
+            if position is not None:
+                named = [named[position - 1 if position > 0 else position]] if 0 < abs(position) <= len(named) else []
+            matches.extend(
+                datetime(day.year, day.month, day.day, dtstart.hour, dtstart.minute, dtstart.second,
+                         tzinfo=dtstart.tzinfo)
+                for day in named
+            )
         return matches
 
     # Helpers
@@ -625,12 +730,6 @@ class RruleEngine:
     def _normalize_dt(dt: datetime) -> datetime:
         # RFC 5545 §3.3.5 - DATE-TIME: all comparisons use UTC-aware datetimes
         return to_utc(dt)
-
-    @staticmethod
-    def _is_excluded(occ: datetime, exceptions: list[datetime]) -> bool:
-        # RFC 5545 §3.8.5.1 - EXDATE: occurrence matches an exception date-time
-        occ_utc: datetime = RruleEngine._normalize_dt(occ)
-        return any(RruleEngine._normalize_dt(exc) == occ_utc for exc in exceptions)
 
     @staticmethod
     def _make_occurrence(master: CalEvent, start: datetime, end: datetime | None) -> CalEvent:
@@ -704,9 +803,14 @@ class RruleEngine:
 
     @staticmethod
     def _matches_byweekno(dt: datetime, by_week_no: list[int]) -> bool:
-        # RFC 5545 §3.3.10 - BYWEEKNO: week numbering per ISO 8601
-        _, week, _ = dt.isocalendar()
-        return week in by_week_no
+        # RFC 5545 §3.3.10 - BYWEEKNO: week numbering per ISO 8601, a negative week counting from the last one
+        year, week, _ = dt.isocalendar()
+        return week in by_week_no or week - RruleEngine._weeks_in_year(year) - 1 in by_week_no
+
+    @staticmethod
+    def _weeks_in_year(year: int) -> int:
+        """Return the ISO weeks of a year, 52 or 53: the week of December 28 is always its last one."""
+        return _date(year, 12, 28).isocalendar()[1]
 
     @staticmethod
     def _parse_byday_entry(s: str) -> tuple[int | None, int | None]:
@@ -786,6 +890,17 @@ class RruleEngine:
             if c.weekday() == weekday:
                 result.append(c)
         return result
+
+    @staticmethod
+    def _period(rule: CalRecurrenceRule) -> timedelta:
+        """Return the length of a period of a series of a fixed one, from SECONDLY to WEEKLY: an INTERVAL longer than
+        the calendar is bounded to it, the series having no second period either."""
+        return timedelta(seconds=min(rule.interval * _PERIOD_SECONDS[rule.frequency], _CALENDAR_SECONDS))
+
+    @staticmethod
+    def _wanted(rule: CalRecurrenceRule) -> int:
+        """Return the occurrences a series computes at most: its COUNT, within the bound of the occurrences."""
+        return min(rule.count or _MAX_OCCURRENCES, _MAX_OCCURRENCES)
 
     @staticmethod
     def _walk(rule: CalRecurrenceRule) -> int:

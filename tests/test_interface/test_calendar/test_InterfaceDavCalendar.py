@@ -2034,3 +2034,20 @@ def test_thunderbird_move_refused_leaves_the_event_where_it_was(monkeypatch):
     assert ex.value.error is err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED
     assert interface.module.deleted == [("event", USER, "k-new")]
     assert _sent(interface) == []
+
+
+def test_delete_invitation_by_a_delegate_without_the_right_to_answer_sends_no_reply(interface, monkeypatch):
+    """The answer refused, no REPLY declines the invitation for its owner: the delegate deletes it only."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    invited = replace(
+        EVENTS[2], organizer=CalOrganizer(email="bob@example.org"), attendees=[CalAttendee(email="alice@example.org")]
+    )
+    interface.module.events = [invited]
+
+    def refuse(calendar_user, event_key, status, sequence, recurrence_id=None):
+        raise RequestException(error=err.ERROR_CALENDAR_ACCESS_DENIED)
+
+    monkeypatch.setattr(interface.module, "set_attendance_status", refuse)
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    interface.delete_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert _sent(interface) == []

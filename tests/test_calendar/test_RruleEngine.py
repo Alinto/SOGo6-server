@@ -696,3 +696,151 @@ def test_expand_occurrence_on_the_last_day(engine):
 )
 def test_get_max_date_near_the_last_year(engine, rule, last_end):
     assert engine.get_max_date(_master(_dt(9995, 6, 1), _dt(9995, 6, 1, 10), rule=rule)) == last_end
+
+
+# ========== Tests for the expansion of BYDAY and BYMONTHDAY ==========
+
+def _starts(engine, master, start, end):
+    return [occurrence.date_start for occurrence in engine.expand(master, start, end)]
+
+
+def test_monthly_byday_limits_bymonthday(engine):
+    # Friday the 13th (RFC 5545 section 3.3.10): BYDAY limits the days of BYMONTHDAY
+    rule = _rule(RecurrenceFrequency.MONTHLY, by_day=["FR"], by_month_day=[13])
+    master = _master(_dt(2026, 1, 1), _dt(2026, 1, 1, 10), rule=rule)
+    assert _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 12, 31)) == [
+        _dt(2026, 2, 13), _dt(2026, 3, 13), _dt(2026, 11, 13),
+    ]
+
+
+def test_yearly_byday_over_the_year(engine):
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=_rule(RecurrenceFrequency.YEARLY, by_day=["MO"]))
+    starts = _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 12, 31))
+    assert (len(starts), starts[19]) == (52, _dt(2026, 5, 18))
+
+
+def test_yearly_byday_rank_in_the_year(engine):
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=_rule(RecurrenceFrequency.YEARLY, by_day=["20MO"]))
+    assert _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 12, 31)) == [_dt(2026, 5, 18)]
+
+
+def test_yearly_bymonthday_in_every_month(engine):
+    master = _master(_dt(2026, 1, 1), _dt(2026, 1, 1, 10), rule=_rule(RecurrenceFrequency.YEARLY, by_month_day=[1]))
+    starts = _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 12, 31))
+    assert starts == [_dt(2026, month, 1) for month in range(1, 13)]
+
+
+def test_yearly_bymonth_byday_bymonthday(engine):
+    # The first Tuesday after a Monday in November (RFC 5545 section 3.3.10)
+    rule = _rule(RecurrenceFrequency.YEARLY, by_month=[11], by_day=["TU"], by_month_day=[2, 3, 4, 5, 6, 7, 8])
+    master = _master(_dt(2026, 1, 6), _dt(2026, 1, 6, 10), rule=rule)
+    assert _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 12, 31)) == [_dt(2026, 11, 3)]
+
+
+# ========== Tests for the series started long ago ==========
+
+@pytest.mark.parametrize("freq, extra, count", [
+    (RecurrenceFrequency.DAILY, {}, 31),
+    (RecurrenceFrequency.WEEKLY, {"by_day": ["MO", "WE"]}, 8),
+    (RecurrenceFrequency.HOURLY, {"interval": 6}, 124),
+    (RecurrenceFrequency.MONTHLY, {"interval": 6, "by_day": ["1MO"]}, 1),
+    (RecurrenceFrequency.YEARLY, {"interval": 47}, 1),
+])
+def test_old_series_expanded(engine, freq, extra, count):
+    # Started in 1980: its occurrences of January 2027 are computed, whatever the occurrences before
+    master = _master(_dt(1980, 1, 15), _dt(1980, 1, 15, 10), rule=_rule(freq, **extra))
+    assert len(engine.expand(master, _dt(2027, 1, 1, 0), _dt(2027, 2, 1, 0))) == count
+
+
+def test_max_date_of_a_far_until(engine):
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=_rule(RecurrenceFrequency.DAILY, until=_dt(2046, 1, 5)))
+    assert engine.get_max_date(master) == _dt(2046, 1, 5, 10)
+
+
+# ========== Tests for the bounds of the occurrences ==========
+
+def test_occurrences_bounded_within_a_period(engine):
+    # Every minute of each day: the occurrences stop at the bound in the middle of a day
+    rule = _rule(RecurrenceFrequency.DAILY, by_hour=list(range(24)), by_minute=list(range(60)))
+    master = _master(_dt(2026, 1, 5, 0), _dt(2026, 1, 5, 0) + timedelta(minutes=1), rule=rule)
+    assert len(engine.expand(master, _dt(2026, 1, 5, 0), _dt(2026, 1, 8, 0))) == 3650
+
+
+def test_rdates_bounded(engine):
+    rdates = [_dt(2026, 1, 5) + timedelta(hours=hour) for hour in range(1, 5001)]
+    rule = _rule(RecurrenceFrequency.DAILY, count=1, additional_dates=rdates)
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=rule)
+    assert len(engine.expand(master, _dt(2026, 1, 1), _dt(2026, 12, 31))) == 3650
+
+
+@pytest.mark.parametrize("freq, interval", [
+    (RecurrenceFrequency.DAILY, 10**12),
+    (RecurrenceFrequency.WEEKLY, 10**12),
+    (RecurrenceFrequency.HOURLY, 10**15),
+    (RecurrenceFrequency.SECONDLY, 10**18),
+])
+def test_interval_past_the_calendar(engine, freq, interval):
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=_rule(freq, interval=interval))
+    assert _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 12, 31)) == [_dt(2026, 1, 5)]
+
+
+@pytest.mark.parametrize("extra", [{"by_month": [10**20]}, {"by_week_no": [10**20]}])
+def test_yearly_value_out_of_range_matches_nothing(engine, extra):
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=_rule(RecurrenceFrequency.YEARLY, **extra))
+    assert engine.expand(master, _dt(2026, 1, 1), _dt(2027, 12, 31)) == []
+
+
+def test_monthly_byday_rank_limits_bymonthday(engine):
+    # The first Friday of each month, through the seven first days of the month
+    rule = _rule(RecurrenceFrequency.MONTHLY, by_day=["1FR"], by_month_day=[1, 2, 3, 4, 5, 6, 7])
+    master = _master(_dt(2026, 1, 1), _dt(2026, 1, 1, 10), rule=rule)
+    assert _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 3, 31)) == [
+        _dt(2026, 1, 2), _dt(2026, 2, 6), _dt(2026, 3, 6),
+    ]
+
+
+def test_yearly_negative_byweekno(engine):
+    # The Monday of the last ISO week of the year (RFC 5545 section 3.3.10)
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), rule=_rule(RecurrenceFrequency.YEARLY, by_week_no=[-1]))
+    assert _starts(engine, master, _dt(2026, 1, 1), _dt(2027, 12, 31)) == [_dt(2026, 12, 28), _dt(2027, 12, 27)]
+
+
+def test_expand_at_the_end_of_the_calendar_east_of_utc(engine):
+    # The last hours of the calendar in UTC are past it at UTC+14: nothing to expand there, no error
+    master = _zoned(_dt(2026, 1, 5), _dt(2026, 1, 5, 10), "Pacific/Kiritimati", _rule(RecurrenceFrequency.DAILY))
+    end = datetime(9999, 12, 31, 20, tzinfo=_UTC)
+    assert engine.expand(master, end, end) == []
+
+
+def test_weekly_bysetpos_on_the_whole_week(engine):
+    # The last weekday of each week: the week cut by the end of the range does not give its Thursday
+    rule = _rule(RecurrenceFrequency.WEEKLY, by_day=["MO", "TU", "WE", "TH", "FR"], by_set_pos=[-1])
+    master = _master(_dt(2026, 12, 4), _dt(2026, 12, 4, 10), rule=rule)
+    assert _starts(engine, master, _dt(2026, 12, 20), _dt(2026, 12, 31, 12)) == [_dt(2026, 12, 25)]
+
+
+def test_weekly_bymonth_without_byday(engine):
+    master = _master(_dt(2027, 1, 4), _dt(2027, 1, 4, 10), rule=_rule(RecurrenceFrequency.WEEKLY, by_month=[1]))
+    assert _starts(engine, master, _dt(2027, 1, 1), _dt(2027, 2, 28)) == [_dt(2027, 1, day) for day in (4, 11, 18, 25)]
+
+
+def test_max_date_of_a_long_count(engine):
+    # Eleven years: its last occurrence is found past the window of ten years
+    master = _master(_dt(2026, 1, 15), _dt(2026, 1, 15, 10), rule=_rule(RecurrenceFrequency.YEARLY, count=11))
+    assert engine.get_max_date(master) == _dt(2036, 1, 15, 10)
+
+
+def test_max_date_of_a_series_stopped_by_its_work(engine):
+    # A minute examined at a time over its last year: past the bound of its work, it ends at its UNTIL at the latest
+    rule = _rule(RecurrenceFrequency.MINUTELY, by_hour=[9], by_minute=[0], until=_dt(2030, 1, 1))
+    master = _master(_dt(2026, 1, 5), _dt(2026, 1, 5) + timedelta(minutes=10), rule=rule)
+    assert engine.get_max_date(master) == _dt(2030, 1, 1) + timedelta(minutes=10)
+
+
+def test_monthly_same_day_counted_once(engine):
+    # The 31st and the last day are one day in a month of 31 days: counted once by COUNT
+    rule = _rule(RecurrenceFrequency.MONTHLY, by_month_day=[-1, 31], count=6)
+    master = _master(_dt(2026, 1, 31), _dt(2026, 1, 31, 10), rule=rule)
+    assert _starts(engine, master, _dt(2026, 1, 1), _dt(2026, 12, 31)) == [
+        _dt(2026, 1, 31), _dt(2026, 2, 28), _dt(2026, 3, 31), _dt(2026, 4, 30), _dt(2026, 5, 31), _dt(2026, 6, 30),
+    ]

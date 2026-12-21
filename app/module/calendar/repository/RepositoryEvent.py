@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from itertools import batched
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.config.db import tables as tbl
 from app.utils.datetime.DateTimeUtils import to_utc
@@ -34,6 +34,9 @@ _serializer = CalEventSerializerDict()
 _deserializer = CalEventDeserializerDict()
 _file_deserializer = CalEventFileDeserializerDict()
 _organizer_deserializer = CalOrganizerDeserializerDict()
+
+# A deleted row read without the date of its deletion, older than any other
+_DELETED_AT_UNKNOWN: datetime = datetime.min.replace(tzinfo=timezone.utc)
 
 class RepositoryEvent:
     """Handles all DB reads and writes for sogo_events."""
@@ -280,6 +283,23 @@ class RepositoryEvent:
             logger_calendar.error("Event db_id=%s not found on update", event.db_id)
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
 
+    def find_by_keys(self, calendar_key: str, keys: list[str]) -> list[CalEvent]:
+        """Return the events of a calendar of the given keys, read by batches of _VALUES_PER_READ keys."""
+        rows: list[tuple[Any, ...]] = [
+            row
+            for batch in batched(keys, RepositoryEvent._VALUES_PER_READ)
+            for row in self._db.select_from_table(
+                table=tbl.TABLE_EVENT,
+                columns=tbl.TABLE_EVENT.columns,
+                condition=AndCondition(
+                    EqualCondition(tbl.COL_EVT_CALENDAR_KEY.name, calendar_key),
+                    EqualCondition(tbl.COL_EVT_IS_DELETED.name, False),
+                    OrCondition.any_of(tbl.COL_EVT_KEY.name, list(batch)),
+                ),
+            )
+        ]
+        return [self._row_to_event(row) for row in rows]
+
     def find_master_by_uid(self, calendar_key: str, uid: str) -> CalEvent | None:
         """Return the master event (recurrence_id IS NULL) for the given UID, or None."""
         condition = AndCondition(
@@ -473,6 +493,23 @@ class RepositoryEvent:
             condition=AndCondition(*conditions),
         )
         return [self._row_to_event(row) for row in rows]
+
+    def find_removed(self, calendar_key: str, uid: str) -> CalEvent | None:
+        """Return the deleted row of a UID in a calendar of the highest SEQUENCE, deleted last among them (its
+        updated_at), or None when none was deleted."""
+        removed: list[CalEvent] = [
+            self._row_to_event(row)
+            for row in self._db.select_from_table(
+                table=tbl.TABLE_EVENT,
+                columns=tbl.TABLE_EVENT.columns,
+                condition=AndCondition(
+                    EqualCondition(tbl.COL_EVT_CALENDAR_KEY.name, calendar_key),
+                    EqualCondition(tbl.COL_EVT_UID.name, uid),
+                    EqualCondition(tbl.COL_EVT_IS_DELETED.name, True),
+                ),
+            )
+        ]
+        return max(removed, key=lambda event: (event.sequence, event.updated_at or _DELETED_AT_UNKNOWN), default=None)
 
     def purge_deleted(self, calendar_key: str) -> int:
         """Physically remove all soft-deleted event rows for a calendar.

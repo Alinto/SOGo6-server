@@ -98,6 +98,28 @@ class ImipProcessor:
             return None
         return result
 
+    def _removed(self, owner: User, event: CalEvent) -> bool:
+        """Tell whether the owner removed its copy of a new invitation, and log it: a copy its attendee removed, or a
+        cancellation removed, is not created again by a message of that revision or an older one sent before the
+        removal, read again. A new revision invites the attendee again, as a message sent after the removal, an
+        organizer inviting it again without a new SEQUENCE."""
+        removed: CalEvent | None = max(
+            (
+                found
+                for source in self._sources.get_all_owned(owner.uid)
+                if (found := source.get_removed(event.require_uid)) is not None
+            ),
+            key=lambda found: found.sequence,
+            default=None,
+        )
+        sent: datetime = event.dtstamp or datetime.now(timezone.utc)
+        if removed is None or removed.updated_at is None:
+            return False
+        if event.sequence > removed.sequence or sent > removed.updated_at:
+            return False
+        logger_calendar.info("iMIP REQUEST for uid=%s removed at seq=%d - ignored", event.uid, removed.sequence)
+        return True
+
     @staticmethod
     def _keep_answers(owner: User, held: list[CalAttendee], event: CalEvent) -> None:
         """Give back to ``event`` the answers ``held`` that a REQUEST of the same revision, opened again, carries as
@@ -270,7 +292,7 @@ class ImipProcessor:
         :param owner: The attendee (calendar owner) receiving the invitation.
         :param ical_bytes: Raw iCalendar bytes from the iMIP email body.
         :param from_email: Sender (From: header); must match the event organizer or the message is rejected.
-        :return: The created or updated event, None when the owner organizes it.
+        :return: The created or updated event, None when the owner organizes it or removed its copy of that revision.
         """
         message: ImipMessage = self._parse_and_validate(ical_bytes, ImipMethod.REQUEST)
         # The answers of the other attendees are written into the same copy
@@ -294,7 +316,7 @@ class ImipProcessor:
         before: it is compared with the occurrence already detached only.
 
         :return: The created or updated event, the one held when the component is stale, or None when the owner
-            organizes it
+            organizes it or removed its copy of that revision
         """
         result: tuple[CalendarSource, CalEvent] | None = self._find_own_copy(owner, event.require_uid)
 
@@ -335,7 +357,7 @@ class ImipProcessor:
 
         # New invitation: the sender must be the organizer it claims in the payload.
         self._require_sender_is_organizer(event, from_email)
-        if self._organized_by_owner(owner=owner, event=event, method=ImipMethod.REQUEST):
+        if self._organized_by_owner(owner=owner, event=event, method=ImipMethod.REQUEST) or self._removed(owner, event):
             return None
         # Event not in the owner's calendars - insert into the default calendar
         default_source: CalendarSource | None = self._sources.get_default(owner.uid)
@@ -393,6 +415,11 @@ class ImipProcessor:
                     master.recurrence_exceptions = list(master.recurrence_exceptions or []) + [message.event.recurrence_id]
                     source.update_event(master)
             else:
+                # The copy removed keeps the revision of the cancellation: an invitation of an older one, read after,
+                # does not create it again (see _removed)
+                if message.event.sequence > master.sequence:
+                    master.sequence = message.event.sequence
+                    source.update_event(master)
                 source.delete_event(master.require_uid)
         except RequestException:
             raise

@@ -1,6 +1,6 @@
 """Unit tests for ImipProcessor (REQUEST, REPLY, CANCEL flows)."""
 import dataclasses
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -1179,3 +1179,82 @@ def test_declinecounter_opened_by_its_organizer_is_ignored():
     result = module.process_imip(_fake_user(), _build_imip_bytes(declined, "DECLINECOUNTER"), "organizer@example.com")
 
     assert (result, copy.proposed_start_for("attendee@example.com")) == (None, _dt(2026, 6, 1, 11))
+
+
+# ========== Tests for an invitation whose copy was removed ==========
+
+class RemovedCopySource(FakeImipSource):
+    """A calendar its owner removed copies of events from: the last copy removed, by UID."""
+
+    def __init__(self, calendar, removed):
+        super().__init__(calendar)
+        self.removed = removed
+
+    def get_removed(self, uid):
+        return self.removed.get(uid)
+
+
+@pytest.mark.parametrize("sequence, removed_since, inserted", [
+    (2, timedelta(hours=1), False),
+    (3, timedelta(hours=1), True),
+    (2, -timedelta(hours=1), True),
+])
+def test_request_of_a_removed_copy(sequence, removed_since, inserted):
+    # The attendee removed its copy of revision 2, declining it or the meeting cancelled: the invitation sent before is
+    # not created again, a new revision is, and so is one sent after the removal, as an organizer inviting again
+    calendar = CalCalendar(key="cal-key", user_uid="attendee@example.com", name="Cal", ctag=0, is_default=True)
+    removed = _make_event(sequence=2, updated_at=datetime.now(timezone.utc) + removed_since)
+    source = RemovedCopySource(calendar, {"evt@example.com": removed})
+    module = _build_module({"cal-key": source})
+    module._sources.get_all_owned.return_value = [source]
+    event = _make_event(sequence=sequence, organizer=_organizer(), attendees=[_attendee()])
+
+    result = module.process_imip_request(
+        _fake_user("attendee@example.com"), _build_imip_bytes(event, "REQUEST"), "organizer@example.com"
+    )
+
+    assert (len(source.inserted), result is not None) == (int(inserted), inserted)
+
+
+# ========== Tests for the messages refused ==========
+
+@pytest.mark.parametrize("method, sender", [
+    ("REQUEST", "organizer@example.com"),
+    ("CANCEL", "organizer@example.com"),
+    ("REPLY", "attendee@example.com"),
+    ("DECLINECOUNTER", "organizer@example.com"),
+])
+def test_message_on_a_read_only_calendar_refused(method, sender):
+    """The copy lies in a calendar that is not written (a subscription): nothing changes there."""
+    held = _make_event(organizer=_organizer(), attendees=[_attendee(status=AttendeeStatus.ACCEPTED)])
+    source = _make_source(events=[held], writable=False, user_uid="attendee@example.com")
+    module = _build_module({"cal-key": source})
+    message = _make_event(sequence=1, organizer=_organizer(), attendees=[_attendee(status=AttendeeStatus.DECLINED)])
+    with pytest.raises(RequestException) as exc_info:
+        module.process_imip(_fake_user("attendee@example.com"), _build_imip_bytes(message, method), sender)
+    assert exc_info.value.error == err.ERROR_CALENDAR_NOT_SUPPORTED
+    assert (source.updated, source.deleted_uids, source.inserted) == ([], [], [])
+
+
+def test_new_invitation_from_another_sender_than_its_organizer_refused():
+    """A forged invitation, sent by another address than the organizer it names, creates nothing."""
+    source = _make_source(events=[], user_uid="attendee@example.com")
+    module = _build_module({"cal-key": source})
+    forged = _make_event(organizer=_organizer(), attendees=[_attendee()])
+    with pytest.raises(RequestException) as exc_info:
+        module.process_imip_request(
+            _fake_user("attendee@example.com"), _build_imip_bytes(forged, "REQUEST"), "attacker@example.com"
+        )
+    assert exc_info.value.error == err.ERROR_CALENDAR_IMIP_SENDER_MISMATCH
+    assert source.inserted == []
+
+
+def test_cancel_records_its_sequence_on_the_copy_it_removes():
+    """The copy removed keeps the revision of the cancellation: an invitation of an older one, read after, is not
+    created again (see test_request_of_a_removed_copy)."""
+    held = _make_event(sequence=0, organizer=_organizer())
+    source = _make_source(events=[held], user_uid="attendee@example.com")
+    module = _build_module({"cal-key": source})
+    cancel = _build_imip_bytes(_make_event(sequence=2), "CANCEL")
+    module.process_imip_cancel(_fake_user("attendee@example.com"), cancel, "organizer@example.com")
+    assert ([event.sequence for event in source.updated], source.deleted_uids) == ([2], ["evt@example.com"])

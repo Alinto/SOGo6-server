@@ -362,7 +362,14 @@ class CalendarSources:
                         and att_source.get_master_event_by_uid(evt.require_uid) is not None
                     ):
                         continue
-                    self._apply_action(att_source, evt, action)
+                    # A new event goes to the default calendar; a detached occurrence, the following occurrences cut
+                    # from a series and a change go where the attendee holds the series
+                    new: bool = action == EventAction.INSERT and evt.recurrence_id is None and not evt.uid_parent_split
+                    self._apply_action(
+                        att_source if new else self._copy_holder(att_source, evt.uid_parent_split or evt.require_uid),
+                        evt,
+                        action,
+                    )
                 except Exception as exc:  # pylint: disable=broad-except
                     logger_calendar.warning(
                         "Could not propagate %s uid=%s to attendee %s: %s", action.value, evt.uid, attendee.email, exc,
@@ -371,7 +378,7 @@ class CalendarSources:
             # 2. Realign detached occurrences if the master moved
             if scope_result.realign_from is not None and scope_result.realign_to is not None:
                 try:
-                    att_source.realign_detached_occurrences(
+                    self._copy_holder(att_source, event.require_uid).realign_detached_occurrences(
                         uid=event.require_uid, old_start=scope_result.realign_from, new_start=scope_result.realign_to,
                     )
                 except Exception as exc:  # pylint: disable=broad-except
@@ -474,6 +481,7 @@ class CalendarSources:
             if source is None or source.calendar.user_uid == owner_uid:
                 continue
             try:
+                source = self._copy_holder(source, updated.require_uid)
                 if updated.recurrence_id is None:
                     source.delete_event(updated.require_uid)
                 else:
@@ -497,6 +505,16 @@ class CalendarSources:
         gets it from the client of the organizer, by mail (RFC 6638 section 7.1): the server writes its copy all the
         same, as SOGo 5 does, unless SCHEDULE_AGENT_DO_NOT_CREATE_EVENT leaves the event to that mail."""
         return not SCHEDULE_AGENT_DO_NOT_CREATE_EVENT or attendee.schedule_agent == ScheduleAgent.SERVER
+
+    def _copy_holder(self, default: CalendarSource, uid: str) -> CalendarSource:
+        """Return the calendar of an attendee holding its copy of an event: its default one, else another of its local
+        calendars, the copy moved there or the default calendar changed since; the default one when none holds it."""
+        if default.get_master_event_by_uid(uid) is not None:
+            return default
+        for source in self.get_all_owned(default.calendar.user_uid):
+            if source.calendar.source_type == CalendarSourceType.LOCAL and source.get_master_event_by_uid(uid):
+                return source
+        return default
 
     def _resolve_attendee_source(self, attendee_email: str) -> CalendarSource | None:
         """Return the default writable calendar source owned by an attendee, or None if external."""

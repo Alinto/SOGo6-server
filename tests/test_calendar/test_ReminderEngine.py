@@ -197,3 +197,17 @@ def test_no_date_end_reminder_stays_active():
         now=now,
     )
     assert len(results) == 1
+
+
+def test_recurring_event_whose_expansion_fails_skipped():
+    # A rule stored before its values were checked: the other reminders are still computed
+    broken = _make_event(
+        key="broken-key",
+        recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, by_hour=[24]),
+    )
+    results = ReminderEngine().compute_active(
+        reminders=[_reminder(event_key="broken-key"), _reminder()],
+        events_by_key={"broken-key": broken, "evt-key": _make_event()},
+        now=_dt(2026, 6, 1, 10, 30),
+    )
+    assert [reminder.event_key for reminder in results] == ["evt-key"]

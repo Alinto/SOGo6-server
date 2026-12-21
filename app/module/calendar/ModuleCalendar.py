@@ -1090,19 +1090,19 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         )
 
         # Batch-load full CalEvent objects to enrich reminders with title/location/timezone and to
-        # provide RRULE expansion. In system mode each event is resolved under its own calendar owner.
-        events_by_key: dict[str, CalEvent] = {}
+        # provide RRULE expansion. In system mode each event is resolved under its own calendar owner. The reminder of
+        # each running series being read every time, the events of an owner are read by calendar, in one query each.
+        keys_by_owner: dict[str, set[str]] = {}
         for reminder in reminders:
-            if reminder.event_key in events_by_key:
-                continue
-            target: CalendarUser | None = calendar_user or CalendarUser.for_owner_uid(reminder.user_uid)
-            if target is None:
-                continue
-            try:
-                _, found_event = self._sources.require_event(target.owner.uid, reminder.event_key)
-                events_by_key[reminder.event_key] = found_event
-            except RequestException:
-                continue
+            owner: str | None = owner_uid or reminder.user_uid
+            if owner:
+                keys_by_owner.setdefault(owner, set()).add(reminder.event_key)
+        events_by_key: dict[str, CalEvent] = {}
+        for owner, keys in keys_by_owner.items():
+            for source in self._sources.get_all_owned(owner):
+                events_by_key.update(
+                    (event.require_key, event) for event in source.get_events_by_keys(sorted(keys - set(events_by_key)))
+                )
 
         return ReminderEngine().compute_active(
             reminders=reminders,

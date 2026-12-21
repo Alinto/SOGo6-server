@@ -524,3 +524,12 @@ def test_overlapping_instances():
     instances = source.get_all_events_overlapping(_nov(1), _nov(16, 9), True, ["weekly.ics", "single.ics"])
     # The end of the range excluded: the third week starts at its end
     assert [instance.date_start for instance in instances] == [_nov(2, 9), _nov(3, 9), _nov(10, 9)]
+
+
+def test_expand_keeps_a_series_whose_expansion_fails():
+    # A rule stored before its values were checked: the other events are listed, the series as it is
+    broken = _event("broken", _dt(2026, 1, 1, 9), _dt(2026, 1, 1, 10),
+                    recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, by_hour=[24]))
+    single = _event("single", _dt(2026, 1, 2, 9), _dt(2026, 1, 2, 10))
+    events = FakeCalendarSource([broken, single]).get_all_events(start=_dt(2026, 1, 1), end=_dt(2026, 1, 31))
+    assert sorted(event.uid for event in events) == ["broken", "single"]

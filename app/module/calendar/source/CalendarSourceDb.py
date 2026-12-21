@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 
 
-class CalendarSourceDb(CalendarSource):
+class CalendarSourceDb(CalendarSource):  # pylint: disable=too-many-public-methods
     """Calendar source backed by the local database (sogo_calendars + sogo_events)."""
 
     def __init__(self, db: ClientSQL, calendar: CalCalendar) -> None:
@@ -113,6 +113,17 @@ class CalendarSourceDb(CalendarSource):
         if event is not None and self._calendar.timezone:
             event.calendar_timezone = self._calendar.timezone
         return event
+
+    def get_events_by_keys(self, keys: list[str]) -> list[CalEvent]:
+        """Return the events of this calendar of the given keys, in one query."""
+        events: list[CalEvent] = self._repo_event.find_by_keys(self._calendar.require_key, keys) if keys else []
+        for event in events:
+            event.calendar_timezone = self._calendar.timezone
+        return events
+
+    def get_removed(self, uid: str) -> CalEvent | None:
+        """Return the row of an event deleted from this calendar of the highest SEQUENCE, deleted last, or None."""
+        return self._repo_event.find_removed(self._calendar.require_key, uid)
 
     def get_all_occurrences_by_uid(self, uid: str) -> list[CalEvent]:
         """Return the detached occurrences of the series of the given UID within this calendar."""
