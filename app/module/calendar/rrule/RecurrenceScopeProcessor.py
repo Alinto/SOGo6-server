@@ -6,7 +6,9 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from app.module.calendar.CalendarConst import MAX_EVENT_ICS_OCCURRENCES, REJECT_ATTENDEE_CONTENT_CHANGE
+from app.module.calendar.model.CalAttendeeAnswer import CalAttendeeAnswer
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -16,7 +18,6 @@ from app.utils.strings import same_address
 
 if TYPE_CHECKING:
     from app.module.calendar.model.CalAttendee import CalAttendee
-    from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
@@ -170,6 +171,31 @@ class RecurrenceScopeProcessor:
             for exdate in added
             if any(occurrence.recurrence_id == exdate for occurrence in engine.expand(original, exdate, exdate))
         ]
+
+    @staticmethod
+    def attendee_answers(
+        original: CalEvent, event_update: CalEvent, edited: CalEvent, attendee_email: str
+    ) -> list[CalAttendeeAnswer]:
+        """Return the answers an attendee writes with an edit of its copy, to record in turn: its answer, with the
+        start it proposes (iTIP COUNTER), when either changes on the copy edited (see process_attendee_edit), then the
+        decline of each occurrence it excludes from the series (see declined_occurrences)."""
+        answers: list[CalAttendeeAnswer] = []
+        status: AttendeeStatus | None = event_update.attendance_status_for(attendee_email)
+        proposed: datetime | None = event_update.proposed_start_for(attendee_email)
+        if status is not None and (
+            status != edited.attendance_status_for(attendee_email)
+            or proposed != edited.proposed_start_for(attendee_email)
+        ):
+            answers.append(CalAttendeeAnswer(
+                status=status,
+                recurrence_id=event_update.recurrence_id if original.recurrence_id is None else None,
+                proposed_date_start=proposed,
+            ))
+        answers.extend(
+            CalAttendeeAnswer(status=AttendeeStatus.DECLINED, recurrence_id=slot)
+            for slot in RecurrenceScopeProcessor.declined_occurrences(original=original, event_update=event_update)
+        )
+        return answers
 
     @staticmethod
     def process_attendee_edit(

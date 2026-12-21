@@ -62,7 +62,8 @@ def _build_interface(module=None):
     inter._permissions_serializer = CalendarPermissionsSerializerDict()
     inter.settings = CalendarContactSettingsObj()
     # The REQUEST built as the calendar module builds it, the event written read again by its key
-    inter.module.get_imip_builder.return_value = ImipBuilder(FakeStorage(), _WrittenEvents(inter.module))
+    builder = ImipBuilder(FakeStorage(), _WrittenEvents(inter.module))
+    inter.module.build_imip_requests.side_effect = builder.build_request
     return inter
 
 
@@ -188,7 +189,7 @@ def test_patch_event_sends_imip_request_to_attendees():
     )
     inter = _build_interface(module)
     message = _imip_message(recipients=("a@example.com", "b@example.com"))
-    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
+    with patch.object(inter.module, "build_imip_requests", return_value=[message]):
         response, _ = inter.patch_event("evt-key", {"title": "Updated"})
     assert response["error_code"] == "S000000"
     assert inter._mail_outgoing.send_raw_message.call_count == 2
@@ -320,7 +321,7 @@ def test_create_event_sends_imip_when_present():
     module = MagicMock()
     module.create_event.return_value = _make_event()
     inter = _build_interface(module)
-    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[_imip_message()]):
+    with patch.object(inter.module, "build_imip_requests", return_value=[_imip_message()]):
         response, code = inter.create_event("cal-key", _BODY)
     assert response["error_code"] == "S000000"
     assert code == 201
@@ -336,7 +337,7 @@ def test_create_event_sends_one_mail_per_attendee():
     module.create_event.return_value = _make_event()
     inter = _build_interface(module)
     message = _imip_message(recipients=("a@example.com", "b@example.com"))
-    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
+    with patch.object(inter.module, "build_imip_requests", return_value=[message]):
         inter.create_event("cal-key", _BODY)
     assert inter._mail_outgoing.send_raw_message.call_count == 2
     sent_to = {call.args[1]["To"] for call in inter._mail_outgoing.send_raw_message.call_args_list}
@@ -347,7 +348,7 @@ def test_create_event_without_attendees_does_not_send():
     module = MagicMock()
     module.create_event.return_value = _make_event()
     inter = _build_interface(module)
-    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[]):
+    with patch.object(inter.module, "build_imip_requests", return_value=[]):
         inter.create_event("cal-key", _BODY)
     inter._mail_outgoing.send_raw_message.assert_not_called()
 
@@ -382,7 +383,7 @@ def test_create_event_one_failed_recipient_does_not_block_others():
     inter = _build_interface(module)
     inter._mail_outgoing.send_raw_message.side_effect = [RuntimeError("smtp down"), None]
     message = _imip_message(recipients=("a@example.com", "b@example.com"))
-    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
+    with patch.object(inter.module, "build_imip_requests", return_value=[message]):
         response, code = inter.create_event("cal-key", _BODY)
     assert response["error_code"] == "S000000"
     assert code == 201
@@ -452,7 +453,7 @@ def test_accept_new_time_sends_request():
     )
     inter = _build_interface(module)
     message = _imip_message(recipients=("bob@example.com",))
-    with patch.object(inter.module.get_imip_builder.return_value, "build_request", return_value=[message]):
+    with patch.object(inter.module, "build_imip_requests", return_value=[message]):
         response, _ = inter.accept_new_time("evt-key", {"attendee": "bob@example.com"})
 
     assert response["error_code"] == "S000000"

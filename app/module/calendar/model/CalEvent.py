@@ -481,6 +481,22 @@ class CalEvent:  # pylint: disable=too-many-instance-attributes,invalid-name,too
         """Return a copy of the event without the start its attendees propose (iTIP COUNTER)."""
         return replace(self, attendees=[replace(attendee, proposed_date_start=None) for attendee in self.attendees])
 
+    def moved_to(self, date_start: datetime) -> CalEvent:
+        """Return a copy of the event moved to a start, its duration kept, the occurrences a series excludes and its
+        last one (UNTIL) moved with it: none comes back, none is lost.
+
+        :raises OverflowError: when a date moved would pass the last one of the calendar
+        """
+        shift: timedelta = date_start - self.require_date_start
+        rule: CalRecurrenceRule | None = self.recurrence_rule
+        return replace(
+            self,
+            date_start=date_start,
+            date_end=self.date_end + shift if self.date_end is not None else None,
+            recurrence_exceptions=[exdate + shift for exdate in self.recurrence_exceptions],
+            recurrence_rule=replace(rule, until=rule.until + shift) if rule and rule.until else rule,
+        )
+
     def apply_organizer_content(self, source: CalEvent) -> None:
         """Copy the shared content fields from an organizer update, leaving personal fields untouched."""
         self._copy_fields(source, self._MUTABLE_FIELDS - self._PERSONAL_FIELDS)

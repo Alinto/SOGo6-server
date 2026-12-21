@@ -161,8 +161,8 @@ class FakeModuleCalendar:
     def delete_task(self, calendar_user, task_key):
         self.deleted.append(("task", calendar_user.user, task_key))
 
-    def get_imip_builder(self):
-        return self.imip_builder
+    def build_imip_requests(self, calendar_user, event_key, domain_settings):
+        return self.imip_builder.build_request(calendar_user, event_key, domain_settings)
 
     def create_event(self, calendar_user, calendar_key, event, organizer):
         self.written.append(("create event", calendar_key, event, organizer))

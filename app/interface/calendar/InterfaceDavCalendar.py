@@ -572,9 +572,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         )
         del self._events_by_name[(calendar_name, object_name)]
         # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
-        for message in self.module.get_imip_builder().build_request(
-            calendar_user, event.require_key, self._calendar_settings
-        ):
+        for message in self.module.build_imip_requests(calendar_user, event.require_key, self._calendar_settings):
             self._send(message)
         return stored.key
 
@@ -596,9 +594,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         )
         del self._events_by_name[(calendar_name, object_name)]
         # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
-        for message in self.module.get_imip_builder().build_request(
-            calendar_user, event.require_key, self._calendar_settings
-        ):
+        for message in self.module.build_imip_requests(calendar_user, event.require_key, self._calendar_settings):
             self._send(message)
         return stored.key
 
@@ -609,9 +605,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         self.module.delete_event_file(calendar_user=calendar_user, event_key=event.require_key, file_key=file_key)
         del self._events_by_name[(calendar_name, object_name)]
         # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
-        for message in self.module.get_imip_builder().build_request(
-            calendar_user, event.require_key, self._calendar_settings
-        ):
+        for message in self.module.build_imip_requests(calendar_user, event.require_key, self._calendar_settings):
             self._send(message)
 
     def schedules(self) -> bool:
@@ -690,9 +684,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 organizer=organizer,
             )
         # The series and its occurrences in one REQUEST per attendee
-        for message in self.module.get_imip_builder().build_request(
-            calendar_user, created.require_key, self._calendar_settings
-        ):
+        for message in self.module.build_imip_requests(calendar_user, created.require_key, self._calendar_settings):
             self._send(message)
 
     def update_event(  # pylint: disable=too-many-locals,too-many-branches
@@ -801,7 +793,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 )
             if revised:
                 # One REQUEST per attendee, with the whole object and its files (RFC 8607 section 3.12.6)
-                for message in self.module.get_imip_builder().build_request(
+                for message in self.module.build_imip_requests(
                     calendar_user, stored[0].require_key, self._calendar_settings
                 ):
                     self._send(message)

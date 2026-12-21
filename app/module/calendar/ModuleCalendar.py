@@ -63,8 +63,8 @@ if TYPE_CHECKING:
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.db.ClientSQL import ClientSQL
     from app.manager.storage.ClientStorage import ClientStorage
+    from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalAttendee import CalAttendee
-    from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
     from app.module.calendar.model.CalEventFile import CalEventFile
 
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
@@ -509,27 +509,18 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
                 source=source, original=event, event_update=event_update, attendee_email=mail,
                 keep_changes=keep_attendee_changes,
             )
-            answer: AttendeeStatus | None = event_update.attendance_status_for(mail)
-            if answer is not None and (
-                answer != edited.attendance_status_for(mail)
-                or event_update.proposed_start_for(mail) != edited.proposed_start_for(mail)
+            # An answer never records a SEQUENCE above the event's: the next answers would be refused as older
+            sequence: int = min(event_update.sequence, event.sequence)
+            for answer in RecurrenceScopeProcessor.attendee_answers(
+                original=event, event_update=event_update, edited=edited, attendee_email=mail
             ):
-                # An answer never records a SEQUENCE above the event's: the next answers would be refused as older
                 edited = self.set_attendance_status(
                     calendar_user=calendar_user,
                     event_key=event_key,
-                    status=answer,
-                    sequence=min(event_update.sequence, event.sequence),
-                    recurrence_id=event_update.recurrence_id if event.recurrence_id is None else None,
-                    proposed_date_start=event_update.proposed_start_for(mail),
-                )
-            for slot in RecurrenceScopeProcessor.declined_occurrences(original=event, event_update=event_update):
-                edited = self.set_attendance_status(
-                    calendar_user=calendar_user,
-                    event_key=event_key,
-                    status=AttendeeStatus.DECLINED,
-                    sequence=min(event_update.sequence, event.sequence),
-                    recurrence_id=slot,
+                    status=answer.status,
+                    sequence=sequence,
+                    recurrence_id=answer.recurrence_id,
+                    proposed_date_start=answer.proposed_date_start,
                 )
             return edited
 
@@ -793,7 +784,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             proposed_date_start=date_start,
         )
 
-    def answer_proposal(  # pylint: disable=too-many-locals
+    def answer_proposal(
         self, calendar_user: CalendarUser, event_key: str, attendee_email: str, accept: bool,
         recurrence_id: datetime | None = None,
     ) -> CalEvent:
@@ -801,7 +792,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         3.2.7). Accepted, the event moves to it, its duration kept, the occurrences a series excludes and its end moved
         with it, as an update moving it does: a new revision, the answers to confirm again and the proposals dropped.
         Declined (iTIP DECLINECOUNTER, section 3.2.8), the proposal is removed, the answer of the attendee kept, the
-        decline dated as its last answer (see AttendanceProcessor.drop_proposal). With recurrence_id, the proposal is
+        decline dated as its last answer (see AttendanceProcessor.decline_proposal). With recurrence_id, the proposal is
         the one of that detached occurrence: an occurrence not detached holds none.
 
         :param accept: True to move the event to the start proposed, False to decline it.
@@ -829,48 +820,13 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             self._acl.check_permission(
                 perms, CalendarPermissionAction.MODIFY, event=target, calendar_user=calendar_user
             )
-        proposing: CalAttendee | None = target.attendee_for(attendee_email)
-        if proposing is None:
-            raise RequestException(error=err.ERROR_CALENDAR_NOT_ATTENDEE)
-        if proposing.proposed_date_start is None:
-            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+        proposing: CalAttendee = AttendanceProcessor.require_proposal(target, attendee_email)
         if not accept:
-            try:
-                # Never before the last answer of the attendee, which its clock may date ahead of the server's
-                now: datetime = datetime.now(timezone.utc)
-                declined_at: datetime = max(now, proposing.reply_dtstamp) if proposing.reply_dtstamp else now
-                declined: CalEvent | None = AttendanceProcessor.drop_proposal(
-                    source=source, event=target, attendee_email=attendee_email, declined_at=declined_at
-                )
-            except RequestException:
-                raise
-            except Exception as exc:
-                logger_calendar.exception("Unexpected error declining the time proposed for event %s", event_key)
-                raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
-            if declined is None:
-                raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
-            return declined
-        # The start of the event already: nothing to move, no invitation to send again
-        if proposing.proposed_date_start == target.date_start:
-            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
-        shift: timedelta = proposing.proposed_date_start - target.require_date_start
-        rule: CalRecurrenceRule | None = target.recurrence_rule
-        try:
-            # The occurrences a series excludes and its last one move with it: none comes back, none is lost
-            moved: CalEvent = replace(
-                target,
-                attendees=[replace(attendee) for attendee in target.attendees],
-                date_start=proposing.proposed_date_start,
-                date_end=target.date_end + shift if target.date_end is not None else None,
-                recurrence_exceptions=[exdate + shift for exdate in target.recurrence_exceptions],
-                recurrence_rule=replace(rule, until=rule.until + shift) if rule and rule.until else rule,
-            )
-        except OverflowError as exc:
-            raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED) from exc
+            return AttendanceProcessor.decline_proposal(source=source, event=target, proposing=proposing)
         return self.update_event(
             calendar_user=calendar_user,
             event_key=target.require_key,
-            event_update=moved,
+            event_update=AttendanceProcessor.accepted_proposal(event=target, proposing=proposing),
             organizer=target.organizer or CalOrganizer(email=calendar_user.owner.mail),
         )
 
@@ -909,10 +865,12 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
     #
     # iMIP - thin wrappers delegating to ImipProcessor
     #
-    def get_imip_builder(self) -> ImipBuilder:
-        """Return the builder of the iMIP messages of the imip package, on the calendars and the storage of the
-        module."""
-        return self._imip_builder
+    def build_imip_requests(
+        self, calendar_user: CalendarUser, event_key: str, domain_settings: CalendarContactSettingsObj
+    ) -> list[ImipMessage]:
+        """Build the iMIP REQUEST of an event for each attendee the server schedules, read on the calendars and the
+        storage of the module (see ImipBuilder.build_request)."""
+        return self._imip_builder.build_request(calendar_user, event_key, domain_settings)
 
     def process_imip(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:
         """Process an incoming iMIP message, dispatching on its iTIP method.

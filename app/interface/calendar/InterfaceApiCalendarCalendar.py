@@ -258,7 +258,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             created: CalEvent = self.module.create_event(calendar_user, calendar_key, event, organizer)
             ImipSender.send_all(
                 self._mail_outgoing,
-                self.module.get_imip_builder().build_request(calendar_user, created.require_key, self.settings),
+                self.module.build_imip_requests(calendar_user, created.require_key, self.settings),
             )
             return create_api_base_response(self._event_serializer.serialize(created), code=201)
         except RequestException as ex:
@@ -297,14 +297,10 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
                 # The following occurrences of a series changed are a new object, and the series cut before them a new
                 # revision (see CalendarSourceDb.split_event)
                 if updated.uid != existing.uid:
-                    messages.extend(
-                        self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings)
-                    )
+                    messages.extend(self.module.build_imip_requests(calendar_user, event_key, self.settings))
                 # A new revision only: the reminders and the TRANSP of the organizer are its own
                 if updated.uid != existing.uid or updated.sequence > existing.sequence:
-                    messages.extend(
-                        self.module.get_imip_builder().build_request(calendar_user, updated.require_key, self.settings)
-                    )
+                    messages.extend(self.module.build_imip_requests(calendar_user, updated.require_key, self.settings))
             elif updated.attendance_status_for(calendar_user.owner.mail) != answer:
                 # An attendee replies when their answer changed
                 messages.append(ImipBuilder.build_reply(updated, calendar_user))
@@ -420,7 +416,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             )
             ImipSender.send_all(
                 self._mail_outgoing,
-                self.module.get_imip_builder().build_request(calendar_user, updated.require_key, self.settings),
+                self.module.build_imip_requests(calendar_user, updated.require_key, self.settings),
             )
             return create_api_base_response(self._event_serializer.serialize(updated))
         except RequestException as ex:
@@ -457,7 +453,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
             ImipSender.send_all(
                 self._mail_outgoing,
-                self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings),
+                self.module.build_imip_requests(calendar_user, event_key, self.settings),
             )
             return create_api_base_response(self._file_serializer.serialize(stored), code=201)
         except RequestException as ex:
@@ -486,7 +482,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
             ImipSender.send_all(
                 self._mail_outgoing,
-                self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings),
+                self.module.build_imip_requests(calendar_user, event_key, self.settings),
             )
             return create_api_base_response(self._file_serializer.serialize(stored))
         except RequestException as ex:
@@ -501,7 +497,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             # The invitation goes again with all the files (RFC 8607 section 3.12.6), one mail per attendee
             ImipSender.send_all(
                 self._mail_outgoing,
-                self.module.get_imip_builder().build_request(calendar_user, event_key, self.settings),
+                self.module.build_imip_requests(calendar_user, event_key, self.settings),
             )
             return create_api_base_response(None)
         except RequestException as ex:

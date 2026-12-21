@@ -42,7 +42,7 @@ def _build_interface(module):
     inter._file_serializer = CalEventFileSerializerDict()
     inter.settings = CalendarContactSettingsObj()
     # The REQUEST built as the calendar module builds it, on calendars and a storage of no event and no file
-    inter.module.get_imip_builder.return_value = ImipBuilder(FakeStorage(), FakeSources())
+    inter.module.build_imip_requests.side_effect = ImipBuilder(FakeStorage(), FakeSources()).build_request
     return inter
 
 
@@ -150,7 +150,7 @@ def test_file_change_sends_invitation_again(call, returned):
     module = MagicMock()
     getattr(module, call).return_value = returned
     inter = _build_interface(module)
-    inter.module.get_imip_builder.return_value = ImipBuilder(FakeStorage(), FakeSources(_invitation()))
+    inter.module.build_imip_requests.side_effect = ImipBuilder(FakeStorage(), FakeSources(_invitation())).build_request
     arguments = {"event_key": "evt-key"}
     if call != "delete_event_file":
         arguments |= {"data": b"abc", "filename": "a.pdf", "mime_type": "application/pdf"}
@@ -169,7 +169,7 @@ def test_file_change_without_files_in_the_invitations():
     module.delete_event_file.return_value = _make_event()
     inter = _build_interface(module)
     sources = FakeSources(replace(_invitation(), files=[_FILE]))
-    inter.module.get_imip_builder.return_value = ImipBuilder(storage, sources)
+    inter.module.build_imip_requests.side_effect = ImipBuilder(storage, sources).build_request
     inter.settings = CalendarContactSettingsObj({"SOGO_D_CALENDAR_INVITATION_FILES_ENABLED": False})
     inter.delete_event_file(event_key="evt-key", file_key="k1")
     message = inter._mail_outgoing.send_raw_message.call_args.args[1]
@@ -184,7 +184,7 @@ def test_created_invitation_carries_its_files():
     module = MagicMock()
     module.create_event.return_value = created
     inter = _build_interface(module)
-    inter.module.get_imip_builder.return_value = ImipBuilder(storage, FakeSources(created))
+    inter.module.build_imip_requests.side_effect = ImipBuilder(storage, FakeSources(created)).build_request
     inter.module.get_calendar.return_value.calendar.user_uid = inter.user.uid
     inter._event_deserializer = CalEventDeserializerDict()
     inter._event_serializer = CalEventSerializerDict()

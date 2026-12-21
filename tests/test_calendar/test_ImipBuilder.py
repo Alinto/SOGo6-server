@@ -13,7 +13,9 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.CalOrganizer import CalOrganizer
+from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from tests.test_calendar.fake_sources import FakeSources
 from tests.test_calendar.fake_storage import FakeStorage
@@ -444,6 +446,12 @@ def test_build_proposal_of_a_series_moves_its_exceptions():
     series = replace(_proposed(), recurrence_exceptions=[datetime(2026, 6, 8, 9, tzinfo=_UTC)])
     msg = ImipBuilder.build_proposal(series, _fake_user("bob@example.com"))
     assert msg.event.recurrence_exceptions == [datetime(2026, 6, 8, 11, tzinfo=_UTC)]
+
+
+def test_build_proposal_of_a_series_moves_its_last_occurrence():
+    rule = CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, until=datetime(2026, 6, 15, 9, tzinfo=_UTC))
+    msg = ImipBuilder.build_proposal(_proposed(recurrence_rule=rule), _fake_user("bob@example.com"))
+    assert msg.event.recurrence_rule.until == datetime(2026, 6, 15, 11, tzinfo=_UTC)
 
 
 def test_build_proposal_current_time_written_once():

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from app.utils import errors as err
@@ -7,8 +9,6 @@ from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from app.module.calendar.model.CalAttendee import CalAttendee
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
@@ -62,6 +62,62 @@ class AttendanceProcessor:
         source.update_event_or_fail(target, "removing a proposed time")
         source.propagate_partstat_to_copies(event=target, attendee_email=attendee_email, status=attendee.status)
         return target
+
+    @staticmethod
+    def require_proposal(event: CalEvent, attendee_email: str) -> CalAttendee:
+        """Return the attendee proposing a start for the event (iTIP COUNTER, RFC 5546 section 3.2.7).
+
+        :raises RequestException: ERROR_CALENDAR_NOT_ATTENDEE when attendee_email is not invited;
+            ERROR_CALENDAR_NO_PROPOSAL when it proposes nothing.
+        """
+        proposing: CalAttendee | None = event.attendee_for(attendee_email)
+        if proposing is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NOT_ATTENDEE)
+        if proposing.proposed_date_start is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+        return proposing
+
+    @staticmethod
+    def decline_proposal(source: CalendarSource, event: CalEvent, proposing: CalAttendee) -> CalEvent:
+        """Decline the start an attendee proposes for an event its organizer holds (iTIP DECLINECOUNTER, RFC 5546
+        section 3.2.8): the proposal is removed, the answer of the attendee kept, the decline dated as its last answer
+        (see drop_proposal).
+
+        :raises RequestException: ERROR_CALENDAR_NO_PROPOSAL when there is nothing to remove;
+            ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED on an unexpected error.
+        """
+        try:
+            # Never before the last answer of the attendee, which its clock may date ahead of the server's
+            now: datetime = datetime.now(timezone.utc)
+            declined_at: datetime = max(now, proposing.reply_dtstamp) if proposing.reply_dtstamp else now
+            declined: CalEvent | None = AttendanceProcessor.drop_proposal(
+                source=source, event=event, attendee_email=proposing.email, declined_at=declined_at
+            )
+        except RequestException:
+            raise
+        except Exception as exc:
+            logger_calendar.exception("Unexpected error declining the time proposed for event %s", event.key)
+            raise RequestException(error=err.ERROR_CALENDAR_ATTENDANCE_UPDATE_FAILED) from exc
+        if declined is None:
+            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+        return declined
+
+    @staticmethod
+    def accepted_proposal(event: CalEvent, proposing: CalAttendee) -> CalEvent:
+        """Return the event moved to the start an attendee proposes, as an update moving it (see CalEvent.moved_to),
+        its attendees copied for the update to write.
+
+        :raises RequestException: ERROR_CALENDAR_NO_PROPOSAL when it proposes the start of the event already, which
+            moves nothing; ERROR_CALENDAR_JSON_PARSE_FAILED when the event would end after 9999.
+        """
+        proposed: datetime | None = proposing.proposed_date_start
+        if proposed is None or proposed == event.date_start:
+            raise RequestException(error=err.ERROR_CALENDAR_NO_PROPOSAL)
+        try:
+            moved: CalEvent = event.moved_to(proposed)
+        except OverflowError as exc:
+            raise RequestException(error=err.ERROR_CALENDAR_JSON_PARSE_FAILED) from exc
+        return replace(moved, attendees=[replace(attendee) for attendee in event.attendees])
 
     @staticmethod
     def apply_response(

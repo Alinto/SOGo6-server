@@ -19,7 +19,7 @@ from app.utils.logger.logger import logger_calendar
 from app.utils.strings import same_address
 
 if TYPE_CHECKING:
-    from datetime import datetime, timedelta
+    from datetime import datetime
 
     from app.config.settings.DomainSettings import CalendarContactSettingsObj
     from app.module.calendar.source.CalendarSource import CalendarSource
@@ -37,7 +37,7 @@ class ImipBuilder:
 
     A message goes only to the calendar users whose SCHEDULE-AGENT leaves the scheduling to the server, and never
     carries this parameter (RFC 6638 section 7.1). A REQUEST carries the whole object of the event and its files,
-    read in the calendars and the storage of the calendar module, which builds it (ModuleCalendar.get_imip_builder);
+    read in the calendars and the storage of the calendar module, which builds it (ModuleCalendar.build_imip_requests);
     the other messages have none.
     """
 
@@ -179,8 +179,8 @@ class ImipBuilder:
     @staticmethod
     def build_proposal(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
         """Build the METHOD:COUNTER of the start the owner of the copy proposes (RFC 5546 section 3.2.7): the event
-        moved to it with the occurrences it excludes, its duration kept, at the revision it answers, with the owner as
-        its only attendee and its answer, and its current time for Outlook (see CalEventProposalSerializerIcal).
+        moved to it (see CalEvent.moved_to), at the revision it answers, with the owner as its only attendee and its
+        answer, and its current time for Outlook (see CalEventProposalSerializerIcal).
         None on the conditions of build_reply, without a start proposed, or for one whose end would pass 9999.
 
         :param event: The copy of the attendee, its proposal on its line.
@@ -191,17 +191,11 @@ class ImipBuilder:
         proposed: datetime | None = event.proposed_start_for(calendar_user.owner.mail)
         if reply is None or proposed is None:
             return None
-        shift: timedelta = proposed - event.require_date_start
         try:
-            end: datetime | None = event.date_end + shift if event.date_end is not None else None
-            # The occurrences a series excludes move with it, or they would exclude nothing
-            exceptions: list[datetime] = [exdate + shift for exdate in event.recurrence_exceptions]
+            counter_event: CalEvent = reply.event.moved_to(proposed)
         except OverflowError:
             logger_calendar.warning("No COUNTER for uid=%s: the time proposed ends after 9999", event.uid)
             return None
-        counter_event: CalEvent = dataclasses.replace(
-            reply.event, date_start=proposed, date_end=end, recurrence_exceptions=exceptions
-        )
         return ImipMessage(
             method=ImipMethod.COUNTER,
             event=counter_event,
