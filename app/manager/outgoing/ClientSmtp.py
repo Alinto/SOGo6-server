@@ -133,16 +133,18 @@ class ClientSmtp(ClientOutgoing):
             logger_mail_outgoing.error("SMTP login error for %s: %s", username, e)
             raise RequestException(str(e), err.ERROR_SMTP_FAILED) from e
 
-    def send_mail(self, message: Message) -> None:
+    def send_mail(self, message: Message, to_addrs: list[str] | None = None) -> None:
         """Send a mail using an email.message.Message object.
 
         :param message: The email message to send.
         :type message: email.message.Message
+        :param to_addrs: Envelope recipients, default those of the To, Cc and Bcc headers.
+        :type to_addrs: list[str] | None
         """
         if self.connection is None:
             raise BugException("Cannot send mail: not connected to SMTP server", err.ERROR_SMTP_FAILED)
         try:
-            self.connection.send_message(message)
+            self.connection.send_message(message, to_addrs=to_addrs)
         except smtplib.SMTPAuthenticationError as e:
             logger_mail_outgoing.error("SMTP authentication error while sending mail: %s", e)
             raise RequestException(str(e), err.ERROR_SMTP_UNAUTHORIZED) from e
