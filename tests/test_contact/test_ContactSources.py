@@ -156,3 +156,34 @@ def test_purge_orphans_reclaims_orphan_blobs():
     file_store.purge_orphans.return_value = 3          # three unreferenced blobs reclaimed
     assert sources.purge_orphans(file_store) == 3
     file_store.purge_orphans.assert_called_once()
+
+
+# ========== label filter (categories) ==========
+
+def test_get_contacts_scoped_passes_categories_to_the_source():
+    sources = _build()
+    source = _source_with([CardContact(display_name="A")], 1)
+    sources.get_by_key = MagicMock(return_value=source)
+    sources.get_contacts("u", addressbook_key="ab-k", categories=["CONTACT_FRIEND"])
+    assert source.get_contacts.call_args.args[-1] == ["CONTACT_FRIEND"]
+    source.count_contacts.assert_called_once_with(None, ["CONTACT_FRIEND"])
+
+
+def test_get_contacts_transverse_all_db_passes_categories():
+    sources = _build()
+    sources.get_all = MagicMock(return_value=[ContactSourceDb(sources._db, _book(key="ab1"))])
+    with patch("app.module.contact.source.ContactSources.RepositoryContact") as repo_cls:
+        repo = repo_cls.return_value
+        repo.find_by_addressbooks.return_value = []
+        repo.count_by_addressbooks.return_value = 0
+        sources.get_contacts("u", categories=["CONTACT_VIP", "Perso"])
+    assert repo.find_by_addressbooks.call_args.args[-1] == ["CONTACT_VIP", "Perso"]
+    assert repo.count_by_addressbooks.call_args.args[-1] == ["CONTACT_VIP", "Perso"]
+
+
+def test_get_contacts_transverse_mixed_sources_passes_categories():
+    sources = _build()
+    src = _source_with([CardContact(display_name="Amy")], 1)
+    sources.get_all = MagicMock(return_value=[src, _source_with([], 0)])
+    sources.get_contacts("u", categories=["CONTACT_VIP"])
+    assert src.get_contacts.call_args.kwargs["categories"] == ["CONTACT_VIP"]

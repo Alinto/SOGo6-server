@@ -2848,9 +2848,13 @@ class ClientImap(ClientMailServer):
         whose ``To`` *or* ``Cc`` header contains the address (OR-ed across the two
         headers). ``bcc`` only matches against the ``Bcc`` header.
 
-        ``labels`` follows the top-level ``operator``: with "AND" a mail must carry
-        *every* given label, with "OR" carrying *any* of them is enough. Each label is
-        encoded with ``encode_imap_tag`` so it matches the keyword stored on the mail.
+        ``labels`` combine with each other by ``labels_operator``, or by the top-level
+        ``operator`` when it is absent: with "AND" a mail must carry *every* given
+        label, with "OR" carrying *any* of them is enough. The labels then form one
+        group, combined with the other groups by ``operator`` (so "any of these labels,
+        and unread" is ``labels_operator="OR"`` with the default "AND" operator). Each
+        label is encoded with ``encode_imap_tag`` so it matches the keyword stored on
+        the mail.
 
         * "AND" (default): groups are simply space-joined (IMAP's implicit AND).
         * "OR": groups are combined with a right-nested IMAP ``OR`` operator, so that
@@ -2927,7 +2931,8 @@ class ClientImap(ClientMailServer):
                 f'KEYWORD "{escape_imap_string(encode_imap_tag(label))}"'
                 for label in search_params["labels"]
             ]
-            group_labels = _group_imap_search_parts_or if operator == "OR" else _group_imap_search_parts
+            labels_operator = search_params.get("labels_operator") or operator
+            group_labels = _group_imap_search_parts_or if labels_operator == "OR" else _group_imap_search_parts
             field_groups.append(group_labels(label_parts))
 
         if search_params.get("size"):

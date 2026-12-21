@@ -11,8 +11,10 @@ from app.api.v1.calendar.schemas.components import (
     AttachmentCalendarSchema, AttendeeSchema, CalendarRightsSchema, ConferenceDataSchema, DatesWithTzSchema,
     EventRelationSchema, OrganizerSchema, RecurrenceRuleSchema, ReminderSchema,
 )
-from app.api.v1.calendar.schemas.utils import DatesValidationSchema
-from app.module.calendar.CalendarConst import MAX_EVENT_DESCRIPTION_LENGTH, MAX_EVENT_LOCATION_LENGTH, MAX_EVENT_TITLE_LENGTH
+from app.api.v1.calendar.schemas.utils import CategoryListField, DatesValidationSchema
+from app.module.calendar.CalendarConst import (
+    MAX_EVENT_CATEGORY_LENGTH, MAX_EVENT_DESCRIPTION_LENGTH, MAX_EVENT_LOCATION_LENGTH, MAX_EVENT_TITLE_LENGTH,
+)
 from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.ShowAs import ShowAs
@@ -80,6 +82,13 @@ class CalendarEventQueryArgsSchema(Schema):
     only_subscribe = fields.Boolean(
         load_default=True,
         metadata={"description": "When true, only return events from calendars the user marked as subscribed (folders.CALENDAR.*.display = true)."},
+    )
+    categories = fields.List(
+        fields.String(validate=validate.Length(min=1, max=MAX_EVENT_CATEGORY_LENGTH)),
+        load_default=None,
+        metadata={"description": "Labels to filter on (repeat the parameter: ?categories=CAL_MEETING&categories=Perso). "
+                                 "An event is kept when it has at least one of them; compared without case or accents. "
+                                 "Events the user only sees masked have no label and never match."},
     )
 
 
@@ -151,7 +160,7 @@ class CalendarEventCreateSchema(DatesValidationSchema):
                             metadata={"example": "busy"})
     url = fields.String(load_default=None, allow_none=True)
     color = fields.String(load_default=None, allow_none=True, metadata={"example": "#3B82F6"})
-    categories = fields.List(fields.String(), load_default=list, metadata={"example": []})
+    categories = CategoryListField(load_default=list, metadata={"example": ["CAL_MEETING"]})
     sequence = fields.Integer(load_default=0)
     organizer = fields.Nested(OrganizerSchema, load_default=None, allow_none=True, metadata={"example": None})
     attendees = fields.List(fields.Nested(AttendeeSchema), load_default=list, metadata={"example": []})
@@ -181,7 +190,7 @@ class CalendarEventPatchSchema(DatesValidationSchema):
     show_as = fields.String(allow_none=True, validate=validate.OneOf(_SHOW_AS_VALUES))
     url = fields.String(allow_none=True)
     color = fields.String(allow_none=True)
-    categories = fields.List(fields.String())
+    categories = CategoryListField()
     sequence = fields.Integer()
     organizer = fields.Nested(OrganizerSchema, allow_none=True)
     attendees = fields.List(fields.Nested(AttendeeSchema))

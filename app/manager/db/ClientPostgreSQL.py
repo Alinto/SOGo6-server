@@ -14,7 +14,7 @@ from app.utils.db.Table import Table, REX_VALID_NAMES, Column
 from app.utils.db.Condition import (Condition, EqualCondition, NotEqualCondition, AndCondition, OrCondition,
                                     TrueCondition, LessOrEqualCondition, GreaterOrEqualCondition,
                                     IsNullCondition, IsNotNullCondition, LikeCondition, NotLikeCondition, FullTextCondition,
-                                    JoinClause, Order)
+                                    JsonArrayContainsAnyCondition, JoinClause, Order)
 from app.utils.db.FullTextValue import FullTextValue
 from app.utils import errors as err
 from app.utils import constants as cs
@@ -221,6 +221,28 @@ def _prefix_tsquery(terms: list[str]) -> Composed:
     return SQL("to_tsquery({cfg}, {q})").format(cfg=Literal(POSTGRES_TEXT_SEARCH_CONFIG), q=Literal(expr))
 
 
+def _json_array_contains_any(condition: JsonArrayContainsAnyCondition) -> Composed:
+    """Render (column [-> key]) ?| ARRAY[values]: the jsonb array holds at least one of the values.
+
+    With ignore_case, an EXISTS over the array elements compares lower() of both sides; a value that
+    is not an array (missing key, scalar) is read as an empty array instead of raising an error.
+    """
+    if not condition.values:
+        return Composed([SQL("FALSE")])
+    target: Composed = _col_ref(condition.param_name)
+    if condition.json_key is not None:
+        target = SQL("({col} -> {key})").format(col=target, key=Literal(condition.json_key))
+    if condition.ignore_case:
+        lowered = SQL(", ").join(SQL("lower({value})").format(value=Literal(value)) for value in condition.values)
+        return SQL(
+            "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+            "CASE WHEN jsonb_typeof({target}) = 'array' THEN {target} ELSE '[]'::jsonb END) AS elem(value) "
+            "WHERE lower(elem.value) = ANY(ARRAY[{values}]::text[]))"
+        ).format(target=target, values=lowered)
+    values = SQL(", ").join(Literal(value) for value in condition.values)
+    return SQL("{target} ?| ARRAY[{values}]::text[]").format(target=target, values=values)
+
+
 def condition_to_query(condition: Condition, add_where : bool = False) -> Composed:  # pylint: disable=too-many-branches
     """
     Return the WHERE part of the sql_query
@@ -280,6 +302,8 @@ def condition_to_query(condition: Condition, add_where : bool = False) -> Compos
                 param=_col_ref(condition.param_name),
                 tsq=_prefix_tsquery(terms),
             )
+    elif isinstance(condition, JsonArrayContainsAnyCondition):
+        sql_condition = _json_array_contains_any(condition)
     elif isinstance(condition, TrueCondition):
         sql_condition = Composed([SQL("1 = 1")])
     else:

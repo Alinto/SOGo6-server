@@ -25,6 +25,10 @@ MAX_EVENT_TITLE_LENGTH: int = 500
 MAX_EVENT_LOCATION_LENGTH: int = 500
 MAX_EVENT_DESCRIPTION_LENGTH: int = 10000
 
+# Limits on the labels (CATEGORIES) of an event: length of one label, number of labels.
+MAX_EVENT_CATEGORY_LENGTH: int = 100
+MAX_EVENT_CATEGORIES: int = 20
+
 # Maximum size in bytes for a downloaded ICS feed.
 MAX_ICS_BYTES: int = 10 * 1024 * 1024
 

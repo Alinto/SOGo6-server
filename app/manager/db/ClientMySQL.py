@@ -13,7 +13,7 @@ from app.utils.db.Table import Table, Column, REX_VALID_NAMES
 from app.utils.db.Condition import (Condition, EqualCondition, NotEqualCondition, AndCondition, OrCondition,
                                     TrueCondition, LessOrEqualCondition, GreaterOrEqualCondition,
                                     IsNullCondition, IsNotNullCondition, LikeCondition, NotLikeCondition, FullTextCondition,
-                                    JoinClause, Order)
+                                    JsonArrayContainsAnyCondition, JoinClause, Order)
 from app.utils.db.FullTextValue import FullTextValue
 from app.utils import errors as err
 from app.utils.exceptions import RequestException, BugException
@@ -230,6 +230,35 @@ def _boolean_prefix(terms: list[str]) -> str:
     return " ".join(f"+{term}*" for term in terms)
 
 
+def _json_array_contains_any(condition: JsonArrayContainsAnyCondition, params: list[Any]) -> str:
+    """Render JSON_CONTAINS(column, value[, '$.key']) for each value, joined with OR.
+
+    Each value is passed as a JSON-encoded parameter; the key is checked against REX_VALID_NAMES
+    since it is written in the JSON path.
+
+    With ignore_case, JSON_CONTAINS (case-sensitive) is replaced by an EXISTS over the JSON_TABLE rows
+    of the array, comparing LOWER() of both sides. JSON_TABLE decodes the stored JSON, whose non-ASCII
+    characters are escaped (json.dumps), so LOWER() sees the real characters.
+    """
+    if not condition.values:
+        return "1 = 0"
+    if condition.json_key is not None and not re.match(REX_VALID_NAMES, condition.json_key):
+        raise BugException(f"Invalid JSON key: {condition.json_key}")
+    column: str = _col_ref(condition.param_name)
+    if condition.ignore_case:
+        array_path: str = f"$.{condition.json_key}[*]" if condition.json_key is not None else "$[*]"
+        placeholders: str = ", ".join("LOWER(%s)" for _ in condition.values)
+        params.extend(condition.values)
+        return (f"EXISTS (SELECT 1 FROM JSON_TABLE({column}, '{array_path}' COLUMNS (val TEXT PATH '$')) AS elem "
+                f"WHERE LOWER(elem.val) IN ({placeholders}))")
+    path: str = f", '$.{condition.json_key}'" if condition.json_key is not None else ""
+    parts: list[str] = []
+    for value in condition.values:
+        parts.append(f"JSON_CONTAINS({column}, %s{path})")
+        params.append(json.dumps(value))
+    return "(" + " OR ".join(parts) + ")"
+
+
 def condition_to_query(condition: Condition, add_where: bool = False) -> tuple[str, list[Any]]:  # pylint: disable=too-many-statements
     """
     Convert Condition objects into a SQL WHERE fragment and a list of parameter values.
@@ -296,6 +325,8 @@ def condition_to_query(condition: Condition, add_where: bool = False) -> tuple[s
         else:
             sql_condition = f"MATCH ({_col_ref(condition.param_name)}) AGAINST (%s IN BOOLEAN MODE)"
             params.append(_boolean_prefix(terms))
+    elif isinstance(condition, JsonArrayContainsAnyCondition):
+        sql_condition = _json_array_contains_any(condition, params)
     elif isinstance(condition, TrueCondition):
         sql_condition = "1 = 1"
     else:

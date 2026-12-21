@@ -176,7 +176,7 @@ class ContactSources:
         self, user_uid: str, search: str | None = None, offset: int = 0, limit: int = 0,
         sort_by: str | None = None, order: Order = Order.ASC, addressbook_key: str | None = None,
         user_sources: dict[str, UserSourceSettingsObj] | None = None, resolve_ab: bool = True,
-        listed_shared_keys: Iterable[str] | None = None,
+        listed_shared_keys: Iterable[str] | None = None, categories: list[str] | None = None,
     ) -> tuple[list[CardContact], int]:
         """Return a page of contacts plus the total count.
 
@@ -199,16 +199,18 @@ class ContactSources:
         :param resolve_ab: When True, stamp each contact with its address book name for the response.
         :param listed_shared_keys: Transverse case only - when not None, span the owned books plus
             these shared ones (see :meth:`get_listed`); when None, every accessible book.
+        :param categories: Labels to filter on: a contact is kept when it carries at least one of them
+            (None: no label filter). Directory entries carry no label.
         :return: A tuple (contacts page, total count matching the filter).
         """
         if addressbook_key is not None:
             source = self.get_by_key(user_uid, addressbook_key, user_sources)
             if source is None:
                 raise RequestException(error=err.ERROR_CONTACT_ADDRESSBOOK_NOT_FOUND)
-            page: list[CardContact] = source.get_contacts(search, offset, limit, sort_by, order)
+            page: list[CardContact] = source.get_contacts(search, offset, limit, sort_by, order, categories)
             if resolve_ab:
                 self._stamp_addressbook_name(page, {source.addressbook.key: source.addressbook.name})
-            return page, source.count_contacts(search)
+            return page, source.count_contacts(search, categories)
 
         sources = self._listing_sources(user_uid, listed_shared_keys, user_sources)
         book_names: dict[str | None, str] = {src.addressbook.key: src.addressbook.name for src in sources}
@@ -218,15 +220,15 @@ class ContactSources:
             book_keys: list[str] = [src.addressbook.require_key for src in sources]
             sort_column: str = sort_by if sort_by in SORTABLE_COLUMNS else tbl.COL_CT_DISPLAY_NAME.name
             repo: RepositoryContact = RepositoryContact(self._db)
-            page = repo.find_by_addressbooks(book_keys, search, offset, limit, sort_column, order)
+            page = repo.find_by_addressbooks(book_keys, search, offset, limit, sort_column, order, categories)
             if resolve_ab:
                 self._stamp_addressbook_name(page, book_names)
-            return page, repo.count_by_addressbooks(book_keys, search)
+            return page, repo.count_by_addressbooks(book_keys, search, categories)
 
         # Mixed sources (a directory contributes): merge and paginate in memory.
         contacts: list[CardContact] = []
         for source in sources:
-            contacts.extend(source.get_contacts(search))
+            contacts.extend(source.get_contacts(search, categories=categories))
         contacts.sort(key=lambda contact: (contact.display_name or "").casefold(), reverse=order == Order.DESC)
         total: int = len(contacts)
         page = contacts[offset:offset + limit] if limit else contacts[offset:]

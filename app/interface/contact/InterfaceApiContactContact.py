@@ -420,8 +420,9 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
     #
     def get_contacts(
         self, key: str | None, collection_param: CollectionPaginateArgs, search: str | None = None,
+        categories: list[str] | None = None,
     ) -> CustomPaginateResponse:
-        """List contacts, optionally scoped to one address book, with search, sort and pagination.
+        """List contacts, optionally scoped to one address book, with search, labels, sort and pagination.
 
         Pagination, sort field and sort direction come from collection_param; the total count is
         surfaced through the X-Pagination header (built by the pagination decorator) rather than the
@@ -433,12 +434,16 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
         :param key: Address book key, or None to span all the user's books.
         :param collection_param: Parsed pagination and sort arguments from the request.
         :param search: Optional full-text query.
+        :param categories: Optional labels: a contact is kept when it carries at least one of them.
+            A directory (global) address book has no label, so nothing matches.
         :return: A tuple (total_count, API response dict, status code).
         """
         try:
             #Check if the key is a user source
             gab = self._user_source_module.get_user_source_by_uid(key)
             if gab:
+                if categories is not None:
+                    return 0, *create_api_base_response({"contacts": []})
                 total, results = self._user_source_module.search_for_one_us(key, "", self.user, collection_param.page_size, collection_param.first_item)
                 return total, *create_api_base_response({"contacts": results})
 
@@ -451,6 +456,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
                 limit=collection_param.page_size,
                 sort_by=collection_param.sort_by,
                 order=order,
+                categories=categories,
             )
             serialized: list[dict[str, Any]] = self._contacts_serializer.serialize(contacts)
             data: dict[str, Any] = {"contacts": serialized}

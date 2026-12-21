@@ -361,7 +361,7 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
 
         :param key: Calendar key, or None to query all user calendars.
         :param query_args: Parsed query arguments: ``start_date_time``, ``end_date_time``, ``search``,
-            ``only_subscribe`` (all optional).
+            ``only_subscribe``, ``categories`` (all optional).
         :return: API envelope with ``events`` list and ``total_count``, plus HTTP status code.
         """
         try:
@@ -374,7 +374,8 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
                 end = datetime(today.year, today.month, today.day, 23, 59, 59, tzinfo=timezone.utc)
             calendar_user: CalendarUser = self._calendar_user_for(key) if key else CalendarUser(user=self.user, owner=self.user)
             subscribed_keys: set[str] | None = self._subscribed_calendar_keys() if query_args.get("only_subscribe") else None
-            events: list[CalEvent] = self.module.get_all_events(calendar_user, start, end, search, key, subscribed_keys)
+            events: list[CalEvent] = self.module.get_all_events(calendar_user, start, end, search, key, subscribed_keys,
+                                                                categories=query_args.get("categories"))
             event_list: list[dict[str, Any]] = self._events_serializer.serialize(events)
             return create_api_base_response({"events": event_list, "total_count": len(event_list)})
         except RequestException as ex:

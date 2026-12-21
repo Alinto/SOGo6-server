@@ -258,6 +258,8 @@ class ApiMailBoxesAccountSearch(MethodView):
         * **attachment_type**: list[str], list of attachment types to search for (e.g. ["pdf", "jpg"])
         * **is_read**: bool, whether to search for read or unread emails
         * **labels**: list[str], list of labels/tags to search for
+        * **labels_operator**: str, 'AND' or 'OR' - how the labels combine with each other (every label, or any of
+          them). They then form one criterion, combined with the others by "operator". Absent: they follow "operator".
         * **size**: dict, filter by mail size (e.g. {"value": 15, "operator": ">", "unit": "kb"}).
           ``operator`` is ">" (larger than) or "<" (smaller than), ``unit`` is "kb", "mb" or "gb"
           (default "kb"). Uses the native IMAP LARGER/SMALLER search keys.

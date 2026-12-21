@@ -10,7 +10,7 @@ from app.manager.db.ClientPostgreSQL import (ClientPostgreSQL, get_ssl_params, s
                                              condition_to_query, add_column_to_query, modify_column_to_query)
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
-from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
+from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause, JsonArrayContainsAnyCondition
 from app.utils.db.Table import Table, Column, Index
 
 def test_str_to_varchar():
@@ -283,6 +283,31 @@ class FakePostgresqlConn:
     def close(self):
         pass
 
+
+def test_condition_to_query_json_array_contains_any():
+    """The jsonb array (column or key of a JSON object) holds at least one of the quoted values."""
+    rendered = condition_to_query(JsonArrayContainsAnyCondition("contact_data", ["CONTACT_FRIEND", "O'Brien"], json_key="categories")).as_string()
+    assert rendered == "(\"contact_data\" -> 'categories') ?| ARRAY['CONTACT_FRIEND', 'O''Brien']::text[]"
+
+    rendered = condition_to_query(JsonArrayContainsAnyCondition("categories", ["A"])).as_string()
+    assert rendered == "\"categories\" ?| ARRAY['A']::text[]"
+
+    assert condition_to_query(JsonArrayContainsAnyCondition("contact_data", [], json_key="categories")).as_string() == "FALSE"
+
+
+def test_condition_to_query_json_array_contains_any_ignore_case():
+    """Without case: lower() of each array element against lower() of each quoted value."""
+    rendered = condition_to_query(JsonArrayContainsAnyCondition(
+        "contact_data", ["CONTACT_FRIEND", "O'Brien"], json_key="categories", ignore_case=True)).as_string()
+    target = "(\"contact_data\" -> 'categories')"
+    assert rendered == (
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+        f"CASE WHEN jsonb_typeof({target}) = 'array' THEN {target} ELSE '[]'::jsonb END) AS elem(value) "
+        "WHERE lower(elem.value) = ANY(ARRAY[lower('CONTACT_FRIEND'), lower('O''Brien')]::text[]))"
+    )
+
+    assert condition_to_query(JsonArrayContainsAnyCondition(
+        "contact_data", [], json_key="categories", ignore_case=True)).as_string() == "FALSE"
 
 
 @pytest.fixture

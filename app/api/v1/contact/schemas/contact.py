@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from marshmallow import Schema, ValidationError, fields, validate
 
 from app.api.v1.contact.schemas.components import (
@@ -11,11 +13,19 @@ from app.api.v1.contact.schemas.components import (
     ContactUrlSchema,
 )
 from app.api.v1.contact.schemas.addressbook import ContactShareRightsSchema
+from app.module.contact.ContactConst import MAX_CONTACT_CATEGORIES, MAX_CONTACT_CATEGORY_LENGTH
 from app.module.contact.model.enums.CardKind import CardKind
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
+from app.utils.api.labels import LabelListField
 
 _KIND_VALUES = [k.value for k in CardKind]
 
+
+
+def _contact_labels(**kwargs: Any) -> LabelListField:
+    """Labels of a contact (vCard CATEGORIES), normalized on load: see LabelListField."""
+    return LabelListField(max_length=MAX_CONTACT_CATEGORY_LENGTH, max_count=MAX_CONTACT_CATEGORIES,
+                          item_name="A contact", **kwargs)
 
 _SEARCH_MAX_LENGTH = 200
 
@@ -52,7 +62,7 @@ class ContactWriteSchema(Schema):
     urls          = fields.List(fields.Nested(ContactUrlSchema), load_default=list)
     impp          = fields.List(fields.Nested(ContactImppSchema), load_default=list)
     photos        = fields.List(fields.String(), load_default=list, metadata={"description": "Photo URIs."})
-    categories    = fields.List(fields.String(), load_default=list)
+    categories    = _contact_labels(load_default=list, metadata={"example": ["CONTACT_FRIEND"]})
     birthday      = fields.String(allow_none=True, metadata={"description": "Date YYYY-MM-DD, or year-less --MM-DD."})
     anniversary   = fields.String(allow_none=True, metadata={"description": "Date YYYY-MM-DD, or year-less --MM-DD."})
     geo           = fields.String(allow_none=True, metadata={"description": "geo:lat,lon."})
@@ -83,7 +93,7 @@ class ContactPatchSchema(ContactWriteSchema):
     urls             = fields.List(fields.Nested(ContactUrlSchema))
     impp             = fields.List(fields.Nested(ContactImppSchema))
     photos           = fields.List(fields.String())
-    categories       = fields.List(fields.String())
+    categories       = _contact_labels()
     extra_properties = fields.Dict(keys=fields.String(), values=fields.String())
 
 
@@ -135,6 +145,15 @@ class ContactSearchQueryArgsSchema(Schema):
                                "description": "Full-text query matched against the contact fields "
                                               "(min 2 non-whitespace characters). Omit to list everything.",
                                "example": "doe"})
+    categories = fields.List(
+        fields.String(validate=validate.Length(min=1, max=MAX_CONTACT_CATEGORY_LENGTH)),
+        load_default=None,
+        validate=validate.Length(max=MAX_CONTACT_CATEGORIES),
+        metadata={"description": "Labels to filter on (repeat the parameter: "
+                                 "?categories=CONTACT_FRIEND&categories=Perso). A contact is kept when it has at "
+                                 "least one of them, compared without case. A directory (global) address book has no "
+                                 "label: nothing matches."},
+    )
 
 
 class SharedAddressBookQueryArgsSchema(Schema):
