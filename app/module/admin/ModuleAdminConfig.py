@@ -8,6 +8,7 @@ from marshmallow import EXCLUDE
 import json
 from app.config.db import tables as tbl
 from app.config.settings.SystemSettings import get_all_system_schemas
+from app.config.settings.DebugSettings import get_all_debug_schemas, prepare_debug_settings
 from app.config.settings.DomainSettings import get_all_domain_schemas
 from app.config.settings.UserSettings import get_all_user_settings_schema
 from app.config.settings.DynamicFormSettings import create_dynamic_dict_for_settings
@@ -88,6 +89,11 @@ class ModuleAdminConfig:
         for schema in get_all_user_settings_schema():
             full_form["user"].append(create_dynamic_dict_for_settings(schema()))
 
+        #Debug settings
+        full_form["debug"] = []
+        for schema in get_all_debug_schemas():
+            full_form["debug"].append(create_dynamic_dict_for_settings(schema()))
+
         return full_form
 
     def _get_setting_from_table_settings(self, columns: list[Column]) -> tuple:
@@ -119,10 +125,7 @@ class ModuleAdminConfig:
         if size == 0:
             #Empty, this is the first time SOGo is configured.
             logger.warning("Table %s is empty, which is normal if this is the first time you use SOGo", tbl.TABLE_SETTINGS.name)
-            ret: tuple = ({},)
-            for _ in range(len(columns)-1):
-                ret += ret
-            return ret
+            return tuple({} for _ in columns)
 
         ret = result[0]
 
@@ -193,15 +196,27 @@ class ModuleAdminConfig:
         """
         return self._get_setting_from_table_settings([tbl.COL_SETTINGS_USER_DEFAULT])[0] or {}
 
-    def get_both_system_and_default_domain_settings(self) -> tuple[dict, dict]:
+    def get_debug_settings(self) -> dict:
         """
-        Return a tuple of both system settings and default domain settings
+        Return the debug settings (logger levels and traced users) or an empty dict if there is not
 
-        :return: Tuple containing system settings and default domain settings
-        :rtype: tuple[dict, dict]
+        :return: dict with current debug settings
+        :rtype: dict
         """
+        return self._get_setting_from_table_settings([tbl.COL_SETTINGS_DEBUG])[0] or {}
 
-        return self._get_setting_from_table_settings([tbl.COL_SETTINGS_SYSTEM,tbl.COL_SETTINGS_DOMAIN_DEFAULT])
+    def get_request_settings(self) -> tuple[dict, dict, dict]:
+        """
+        Return the settings needed by every request, in one query: system, default domain and debug settings
+
+        :return: Tuple containing system settings, default domain settings and debug settings
+        :rtype: tuple[dict, dict, dict]
+        """
+        system, domain_default, debug = self._get_setting_from_table_settings([tbl.COL_SETTINGS_SYSTEM,
+                                                                               tbl.COL_SETTINGS_DOMAIN_DEFAULT,
+                                                                               tbl.COL_SETTINGS_DEBUG])
+        #The debug column is NULL until debug settings are saved
+        return system, domain_default, debug or {}
 
     def get_all_domains_settings(self, collection_param: CollectionPaginateArgs) -> tuple[int, list]:
         """Return a list of all domains settings with pagination, sorting and filtering options
@@ -330,7 +345,8 @@ class ModuleAdminConfig:
 
         return ret
 
-    def _update_setting_in_table_settings(self, new_param: dict, column: Column, get_schema: Callable) -> tuple[str, dict]:
+    def _update_setting_in_table_settings(self, new_param: dict, column: Column, get_schema: Callable,
+                                          prepare: Callable[[dict], None] | None = None) -> tuple[str, dict]:
         """
         new_param is expected to be of JSON merge patch.
         If the subparent allows multiple entrees, it should be a dict key=uid, value=dict of param
@@ -358,6 +374,8 @@ class ModuleAdminConfig:
         :type new_param: dict
         :param new_param: column name of the settings (either system or domain_default)
         :type new_param: str
+        :param prepare: Function changing in place the merged settings before their validation, if any
+        :type prepare: Callable[[dict], None] | None
         :return: True if everything was ok, False with a string that explains the problem
         :rtype: tuple[bool, str]
 
@@ -385,10 +403,13 @@ class ModuleAdminConfig:
             logger.warning("Table %s is empty, which is normal if this is the first time you use SOGo", tbl.TABLE_SETTINGS.name)
             clean_param: dict = {}
             merge_patch(new_param, clean_param)
+            if prepare is not None:
+                prepare(clean_param)
             values = check_data_for_sogo_schemas(clean_param, get_schema)
             values_by_column: dict[str, dict] = {tbl.COL_SETTINGS_SYSTEM.name: {},
                                                  tbl.COL_SETTINGS_DOMAIN_DEFAULT.name: {},
-                                                 tbl.COL_SETTINGS_USER_DEFAULT.name: {}}
+                                                 tbl.COL_SETTINGS_USER_DEFAULT.name: {},
+                                                 tbl.COL_SETTINGS_DEBUG.name: {}}
             if column.name not in values_by_column:
                 raise BugException(f"Trying to insert an unknown column in {tbl.TABLE_SETTINGS.name}: {column.name}", err.ERROR_BUG_UNKNWON_COLUMN)
             values_by_column[column.name] = values
@@ -396,7 +417,8 @@ class ModuleAdminConfig:
                             __version__,
                             values_by_column[tbl.COL_SETTINGS_SYSTEM.name],
                             values_by_column[tbl.COL_SETTINGS_DOMAIN_DEFAULT.name],
-                            values_by_column[tbl.COL_SETTINGS_USER_DEFAULT.name]]
+                            values_by_column[tbl.COL_SETTINGS_USER_DEFAULT.name],
+                            values_by_column[tbl.COL_SETTINGS_DEBUG.name]]
             ret = self.sogo_db_manager.insert_in_table(table_name=tbl.TABLE_SETTINGS.name,
                                                column_tuple=tuple(tbl.TABLE_SETTINGS.columns_name),
                                                values_tuple=[values_tuple])
@@ -405,6 +427,8 @@ class ModuleAdminConfig:
             #The column may be NULL (e.g. settings_user_default on a database created before this column)
             current_settings: dict = result[0][0] or {}
             merge_patch(new_param, current_settings)
+            if prepare is not None:
+                prepare(current_settings)
 
             values = check_data_for_sogo_schemas(current_settings, get_schema)
 
@@ -445,6 +469,20 @@ class ModuleAdminConfig:
         """
 
         return self._update_setting_in_table_settings(new_param, tbl.COL_SETTINGS_DOMAIN_DEFAULT, get_all_domain_schemas)
+
+    def update_debug_settings(self, new_param: dict) -> tuple[str, dict]:
+        """
+        Method to update/insert the debug settings (logger levels and traced users).
+        A trace is keyed by the uid of the user, null removes it. Expired traces are removed.
+        Workers apply the new settings at their next request.
+
+        :param new_param: values for the settings (JSON merge patch)
+        :type new_param: dict
+        :return: Return the code error and the new settings values
+        :rtype: tuple[int, dict]
+        """
+        return self._update_setting_in_table_settings(new_param, tbl.COL_SETTINGS_DEBUG, get_all_debug_schemas,
+                                                      prepare=prepare_debug_settings)
 
     def update_user_default_settings(self, new_param: dict) -> tuple[str, dict]:
         """

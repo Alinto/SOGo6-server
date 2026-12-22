@@ -6,6 +6,7 @@ from marshmallow.exceptions import ValidationError
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.exceptions import RequestException, BugException
+from app.utils.logger.logger import logger
 from app.utils import errors as err
 
 if TYPE_CHECKING:
@@ -54,6 +55,32 @@ class InterfaceApiAdminConfig:
             _, ret_values = self.module.update_system_settings(new_param)
         except ValidationError as ex:
             return create_api_base_response(ex.messages, err.ERROR_VALIDATION_ERROR)
+        return create_api_base_response(ret_values)
+
+    def get_all_setting_debug(self) -> tuple[dict, int]:
+        """
+        Return the debug settings
+        """
+        ret = self.module.get_debug_settings()
+        return create_api_base_response(ret)
+
+    def update_all_setting_debug(self, new_param: dict, admin_uid: str) -> tuple[dict, int]:
+        """
+        Update the debug settings. Each change is written in the logs: debug logs can hold private data
+
+        :param new_param: new parameters
+        :type new_param: dict
+        :param admin_uid: uid of the admin doing the change
+        :type admin_uid: str
+        :return: Two keys: the value to send back and the status code
+        :rtype: dict
+        """
+        try:
+            _, ret_values = self.module.update_debug_settings(new_param)
+        except ValidationError as ex:
+            return create_api_base_response(ex.messages, err.ERROR_VALIDATION_ERROR)
+        #Warning so it is written whatever the levels
+        logger.warning("Debug settings changed by admin %s: %s", admin_uid, new_param)
         return create_api_base_response(ret_values)
 
     def get_all_setting_domain_default(self) -> tuple[dict, int]:

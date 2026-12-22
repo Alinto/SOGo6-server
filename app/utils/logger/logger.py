@@ -1,61 +1,151 @@
-from os import getpid,access, path, makedirs, W_OK
+"""
+Loggers of SOGo, one per part of the application (sogolog.<name>), written on the standard output.
 
-from logging import basicConfig, getLogger, handlers, Formatter
-from logging import WARNING
+Their levels and the traced users are changed at runtime (set_logger_levels, set_traces), without
+restarting the workers: see app.config.settings.DebugSettings for where they come from.
+
+Every record carries the uid and the domain of the current request or job (set_log_context),
+so the logs of one user or one domain can be found with grep.
+A traced user gets the levels of its trace on top of the normal ones, only during its requests and jobs.
+"""
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from logging import (CRITICAL, DEBUG, ERROR, INFO, NOTSET, WARNING, Logger, LogRecord,
+                     basicConfig, getLogger, getLogRecordFactory, setLogRecordFactory, setLoggerClass)
+from typing import Any
+
+LOG_PREFIX = "sogolog"
+LOG_FORMAT = ("%(asctime)s <%(process)s> [%(levelname)s][%(name)s][uid=%(uid)s domain=%(domain)s]"
+              "[%(filename)s:%(funcName)s:%(lineno)d]: %(message)s")
+
+# Levels an administrator can give to a logger, by name
+LOG_LEVELS: dict[str, int] = {"DEBUG": DEBUG, "INFO": INFO, "WARNING": WARNING, "ERROR": ERROR, "CRITICAL": CRITICAL}
+
+# Value of uid/domain in a record written outside a request or a job, or by an anonymous user
+NO_CONTEXT = "-"
 
 
-# LOG_DIR = "/var/log/sogo"
-# LOG_FILE = f"{LOG_DIR}/sogo.log"
+@dataclass(frozen=True)
+class LogTrace:
+    """
+    Trace of one user: levels of the loggers during its requests and jobs, until expires_at
+    """
+    expires_at: datetime
+    # Full logger name (sogolog.imap) -> level
+    levels: dict[str, int] = field(default_factory=dict)
 
-# def create_log_dir(log_directory):
-#     """Create log directory if it doesn't exist."""
-#     if not path.isdir(log_directory):
-#         try:
-#             makedirs(log_directory)
-#             return True
-#         except Exception as e:
-#             print(f"Error : impossible to create the logging directory {e}")
-#             return False
-#     return True
 
-# def check_permission_dir(log_directory):
-#     """Check if it's possible to write in this directory."""
-#     if not access(log_directory, W_OK):
-#         print("Error : no permission to write in the logging directory %s \n\t=> no log file"%log_directory)
-#         return  False
-#     return True
+# Context of the current request or job. Contextvars so each thread/greenlet has its own
+_log_uid: ContextVar[str] = ContextVar("sogo_log_uid", default=NO_CONTEXT)
+_log_domain: ContextVar[str] = ContextVar("sogo_log_domain", default=NO_CONTEXT)
+# Levels of the trace of the current user, None if it is not traced
+_trace_levels: ContextVar[dict[str, int] | None] = ContextVar("sogo_trace_levels", default=None)
 
-# def check_permission_file(filename):
-#     """Check if it's possible to write in file."""
-#     if path.isfile(filename) and not access(filename, W_OK):
-#         print("Error : no permission to write in the logging file %s \n\t=> no log file"%filename)
-#         return False
-#     return True
+# Traces of the process, by uid. Replaced as a whole by set_traces
+_traces: dict[str, LogTrace] = {}
 
-# create_log_dir(LOG_DIR)
-# check_permission_dir(LOG_DIR)
-# check_permission_dir(LOG_FILE)
 
-pid = getpid()
-LOG_FORMAT = "%(asctime)s <%(process)s> [%(levelname)s][%(name)s][%(filename)s:%(funcName)s:%(lineno)d]: %(message)s"
+class SogoLogger(Logger):
+    """
+    Logger also enabled for the levels traced for the user of the current request or job.
+    For a user without trace, it costs one contextvar read more than a standard logger.
+    """
+    def isEnabledFor(self, level: int) -> bool:
+        if super().isEnabledFor(level):
+            return True
+        if self.disabled:
+            return False
+        trace = _trace_levels.get()
+        return trace is not None and level >= trace.get(self.name, CRITICAL + 1)
+
+
+_base_record_factory = getLogRecordFactory()
+
+def _record_factory(*args: Any, **kwargs: Any) -> LogRecord:
+    """
+    Add the uid and domain of the current request or job to every record
+    """
+    record = _base_record_factory(*args, **kwargs)
+    record.uid = _log_uid.get()
+    record.domain = _log_domain.get()
+    return record
+
+setLogRecordFactory(_record_factory)
 basicConfig(format=LOG_FORMAT, level=WARNING)
 
-# file_handler = handlers.RotatingFileHandler()
+# Must be set before creating the SOGo loggers, and only for them: other libraries keep their own class
+setLoggerClass(SogoLogger)
+logger            = getLogger(LOG_PREFIX)
+logger_api        = getLogger(f"{LOG_PREFIX}.api")
+logger_usersource = getLogger(f"{LOG_PREFIX}.usersource")
+logger_config     = getLogger(f"{LOG_PREFIX}.config")
+logger_auth       = getLogger(f"{LOG_PREFIX}.auth")
+logger_sql        = getLogger(f"{LOG_PREFIX}.sql")
+logger_imap       = getLogger(f"{LOG_PREFIX}.imap")
+logger_sieve      = getLogger(f"{LOG_PREFIX}.sieve")
+logger_cache      = getLogger(f"{LOG_PREFIX}.cache")
+logger_mail_server = getLogger(f"{LOG_PREFIX}.mailserver")
+logger_mail_outgoing = getLogger(f"{LOG_PREFIX}.mailoutgoing")
+logger_user_profile = getLogger(f"{LOG_PREFIX}.userprofile")
+logger_calendar = getLogger(f"{LOG_PREFIX}.calendar")
+logger_agent = getLogger(f"{LOG_PREFIX}.agent")
+logger_contact = getLogger(f"{LOG_PREFIX}.contact")
+logger_ldap = getLogger(f"{LOG_PREFIX}.ldap")
+logger_mfa = getLogger(f"{LOG_PREFIX}.mfa") #Audit log of MFA events. Never log a code, a secret or a password
+setLoggerClass(Logger)
 
-logger            = getLogger("sogolog")
-logger_api        = getLogger("sogolog.api")
-logger_usersource = getLogger("sogolog.usersource")
-logger_config     = getLogger("sogolog.config")
-logger_auth       = getLogger("sogolog.auth")
-logger_sql        = getLogger("sogolog.sql")
-logger_imap       = getLogger("sogolog.imap")
-logger_sieve      = getLogger("sogolog.sieve")
-logger_cache      = getLogger("sogolog.cache")
-logger_mail_server = getLogger("sogolog.mailserver")
-logger_mail_outgoing = getLogger("sogolog.mailoutgoing")
-logger_user_profile = getLogger("sogolog.userprofile")
-logger_calendar = getLogger("sogolog.calendar")
-logger_agent = getLogger("sogolog.agent")
-logger_contact = getLogger("sogolog.contact")
-logger_ldap = getLogger("sogolog.ldap")
-logger_mfa = getLogger("sogolog.mfa") #Audit log of MFA events. Never log a code, a secret or a password
+# SOGo loggers by the short name used in the debug settings
+LOGGERS: dict[str, Logger] = {"general": logger}
+LOGGERS.update({log.name.removeprefix(f"{LOG_PREFIX}."): log for log in (
+    logger_api, logger_usersource, logger_config, logger_auth, logger_sql, logger_imap, logger_sieve,
+    logger_cache, logger_mail_server, logger_mail_outgoing, logger_user_profile, logger_calendar,
+    logger_agent, logger_contact, logger_ldap, logger_mfa)})
+
+
+def set_logger_levels(levels: dict[str, int]) -> None:
+    """
+    Set the level of every SOGo logger. A logger missing from levels takes the level of the root logger
+
+    :param levels: Short logger name (imap) -> level
+    :type levels: dict[str, int]
+    """
+    for name, log in LOGGERS.items():
+        log.setLevel(levels.get(name, NOTSET))
+
+
+def set_traces(traces: dict[str, LogTrace]) -> None:
+    """
+    Replace the traced users of the process. Applies from the next request or job
+
+    :param traces: uid -> trace
+    :type traces: dict[str, LogTrace]
+    """
+    _traces.clear()
+    _traces.update(traces)
+
+
+def set_log_context(uid: str, domain: str = "") -> None:
+    """
+    Set the user of the current request or job: written in each record, and traced if it has a valid trace
+
+    :param uid: uid of the user, empty if unknown
+    :type uid: str
+    :param domain: domain of the user, empty if unknown
+    :type domain: str
+    """
+    _log_uid.set(uid or NO_CONTEXT)
+    _log_domain.set(domain or NO_CONTEXT)
+    trace = _traces.get(uid) if uid else None
+    if trace is not None and trace.expires_at <= datetime.now(timezone.utc):
+        trace = None
+    _trace_levels.set(trace.levels if trace is not None else None)
+
+
+def clear_log_context() -> None:
+    """
+    Forget the user of the current request or job. To call at its end: a worker thread serves other users next
+    """
+    _log_uid.set(NO_CONTEXT)
+    _log_domain.set(NO_CONTEXT)
+    _trace_levels.set(None)

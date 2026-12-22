@@ -284,30 +284,37 @@ def test_get_default_domain_settings_too_many_rows_raises(monkeypatch):
 
 
 # ===========================================================================
-# Tests for get_both_system_and_default_domain_settings
+# Tests for get_request_settings
 # ===========================================================================
 
-def test_get_both_settings_returns_tuple(monkeypatch):
-    """get_both_system_and_default_domain_settings returns a tuple of two dicts."""
+def test_get_request_settings_returns_tuple(monkeypatch):
+    """get_request_settings returns the system, default domain and debug settings."""
     module, fake_db = _make_module(monkeypatch)
-    fake_db.select_result = [(SYSTEM_SETTINGS, DEFAULT_DOMAIN_SETTINGS)]
+    debug = {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_IMAP": "DEBUG"}}
+    fake_db.select_result = [(SYSTEM_SETTINGS, DEFAULT_DOMAIN_SETTINGS, debug)]
 
-    result = module.get_both_system_and_default_domain_settings()
+    result = module.get_request_settings()
 
-    assert isinstance(result, tuple)
-    assert len(result) == 2
-    assert result[0] == SYSTEM_SETTINGS
-    assert result[1] == DEFAULT_DOMAIN_SETTINGS
+    assert result == (SYSTEM_SETTINGS, DEFAULT_DOMAIN_SETTINGS, debug)
 
 
-def test_get_both_settings_empty_table(monkeypatch):
-    """get_both_system_and_default_domain_settings returns ({}, {}) when table is empty."""
+def test_get_request_settings_null_debug(monkeypatch):
+    """get_request_settings returns {} for a NULL debug column."""
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [(SYSTEM_SETTINGS, DEFAULT_DOMAIN_SETTINGS, None)]
+
+    assert module.get_request_settings()[2] == {}
+
+
+def test_get_request_settings_empty_table(monkeypatch):
+    """get_request_settings returns three distinct empty dicts when table is empty."""
     module, fake_db = _make_module(monkeypatch)
     fake_db.select_result = []
 
-    result = module.get_both_system_and_default_domain_settings()
+    result = module.get_request_settings()
 
-    assert result == ({}, {})
+    assert result == ({}, {}, {})
+    assert result[0] is not result[1]
 
 
 # ===========================================================================
@@ -683,6 +690,70 @@ def test_update_system_settings_too_many_rows_raises(monkeypatch):
 
 
 # ===========================================================================
+# Tests for update_debug_settings
+# ===========================================================================
+
+def test_update_debug_settings_insert_first_time(monkeypatch):
+    """update_debug_settings inserts a full row, the debug column last."""
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = []
+
+    _, result = module.update_debug_settings({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_IMAP": "debug"}})
+
+    assert result["DEBUG_LOG_LEVELS"]["SOGO_DBG_LOG_IMAP"] == "DEBUG"
+    assert result["DEBUG_LOG_LEVELS"]["SOGO_DBG_LOG_SQL"] == "WARNING"
+    row = fake_db.insert_calls[0]["values_tuple"][0]
+    assert fake_db.insert_calls[0]["column_tuple"][-1] == "settings_debug"
+    assert row[-1] == result
+
+
+def test_update_debug_settings_null_column(monkeypatch):
+    """update_debug_settings works on a NULL debug column and fills the trace uid and expiry."""
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [(None,)]
+
+    _, result = module.update_debug_settings({"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_LOGGERS": ["imap"]}}})
+
+    trace = result["DEBUG_TRACES"]["jdoe"]
+    assert trace["SOGO_DBG_TRACE_UID"] == "jdoe"
+    assert trace["SOGO_DBG_TRACE_LEVEL"] == "DEBUG"
+    assert trace["SOGO_DBG_TRACE_EXPIRES_AT"]
+    assert fake_db.update_calls[0]["column_tuple"] == ("settings_debug",)
+
+
+def test_update_debug_settings_removes_and_purges_traces(monkeypatch):
+    """null removes a trace, expired traces are dropped, others are kept."""
+    module, fake_db = _make_module(monkeypatch)
+    current = {"DEBUG_TRACES": {
+        "old": {"SOGO_DBG_TRACE_UID": "old", "SOGO_DBG_TRACE_EXPIRES_AT": "2020-01-01T00:00:00+00:00"},
+        "gone": {"SOGO_DBG_TRACE_UID": "gone", "SOGO_DBG_TRACE_EXPIRES_AT": "2999-01-01T00:00:00+00:00"},
+        "kept": {"SOGO_DBG_TRACE_UID": "kept", "SOGO_DBG_TRACE_EXPIRES_AT": "2999-01-01T00:00:00+00:00"},
+    }}
+    fake_db.select_result = [(current,)]
+
+    _, result = module.update_debug_settings({"DEBUG_TRACES": {"gone": None}})
+
+    assert list(result["DEBUG_TRACES"]) == ["kept"]
+
+
+@pytest.mark.parametrize("patch_data", [
+    {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_IMAP": "VERBOSE"}},
+    {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_LOGGERS": ["unknown"]}}},
+    {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_EXPIRES_AT": "tomorrow"}}},
+    {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_EXPIRES_AT": "2999-01-01T00:00:00"}}},
+])
+def test_update_debug_settings_invalid(monkeypatch, patch_data):
+    """Unknown levels or loggers and expiry dates without time zone are rejected."""
+    from marshmallow import ValidationError
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [({},)]
+
+    with pytest.raises(ValidationError):
+        module.update_debug_settings(patch_data)
+    assert not fake_db.update_calls
+
+
+# ===========================================================================
 # Tests for update_domain_default_settings
 # ===========================================================================
 
@@ -1006,6 +1077,17 @@ def test_get_dynamic_form_settings_includes_user(monkeypatch):
     module, _ = _make_module(monkeypatch)
     form = module.get_dynamic_form_settings()
     assert len(form["user"]) == len(get_all_user_settings_schema())
+
+
+def test_get_dynamic_form_settings_is_json(monkeypatch):
+    """The whole dynamic form can be sent as JSON: callable defaults (dump_default=list) are called."""
+    import json
+    module, _ = _make_module(monkeypatch)
+    form = module.get_dynamic_form_settings()
+    json.dumps(form)
+    assert len(form["debug"]) == 2
+
+
 # ---------------------------------------------------------------------------
 # Version
 # ---------------------------------------------------------------------------

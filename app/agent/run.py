@@ -6,7 +6,7 @@ import threading
 from app.agent.AgentConst import BEAT_LOCK_KEY, BEAT_LOCK_TTL_SECONDS
 from app.agent.Agent import agent
 from app.agent.jobs.JobRecovery import JobRecovery
-from app.config.init_config import init_infra
+from app.config.init_config import init_infra, JobLogContext
 from app.service import set_cache
 from app.utils.logger.logger import logger_agent
 
@@ -20,7 +20,9 @@ def main() -> None:
     logger_agent.info("Starting SOGo Agent")
     cache, persistency = init_infra()
     set_cache(cache)
-    agent.register_lifecycle_hooks(persistency, cache)
+    job_log_context = JobLogContext()
+    agent.register_lifecycle_hooks(persistency, cache,
+                                   on_job_start=job_log_context.start, on_job_end=job_log_context.end)
     JobRecovery(agent, persistency, cache).reconcile_orphans()
     logger_agent.info("SOGo Agent ready, entering worker loop")
     agent.start_worker()

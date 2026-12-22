@@ -11,6 +11,7 @@ class AdminConfigDynamicFormData(Schema):
     domain = fields.List(fields.Dict())
     system = fields.List(fields.Dict())
     user = fields.List(fields.Dict())
+    debug = fields.List(fields.Dict())
 
 
 class AdminConfigDynamicFormSchemaRet(ApiBaseResponse):
@@ -74,6 +75,71 @@ class AdminConfigSystemPatchSchema(Schema):
                     "SOGO_S_DOMAINLESS_LOGIN": False,
                     "SOGO_S_LOGIN_DOMAINS": [],
                     "SOGO_S_SENDMAIL": "/usr/lib/sendmail"
+                }
+            }
+        }
+
+
+class AdminConfigDebugGetRetSchema(ApiBaseResponse):
+    """
+    Schema of the result GET /debug
+    """
+    data = fields.Dict()
+
+    @classmethod
+    def example(cls) -> dict:
+        """
+        Example of result for GET /debug
+
+        :return: example
+        :rtype: dict
+        """
+        return {
+            "error_code": 0,
+            "error_msg": "",
+            "data": {
+                "DEBUG_LOG_LEVELS": {
+                    "SOGO_DBG_LOG_GENERAL": "WARNING",
+                    "SOGO_DBG_LOG_IMAP": "DEBUG",
+                    "SOGO_DBG_LOG_SQL": "INFO",
+                },
+                "DEBUG_TRACES": {
+                    "jdoe": {
+                        "SOGO_DBG_TRACE_UID": "jdoe",
+                        "SOGO_DBG_TRACE_LOGGERS": ["imap", "mailserver"],
+                        "SOGO_DBG_TRACE_LEVEL": "DEBUG",
+                        "SOGO_DBG_TRACE_EXPIRES_AT": "2026-12-23T10:00:00+00:00",
+                    }
+                }
+            }
+        }
+
+
+class AdminConfigDebugPatchSchema(Schema):
+    """
+    Schema of the body expected for patching the debug settings
+
+    Expected JSON Merge Patch data. A trace is keyed by the uid of the user, null removes it
+    """
+    settings  = fields.Dict(required=True, keys=fields.String(), values=fields.Raw())
+
+    @classmethod
+    def example(cls) -> dict:
+        """
+        Example of data for the patch request: imap logs in debug for everyone,
+        all the logs of jdoe in debug for 24 hours, stop the trace of asmith
+
+        :return: Example data
+        :rtype: dict
+        """
+        return {
+            "settings": {
+                "DEBUG_LOG_LEVELS": {
+                    "SOGO_DBG_LOG_IMAP": "DEBUG",
+                },
+                "DEBUG_TRACES": {
+                    "jdoe": {},
+                    "asmith": None,
                 }
             }
         }
