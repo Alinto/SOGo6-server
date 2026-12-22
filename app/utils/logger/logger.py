@@ -1,7 +1,7 @@
 from os import getpid,access, path, makedirs, W_OK
 
 from logging import basicConfig, getLogger, handlers, Formatter
-from logging import DEBUG, INFO, WARNING, ERROR
+from logging import WARNING
 
 
 # LOG_DIR = "/var/log/sogo"
@@ -59,12 +59,3 @@ logger_agent = getLogger("sogolog.agent")
 logger_contact = getLogger("sogolog.contact")
 logger_ldap = getLogger("sogolog.ldap")
 logger_mfa = getLogger("sogolog.mfa") #Audit log of MFA events. Never log a code, a secret or a password
-
-logger_imap.setLevel(WARNING)
-# logger_cache.setLevel(DEBUG)
-logger_sql.setLevel(DEBUG)
-# logger_sql.setLevel(ERROR)
-logger_cache.setLevel(WARNING)
-logger_api.setLevel(WARNING)
-logger_ldap.setLevel(WARNING)
-logger_auth.setLevel(DEBUG)
