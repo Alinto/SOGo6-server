@@ -1,10 +1,11 @@
 from __future__ import annotations
-from typing import Callable, TypeVar, ParamSpec
+from typing import Any, Callable, TypeVar, ParamSpec
 import re
 import socket
 import ssl
 from socket import timeout as sock_timeout, gaierror, error as sock_error
 from datetime import datetime
+from logging import DEBUG
 from zoneinfo import ZoneInfo
 
 from sievelib.managesieve import Client, Error as SieveError
@@ -12,7 +13,7 @@ from sievelib.factory import FiltersSet
 from sievelib import commands
 
 from app.utils.exceptions import RequestException, BugException
-from app.utils.logger.logger import logger_sieve
+from app.utils.logger.logger import log_protocol, logger_sieve
 from app.manager.mail.ClientFiltering import ClientFiltering
 from app.utils import errors as err
 from app.utils import constants as cs
@@ -127,18 +128,34 @@ class VacationConditions:
 
 class _TlsSieveClient(Client):
     """
-    sievelib Client using our SSL context for TLS (SSL and STARTTLS).
+    sievelib Client using our SSL context for TLS (SSL and STARTTLS), and our logger for its protocol log.
 
     sievelib hard-codes ``ssl.create_default_context()`` in its private ``Client.__enable_ssl``,
     so a self-signed server could never be used and no CA bundle could be given.
     The method is name-mangled (``_Client__enable_ssl``): defining it here overrides it for
-    every call made by sievelib. Checked with sievelib 1.6.0: keep it in sync on upgrade.
+    every call made by sievelib. Same for ``__dprint`` (protocol log) and ``__authenticate`` (log off).
+    Checked with sievelib 1.6.0: keep it in sync on upgrade.
     """
     sock: socket.socket  # declared by sievelib in __init__, re-declared for mypy
 
     def __init__(self, srvaddr: str, srvport: int, ssl_context: ssl.SSLContext) -> None:
-        super().__init__(srvaddr, srvport)
+        # Protocol log when logger_sieve is at DEBUG for this request (level or user trace)
+        super().__init__(srvaddr, srvport, debug=logger_sieve.isEnabledFor(DEBUG))
         self._ssl_context = ssl_context
+
+    def _Client__dprint(self, message: str | bytes) -> None:  # pylint: disable=invalid-name
+        """Send sievelib's protocol log to logger_sieve instead of stdout (same contract as the private method)"""
+        if self._Client__debug:  # type: ignore[attr-defined]
+            log_protocol(logger_sieve, message)
+
+    def _Client__authenticate(self, *args: Any, **kwargs: Any) -> bool:  # pylint: disable=invalid-name
+        """No protocol log during AUTHENTICATE: it holds the password"""
+        debug = self._Client__debug  # type: ignore[has-type]
+        self._Client__debug = False
+        try:
+            return Client._Client__authenticate(self, *args, **kwargs)  # type: ignore[attr-defined]  # pylint: disable=protected-access
+        finally:
+            self._Client__debug = debug
 
     def _Client__enable_ssl(self, keyfile: str | None = None, certfile: str | None = None) -> None:  # pylint: disable=invalid-name
         """Wrap the socket with our SSL context (same contract as sievelib's private method)."""

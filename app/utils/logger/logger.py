@@ -154,3 +154,44 @@ def clear_log_context() -> None:
     _log_uid.set(NO_CONTEXT)
     _log_domain.set(NO_CONTEXT)
     _trace_levels.set(None)
+
+
+# Protocol dumps of the libraries (imaplib, smtplib, sievelib, python-ldap), written through the SOGo loggers at DEBUG.
+# Each client turns its dump on only when its logger is at DEBUG for the current request or job (level or trace),
+# and off while it authenticates: the dumps hold the credentials.
+PROTOCOL_LINE_MAX = 2000
+
+
+def log_protocol(log: Logger, text: str | bytes) -> None:
+    """
+    Write a line of a protocol dump at DEBUG, cut when longer than PROTOCOL_LINE_MAX (mail bodies...)
+
+    :param log: SOGo logger of the protocol
+    :type log: Logger
+    :param text: Line written by the library
+    :type text: str | bytes
+    """
+    if not log.isEnabledFor(DEBUG):
+        return
+    if isinstance(text, bytes):
+        text = text.decode(errors="replace")
+    text = text.rstrip("\r\n")
+    if len(text) > PROTOCOL_LINE_MAX:
+        text = f"{text[:PROTOCOL_LINE_MAX]}... ({len(text)} chars)"
+    log.debug("%s", text)
+
+
+class ProtocolLogFile:
+    """
+    File-like object sending what a library writes (python-ldap trace_file) to a SOGo logger, see log_protocol
+    """
+    def __init__(self, log: Logger) -> None:
+        self.log = log
+
+    def write(self, text: str) -> int:
+        """Write one block of the dump"""
+        log_protocol(self.log, text)
+        return len(text)
+
+    def flush(self) -> None:
+        """Nothing buffered"""

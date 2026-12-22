@@ -3,6 +3,8 @@ from typing import TYPE_CHECKING, Any, Generator
 
 import base64
 from datetime import datetime
+from logging import DEBUG
+import re
 import ldap #Warning! pylint and mypy are disabled on this lib as it's build on a C library; Therefore they are lost on liting.
 import ldap.dn
 import ldap.filter
@@ -16,7 +18,7 @@ from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils import exceptions as exc
 from app.utils.db import Condition
-from app.utils.logger.logger import logger_ldap
+from app.utils.logger.logger import ProtocolLogFile, log_protocol, logger_ldap
 from app.utils.strings import SecretString
 
 
@@ -28,6 +30,26 @@ scope_map = {
     cs.LDAP_SCOPE_ONE: ldap.SCOPE_ONELEVEL,    #Search in current base and one level below
     cs.LDAP_SCOPE_SUB: ldap.SCOPE_SUBTREE #Search in current base and all levels below
 }
+
+
+# python-ldap trace (calls with their arguments) written to logger_ldap, see ClientLdap.connect
+_LDAP_TRACE_FILE = ProtocolLogFile(logger_ldap)
+# Attributes never written in the logs
+_SECRET_ATTRIBUTE = re.compile(r"pass|pwd|secret", re.IGNORECASE)
+
+
+def _log_entries(entries: list[tuple[str, dict[str, list[bytes]]]]) -> None:
+    """
+    Write the result of a search at DEBUG (protocol log), with the values of password-like attributes hidden
+
+    :param entries: Result of a search
+    :type entries: list[tuple[str, dict[str, list[bytes]]]]
+    """
+    if not logger_ldap.isEnabledFor(DEBUG):
+        return
+    shown = [(dn, {name: ["***"] if _SECRET_ATTRIBUTE.search(name) else values for name, values in attrs.items()})
+             for dn, attrs in entries if isinstance(attrs, dict)]
+    log_protocol(logger_ldap, f"=> {len(entries)} entries: {shown!r}")
 
 
 def build_ldap_uri(hosts: str, port: int, enc: str) -> str:
@@ -237,9 +259,12 @@ class ClientLdap(ClientUserSource):
         uri_with_scheme = build_ldap_uri(self.host, self.port, self.enc)
 
         try:
-            # python-ldap trace stays off (trace_level=0): any other level writes every call with its
-            # arguments, bind passwords included, to stdout, outside logging. Never tie it to a logger level.
-            self.ldap_conn = ldap.initialize(uri_with_scheme, trace_level=0)
+            # When logger_ldap is at DEBUG for this request (level or user trace), python-ldap writes each call with
+            # its arguments to it (trace level 1). The bind password is a SecretString: written as '***'.
+            # Never trace level 2 (raw results): a search without attributes returns password hashes.
+            # The results are written by _log_entries instead, secrets hidden
+            trace_level = 1 if logger_ldap.isEnabledFor(DEBUG) else 0
+            self.ldap_conn = ldap.initialize(uri_with_scheme, trace_level=trace_level, trace_file=_LDAP_TRACE_FILE)
             # Not sur if mandatory. I don't know if some sogo users stiil used ldap2 version
             self.ldap_conn.protocol_version = ldap.VERSION3
 
@@ -421,6 +446,7 @@ class ClientLdap(ClientUserSource):
             try:
                 #TODO search withouth attributes will fetch all (including password, that will be logged if not encrypted)
                 ret: list[tuple[str, dict[str, list[bytes]]]] = self.ldap_conn.search_s(base_dn, self.scope, filterstr=l_filter, attrlist=attributes)
+                _log_entries(ret)
                 return ret
             except ldap.NO_SUCH_OBJECT:
                 logger_ldap.info("Cannot find any entriees for (base_dn, filters): (%s, %s)", base_dn, l_filter)
@@ -459,6 +485,7 @@ class ClientLdap(ClientUserSource):
             try:
                 #TODO search withouth attributes will fetch all (including password, that will be logged if not encrypted)
                 ret: list[tuple[str, dict[str, list[bytes]]]] = self.ldap_conn.search_ext_s(base_dn, self.scope, filterstr=l_filter, attrlist=attributes, timeout=timeout, sizelimit=limit)
+                _log_entries(ret)
                 return ret
             except ldap.NO_SUCH_OBJECT:
                 logger_ldap.info("Cannot find any entriees for (base_dn, filters): (%s, %s)", base_dn, l_filter)
