@@ -22,6 +22,7 @@ from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES, MAX_FREEBUSY_DAYS
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
+from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalConferenceData import CalConferenceData
@@ -174,7 +175,15 @@ class FakeModuleCalendar:
     def create_task(self, calendar_user, calendar_key, task):
         self.written.append(("create task", calendar_key, task))
 
-    def update_event(self, calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
+    def update_event(
+        self,
+        calendar_user,
+        event_key,
+        event_update,
+        organizer,
+        keep_attendee_changes=False,
+        keep_occurrence_times=False,
+    ):
         self.written.append(("update event", event_key, event_update, organizer))
         return event_update
 
@@ -437,6 +446,20 @@ def test_get_event_ics_from_the_events_read(interface):
     assert ics.startswith("BEGIN:VCALENDAR\r\n")
     assert ics.count("BEGIN:VEVENT") == 2
     assert len(interface.module.reads) == reads
+
+
+@pytest.mark.parametrize(
+    "interface_class, line", [(InterfaceDavCalendar, "ATTACH:"), (InterfaceDavCalendarApple, "URL:")]
+)
+def test_get_event_ics_link_as_the_client_shows_it(monkeypatch, interface_class, line):
+    """Apple Calendar shows an ATTACH as a file to download, and a link in the URL of an event only."""
+    interface = _built(monkeypatch, interface_class)
+    interface.module.events = [replace(EVENTS[2], attachments=[CalAttachment(url="https://example.org/map")])]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    ics = interface.get_event_ics(calendar_name="personal", object_name="single@example.org.ics")
+    assert [written for written in ics.split("\r\n") if written.endswith("https://example.org/map")] == [
+        line + "https://example.org/map"
+    ]
 
 
 def test_listed_events_read_at_once(interface):
@@ -851,6 +874,81 @@ def test_update_event_keeps_the_answers_applied_since(interface, monkeypatch, ke
     assert (event.title, event.attendance_status_for("bob@example.org")) == ("Renamed", answer)
 
 
+def test_update_event_of_an_attendee_keeps_the_answers_of_the_others(interface, monkeypatch):
+    """An attendee writing its copy without a schedule tag, as Thunderbird overwriting after a 412, keeps the answers of
+    the other attendees the server recorded: carol answered after alice read the invitation."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    invitation = _invitation_of_bob()
+    invitation.attendees.append(CalAttendee(email="carol@example.org", status=AttendeeStatus.ACCEPTED))
+    interface.module.events = [invitation]
+    ics = _event_ics(
+        "single@example.org",
+        "ORGANIZER:mailto:bob@example.org",
+        "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.org",
+        "ATTENDEE;PARTSTAT=TENTATIVE:mailto:alice@example.org",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.org",
+    )
+    ((_, _, event, _),) = _updated(interface, "single@example.org.ics", ics)
+    assert (event.attendance_status_for("alice@example.org"), event.attendance_status_for("carol@example.org")) == (
+        AttendeeStatus.TENTATIVE,
+        AttendeeStatus.ACCEPTED,
+    )
+
+
+@pytest.mark.parametrize(
+    "interface_class, organizer, answers",
+    [
+        (InterfaceDavCalendarThunderbird, "bob@example.org", True),
+        (InterfaceDavCalendarThunderbird, "alice@example.org", False),
+        (InterfaceDavCalendar, "bob@example.org", False),
+    ],
+)
+def test_answers_by_creation(monkeypatch, interface_class, organizer, answers):
+    """Thunderbird answering the invitation of a mail creates again the copy the server delivered: its answer."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    interface = _built(monkeypatch, interface_class)
+    interface.module.events = [replace(_invitation_of_bob(), organizer=CalOrganizer(email=organizer))]
+    interface.get_event(calendar_name="personal", object_name="single@example.org.ics")
+    assert interface.answers_by_creation(calendar_name="personal", object_name="single@example.org.ics") is answers
+
+
+def test_update_series_moved_with_its_occurrences(interface):
+    """Thunderbird moving a series names its detached occurrences at their slots moved as much: each one is written on
+    its row at the time it gives, none deleted."""
+    interface.module.events = [EVENTS[1], replace(EVENTS[0], date_start=_at(9, 11), date_end=_at(9, 12))]
+    series = _component(
+        "VEVENT", "weekly@example.org", "DTSTART:20261102T100000Z", "DTEND:20261102T110000Z", "RRULE:FREQ=WEEKLY"
+    )
+    moved = _component(
+        "VEVENT",
+        "weekly@example.org",
+        "RECURRENCE-ID:20261109T100000Z",
+        "DTSTART:20261109T110000Z",
+        "DTEND:20261109T120000Z",
+    )
+    ics = _ics(series, moved)
+    written = _updated(interface, "weekly@example.org.ics", ics)
+    assert [(entry[1], entry[2].recurrence_id) for entry in written] == [("k-master", None), ("k-moved", _at(9, 10))]
+    assert not interface.module.deleted
+
+
+def test_update_series_keeps_the_times_of_its_occurrences(monkeypatch, interface):
+    """A client gives the time of each occurrence it keeps: the calendar module moves only their slots with the
+    series."""
+    interface.module.events = [EVENTS[1], replace(EVENTS[0], date_start=_at(9, 11), date_end=_at(9, 12))]
+    kept = []
+
+    def update_event(
+        calendar_user, event_key, event_update, organizer, keep_attendee_changes=False, keep_occurrence_times=False
+    ):
+        kept.append(keep_occurrence_times)
+        return event_update
+
+    monkeypatch.setattr(interface.module, "update_event", update_event)
+    _updated(interface, "weekly@example.org.ics", _series_ics("weekly@example.org", 9, 16))
+    assert kept == [True, True, True]
+
+
 def test_update_task(interface):
     ics = _ics(_component("VTODO", "task@example.org", "STATUS:COMPLETED"))
     ((written, key, task),) = _updated(interface, "task@example.org.ics", ics)
@@ -1061,6 +1159,55 @@ def test_update_event_sends_request_of_new_revision(interface, monkeypatch, sequ
     assert _sent(interface) == sent
 
 
+def test_update_event_cancels_the_attendees_taken_off(interface, monkeypatch):
+    """An attendee the organizer takes off gets a CANCEL (RFC 6638 section 3.2.1.2), the ones kept the REQUEST."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    attendees = [CalAttendee(email="bob@example.org"), CalAttendee(email="carol@example.org")]
+    interface.module.events = [
+        replace(EVENTS[2], organizer=CalOrganizer(email="alice@example.org"), attendees=attendees)
+    ]
+    ics = _event_ics(
+        "single@example.org",
+        "SUMMARY:Single",
+        "SEQUENCE:1",
+        "ORGANIZER:mailto:alice@example.org",
+        "ATTENDEE:mailto:bob@example.org",
+    )
+    _updated(interface, "single@example.org.ics", ics)
+    assert sorted(_sent(interface)) == [
+        ("bob@example.org", "Invitation: Single"),
+        ("carol@example.org", "Cancelled: Single"),
+    ]
+
+
+def test_update_series_cancels_an_attendee_taken_off_once(interface, monkeypatch):
+    """An attendee taken off a series and its detached occurrence gets a single CANCEL holding both."""
+    monkeypatch.setattr(USER, "mail", "alice@example.org")
+    organizer = CalOrganizer(email="alice@example.org")
+    attendees = [CalAttendee(email="bob@example.org"), CalAttendee(email="carol@example.org")]
+    interface.module.events = [
+        replace(EVENTS[1], organizer=organizer, attendees=attendees),
+        replace(EVENTS[0], date_start=_at(9, 11), date_end=_at(9, 12), organizer=organizer, attendees=attendees),
+    ]
+    kept = ("ORGANIZER:mailto:alice@example.org", "ATTENDEE:mailto:bob@example.org")
+    series = _component(
+        "VEVENT", "weekly@example.org", "DTSTART:20261102T090000Z", "DTEND:20261102T100000Z", "RRULE:FREQ=WEEKLY", *kept
+    )
+    moved = _component(
+        "VEVENT",
+        "weekly@example.org",
+        "RECURRENCE-ID:20261109T090000Z",
+        "DTSTART:20261109T110000Z",
+        "DTEND:20261109T120000Z",
+        *kept,
+    )
+    _updated(interface, "weekly@example.org.ics", _ics(series, moved))
+    cancels = [message for message in interface._mail_outgoing.messages if message["Subject"].startswith("Cancelled")]
+    assert [message["To"] for message in cancels] == ["carol@example.org"]
+    calendar = next(part for part in cancels[0].walk() if part.get_content_type() == "text/calendar")
+    assert calendar.get_payload(decode=True).decode().count("BEGIN:VEVENT") == 2
+
+
 def test_update_invitation_answered_sends_reply(interface, monkeypatch):
     monkeypatch.setattr(USER, "mail", "alice@example.org")
     organizer = CalOrganizer(email="bob@example.org")
@@ -1190,7 +1337,9 @@ def test_update_invitation_moved_by_the_attendee(monkeypatch, interface_class, k
     ]
     updates = []
 
-    def update_event(calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
+    def update_event(
+        calendar_user, event_key, event_update, organizer, keep_attendee_changes=False, keep_occurrence_times=False
+    ):
         updates.append((event_key, event_update.date_start, keep_attendee_changes))
         return event_update
 
@@ -1800,7 +1949,9 @@ def test_update_event_files_cited_read_before_the_write(interface):
     deleted = _with_two_files(interface, organizer=None)
     update_event = interface.module.update_event
 
-    def resolving(calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
+    def resolving(
+        calendar_user, event_key, event_update, organizer, keep_attendee_changes=False, keep_occurrence_times=False
+    ):
         # The calendar module resolves what the components cite, as EventFileProcessor.take_received does
         event_update.files_cited = []
         event_update.attachments = []
@@ -2025,7 +2176,9 @@ def test_thunderbird_move_refused_leaves_the_event_where_it_was(monkeypatch):
     cancellation: the event stays in the calendar Thunderbird moves it out of."""
     interface, ics = _thunderbird_moving(monkeypatch)
 
-    def refused(calendar_user, event_key, event_update, organizer, keep_attendee_changes=False):
+    def refused(
+        calendar_user, event_key, event_update, organizer, keep_attendee_changes=False, keep_occurrence_times=False
+    ):
         raise RequestException(error=err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED)
 
     monkeypatch.setattr(interface.module, "update_event", refused)

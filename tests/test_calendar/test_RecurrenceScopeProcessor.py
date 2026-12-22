@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -165,6 +166,42 @@ def test_process_attendee_edit_rejects_content_change():
     update = _merge_update(master, title="Hacked", reminders=[_reminder()])
     with pytest.raises(RequestException):
         RecurrenceScopeProcessor.process_attendee_edit(FakeSource(), master, update, attendee_email="me@example.com")
+
+
+@pytest.mark.parametrize("written", [{"timezone": "UTC"}, {"rsvp": True}])
+def test_process_attendee_edit_accepts_the_invitation_read_in_a_mail(written):
+    """The invitation of a mail written back by Thunderbird with its answer: the time zone of its dates, UTC for a
+    series in iMIP, and the RSVP it asks are no change of the organizer; the copy keeps its own."""
+    attendee = CalAttendee(email="me@example.com", status=AttendeeStatus.NEEDS_ACTION)
+    master = _make_event(
+        recurrence_rule=_daily_rule(),
+        timezone="Europe/Paris",
+        organizer=CalOrganizer(email="boss@example.com"),
+        attendees=[attendee],
+    )
+    rewritten = dataclasses.replace(attendee, status=AttendeeStatus.ACCEPTED, rsvp=written.get("rsvp", False))
+    update = _merge_update(
+        master, timezone=written.get("timezone", "Europe/Paris"), attendees=[rewritten], reminders=[_reminder()]
+    )
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), master, update, attendee_email="me@example.com"
+    )
+    assert (result.timezone, result.reminders) == ("Europe/Paris", update.reminders)
+
+
+def test_process_attendee_edit_ignores_the_revision_of_the_last_answers():
+    """The revision and the date of the last answer of an attendee are the server's: an answer to the series applied
+    to the occurrence in the same writing, which the client did not read, is no change of the organizer."""
+    attendee = CalAttendee(email="me@example.com", status=AttendeeStatus.NEEDS_ACTION)
+    master = _make_event(organizer=CalOrganizer(email="boss@example.com"), attendees=[attendee])
+    stored = dataclasses.replace(
+        master, attendees=[dataclasses.replace(attendee, reply_sequence=0, reply_dtstamp=_dt(2026, 6, 1, 8))]
+    )
+    update = _merge_update(master, reminders=[_reminder()])
+    result = RecurrenceScopeProcessor.process_attendee_edit(
+        FakeSource(), stored, update, attendee_email="me@example.com"
+    )
+    assert result.reminders == update.reminders
 
 
 def test_process_attendee_edit_lenient_ignores_content_when_flag_off():
@@ -838,3 +875,28 @@ def test_split_series_answers_start_again():
         0, AttendeeStatus.ACCEPTED, None, None
     )
     assert master.attendees[0].reply_sequence == 1
+
+
+class FakeSlotSource(FakeSource):
+    """Source recording how the detached occurrences of a series moved follow it."""
+
+    def __init__(self):
+        super().__init__()
+        self.moves = []
+
+    def realign_detached_occurrences(self, uid, old_start, new_start):
+        self.moves.append(("realign", uid, old_start, new_start))
+        return []
+
+    def move_detached_slots(self, uid, old_start, new_start):
+        self.moves.append(("slots", uid, old_start, new_start))
+
+
+def test_process_series_moved_keeping_the_times_of_its_occurrences():
+    """A writer giving the times of the occurrences it keeps, as a DAV client: their slots alone move."""
+    source = FakeSlotSource()
+    master = _make_event(recurrence_rule=_daily_rule())
+    update = _merge_update(master, date_start=_dt(2026, 6, 1, 10), date_end=_dt(2026, 6, 1, 11))
+    result = RecurrenceScopeProcessor.process(source, master, update, keep_occurrence_times=True)
+    assert source.moves == [("slots", "master@example.com", _dt(2026, 6, 1, 9), _dt(2026, 6, 1, 10))]
+    assert result.keep_occurrence_times

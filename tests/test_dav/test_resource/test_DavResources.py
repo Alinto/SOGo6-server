@@ -26,6 +26,7 @@ from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
 from app.manager.dav.protocol.model.CalendarQueryRequest import CalendarQueryRequest
 from app.manager.dav.protocol.model.DavFile import DavFile
 from app.manager.dav.protocol.model.DavHref import DavHref
+from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavHrefs import DavHrefs
 from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavPrivilege import DavPrivilege
@@ -271,6 +272,14 @@ def test_outbox_properties():
     assert not outbox.has_content()
 
 
+def test_outbox_components():
+    """The Apple clients ask the busy time of the attendees only to an outbox holding VFREEBUSY."""
+    properties = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface()).properties()
+    assert properties[DavName(namespace="urn:ietf:params:xml:ns:caldav", name="supported-calendar-component-set")] == (
+        DavComponentSet(components=(DavComponent.VFREEBUSY,))
+    )
+
+
 def test_outbox_max_attendees():
     properties = DavScheduleOutboxResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface()).properties()
     assert properties[DavName(namespace="urn:ietf:params:xml:ns:caldav", name="max-attendees-per-instance")] == (
@@ -401,11 +410,15 @@ def test_inbox_object_reports_answer_nothing():
     assert inbox.resources_named((DavHref(path=PRINCIPAL + "Calendar/inbox/event.ics"),)) == {}
 
 
-def test_home_does_not_list_boxes():
+def test_home_lists_the_outbox():
+    """The Apple clients find the scheduling outbox in the home only; the inbox, empty, is not listed."""
     interface = FakeCalendarInterface({"personal": DEFAULT_CALENDAR})
     interface.scheduling = True
     home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=interface)
-    assert [child.path for child in home.children()] == [PRINCIPAL + "Calendar/personal/"]
+    assert [child.path for child in home.children()] == [
+        PRINCIPAL + "Calendar/personal/",
+        PRINCIPAL + "Calendar/outbox/",
+    ]
 
 
 # ========== Tests for the homes ==========

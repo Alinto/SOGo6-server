@@ -62,6 +62,18 @@ def test_schedule_tag_of_a_scheduling_object():
     assert SCHEDULE_TAG not in CalEventsSerializerDavProps().serialize([_row("k-master")]).values
 
 
+def test_etag_of_a_scheduling_object_carries_its_schedule_tag():
+    """The entity tag of a scheduling object starts with its schedule tag: an If-Match on a version of the same
+    schedule is read as an If-Schedule-Tag-Match (see DavTag.carries_schedule_tag)."""
+    organized = replace(
+        _row("k-master"),
+        organizer=CalOrganizer(email="alice@example.org"),
+        attendees=[CalAttendee(email="bob@example.org")],
+    )
+    values = CalEventsSerializerDavProps().serialize([organized]).values
+    assert values[GETETAG].value.startswith(values[SCHEDULE_TAG].value.rstrip('"') + "-")
+
+
 def test_schedule_tag_changes_with_the_answer_of_the_owner():
     """The answer of the owner of the calendar is written by its client: it changes the schedule tag, the one of
     another attendee, applied by the server, does not."""

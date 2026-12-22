@@ -5,6 +5,7 @@ from app.dav.DavConst import DAV_CALENDAR_HOME
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavResource import DavResource
+from app.dav.resource.DavScheduleOutboxResource import DavScheduleOutboxResource
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_MANAGED_ATTACHMENTS_SERVER_URL,
     DAV_COLLECTION,
@@ -33,13 +34,21 @@ class DavCalendarHomeResource(DavResource):
         return self._calendar_interface.schedules()
 
     def children(self) -> list[DavResource]:
-        """Return the calendars of the user, each one under its name in the path."""
-        return [
+        """Return the calendars of the user, each one under its name in the path, then its scheduling outbox while the
+        server sends its invitations: the Apple clients look for it here, not at the schedule-outbox-URL of the
+        principal, and ask the busy time of the attendees only to an outbox they list. The inbox, always empty, is not
+        listed."""
+        children: list[DavResource] = [
             DavCalendarResource(
                 account=self._account, name=name, properties=properties, calendar_interface=self._calendar_interface
             )
             for name, properties in self._calendar_interface.get_all_calendars().items()
         ]
+        if self._calendar_interface.schedules():
+            children.append(
+                DavScheduleOutboxResource(account=self._account, calendar_interface=self._calendar_interface)
+            )
+        return children
 
     def _own_properties(self) -> dict[DavName, DavPropValue]:
         return {DAV_DISPLAYNAME: DavText(value=DAV_CALENDAR_HOME)}

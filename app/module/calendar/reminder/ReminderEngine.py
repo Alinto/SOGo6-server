@@ -68,10 +68,12 @@ class ReminderEngine:
         now: datetime,
         lookahead: timedelta,
     ) -> list[CalEventReminder]:
-        """Expand a recurring event and return active reminders for each occurrence."""
-        expand_start: datetime = now - timedelta(minutes=reminder.minutes_before)
-        duration: timedelta = master.duration
-        expand_end: datetime = now + duration + timedelta(minutes=reminder.minutes_before) + lookahead
+        """Expand a recurring event and return active reminders for each occurrence: the ones overlapping the window
+        where an occurrence may be active (see _is_active), from now less the lookahead, for an occurrence ending then,
+        to now plus the minutes of the reminder, for an occurrence it reminds before its start. A reminder after the
+        start (a negative number of minutes) keeps the occurrence running until its end."""
+        expand_start: datetime = now - lookahead
+        expand_end: datetime = now + timedelta(minutes=max(reminder.minutes_before, 0))
 
         try:
             occurrences: list[CalEvent] = self._rrule_engine.expand(master, expand_start, expand_end)

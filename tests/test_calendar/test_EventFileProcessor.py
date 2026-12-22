@@ -323,3 +323,21 @@ def test_take_received_cited_file_already_copied_not_copied_again(storage):
     assert processor.take_received(event, calendar_user=_USER, keep=True) == []
     assert event.files == [copy]
     assert sorted(storage.blobs) == ["K", "K1"]
+
+
+class FakeSlotSource(FakeSource):
+    """Series whose detached occurrences keep their times when it moves."""
+
+    def move_detached_slots(self, uid, old_start, new_start):
+        self.slots_moved = (uid, old_start, new_start)
+
+
+def test_process_update_keeping_occurrence_times_moves_their_slots(processor):
+    master = _event()
+    source = FakeSlotSource([master])
+    later = datetime(2026, 6, 1, 10, tzinfo=timezone.utc)
+    moved = CalEvent(uid="u", key="m", date_start=later, date_end=later)
+    processor.process_update(
+        source=source, original=master, event_update=moved, calendar_user=_USER, keep_occurrence_times=True
+    )
+    assert source.slots_moved == ("u", _START, later)

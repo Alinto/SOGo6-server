@@ -40,6 +40,9 @@ class FakeResource:
     def create_member(self, name, body, media_type, charset):
         self.written.append((name, body, media_type, charset))
 
+    def answered_by_creation(self):
+        return False
+
 
 def _process(resources, path=f"{CALENDAR}/e.ics", headers=None):
     with patch(
@@ -72,6 +75,19 @@ def test_put_replace_condition_failed(headers):
         _process({f"{CALENDAR}/e.ics": resource}, headers=headers)
     assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED
     assert not resource.written
+
+
+class FakeAnsweredResource(FakeResource):
+    def answered_by_creation(self):
+        return True
+
+
+def test_put_creation_of_a_delivered_invitation_replaces_it():
+    # Thunderbird adds the invitation of a mail the server delivered to the calendar: its creation answers it
+    resource = FakeAnsweredResource()
+    response = _process({f"{CALENDAR}/e.ics": resource}, headers={"if-none-match": "*"})
+    assert response.status == HTTPStatus.NO_CONTENT
+    assert resource.written == [(b"VCALENDAR", "text/calendar", "utf-8")]
 
 
 @pytest.mark.parametrize("path", [f"{CALENDAR}/e.ics", f"{CALENDAR}/e.ics/"])
@@ -201,3 +217,26 @@ def test_put_of_an_object_deleted_before_the_lock(headers, status):
         else:
             assert DavPutHandler(authenticator=None).process(request, context=None).status == status
     assert calendar.written == ([] if status is None else [("e.ics", b"VCALENDAR", "", None)])
+
+
+class FakeScheduledResource(FakeResource):
+    """A scheduling object whose entity tag carries its schedule tag, an answer of another attendee applied since the
+    version "s1-v1" a client read."""
+
+    def properties(self, names=None):
+        return {GETETAG: DavText(value='"s1-v2"'), SCHEDULE_TAG: DavText(value='"s1"')}
+
+
+@pytest.mark.parametrize("if_match, written", [('"s1-v1"', True), ('"s0-v1"', False)])
+def test_put_on_a_version_of_the_same_schedule(if_match, written):
+    """A client without schedule tag writing on a version read before the answers the server applied since writes on
+    its schedule, keeping these answers (RFC 6638 section 3.2.10); one read before a change of the organizer does
+    not."""
+    resource = FakeScheduledResource()
+    if written:
+        assert _process({f"{CALENDAR}/e.ics": resource}, headers={"if-match": if_match}).status == HTTPStatus.NO_CONTENT
+        assert resource.kept_answers
+    else:
+        with pytest.raises(RequestException) as ex:
+            _process({f"{CALENDAR}/e.ics": resource}, headers={"if-match": if_match})
+        assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED

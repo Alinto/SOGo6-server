@@ -478,7 +478,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
 
     def update_event(  # pylint: disable=too-many-locals
         self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer,
-        keep_attendee_changes: bool = False,
+        keep_attendee_changes: bool = False, keep_occurrence_times: bool = False,
     ) -> CalEvent:
         """Update an event, handling recurrence scope and attendee propagation. An update changing nothing but the
         SEQUENCE writes nothing (see RecurrenceScopeProcessor.process). An attendee changes only their personal
@@ -486,7 +486,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         occurrences they decline by excluding them from the series (RFC 6638 section 3.2.2.3): the last one declined
         is returned. With keep_attendee_changes, for a client that keeps the changes of the attendee in its copy, as
         Outlook does, the copy takes the content they change instead of refusing it, without the organizer being told
-        (see RecurrenceScopeProcessor.process_attendee_edit)."""
+        (see RecurrenceScopeProcessor.process_attendee_edit). With keep_occurrence_times, for a writer giving the times
+        of the detached occurrences it keeps, written next, a series the organizer moves moves only their slots (see
+        RecurrenceScopeProcessor.process)."""
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self._check_modify(perms, event, event_update, calendar_user)
@@ -531,10 +533,19 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         try:
             scope_result: ScopeResult = (
                 self._files.process_update(
-                    source=source, original=event, event_update=event_update, calendar_user=calendar_user
+                    source=source,
+                    original=event,
+                    event_update=event_update,
+                    calendar_user=calendar_user,
+                    keep_occurrence_times=keep_occurrence_times,
                 )
                 if EventFileProcessor.involves(event) or EventFileProcessor.involves(event_update)
-                else RecurrenceScopeProcessor.process(source=source, original=event, event_update=event_update)
+                else RecurrenceScopeProcessor.process(
+                    source=source,
+                    original=event,
+                    event_update=event_update,
+                    keep_occurrence_times=keep_occurrence_times,
+                )
             )
 
             if not scope_result.result.organizer:

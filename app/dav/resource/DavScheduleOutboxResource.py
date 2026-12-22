@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_OUTBOX_METHODS
+from app.dav.DavConst import DAV_OUTBOX_COMPONENTS, DAV_OUTBOX_METHODS
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavResource import DavResource
@@ -13,11 +13,13 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_SCHEDULE_SEND_FREEBUSY,
     CALDAV_SCHEDULE_SEND_INVITE,
     CALDAV_SCHEDULE_SEND_REPLY,
+    CALDAV_SUPPORTED_CALENDAR_COMPONENT_SET,
     DAV_COLLECTION,
     DAV_CURRENT_USER_PRIVILEGE_SET,
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
 )
+from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavPrivilegeSet import DavPrivilegeSet
 from app.manager.dav.protocol.model.DavSupportedPrivilege import DavSupportedPrivilege
 from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupportedPrivilegeSet
@@ -84,11 +86,13 @@ class DavScheduleOutboxResource(DavResource):
 
     def _own_properties(self) -> dict[DavName, DavPropValue]:
         """Return the privileges of the user, reading the outbox and asking busy time (RFC 6638 section 6.2.4), the
-        ones of the outbox, and the number of attendees a request may ask."""
+        ones of the outbox, the number of attendees a request may ask, and the component of its requests, VFREEBUSY,
+        without which the Apple clients ask no busy time (see DavCalendarHomeResource.children)."""
         return {
             DAV_CURRENT_USER_PRIVILEGE_SET: DavPrivilegeSet(privileges=(DAV_READ, CALDAV_SCHEDULE_SEND_FREEBUSY)),
             DAV_SUPPORTED_PRIVILEGE_SET: DavScheduleOutboxResource._SUPPORTED_PRIVILEGES,
             CALDAV_MAX_ATTENDEES_PER_INSTANCE: DavText(value=str(MAX_FREEBUSY_ATTENDEES)),
+            CALDAV_SUPPORTED_CALENDAR_COMPONENT_SET: DavComponentSet(components=DAV_OUTBOX_COMPONENTS),
         }
 
     def _resource_types(self) -> tuple[DavName, ...]:

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import os
 
 import click
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app.config.init_config import init_once
 from app.dav.build_app import build_app
@@ -28,6 +29,9 @@ def main(host: str, port: int, debug: bool) -> None:
     if os.environ.get("WERKZEUG_RUN_MAIN") != "true":
         init_once()
     app: Flask = build_app(require_secure=False)
+    # The local relays terminate TLS and send X-Forwarded-Proto, as the reverse proxy does for gunicorn
+    # (forwarded_allow_ips): the URLs the server writes, as the ATTACH of a file, keep their https scheme
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1)  # type: ignore [method-assign]
     logger_dav.warning("SOGo DAV server accepts Basic authentication without TLS, for development only")
     if debug:
         logger_dav.warning("SOGo DAV server is in debug mode")

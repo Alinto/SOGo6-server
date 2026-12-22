@@ -37,6 +37,7 @@ from app.module.calendar.serializer.CalCalendarDeserializerDict import CalCalend
 from app.module.calendar.serializer.CalEventDeserializerDict import CalEventDeserializerDict
 from app.module.calendar.serializer.CalEventFileSerializerDict import CalEventFileSerializerDict
 from app.module.calendar.serializer.CalEventSerializerDict import CalEventSerializerDict
+from app.module.calendar.serializer.CalEventSerializerDictApi import CalEventSerializerDictApi
 from app.module.calendar.serializer.CalEventsSerializerDict import CalEventsSerializerDict
 from app.module.calendar.serializer.CalTaskDeserializerDict import CalTaskDeserializerDict
 from app.module.calendar.serializer.CalTaskSerializerDict import CalTaskSerializerDict
@@ -86,8 +87,8 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._user_source_module: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)
         self._share_targets: dict[str, User] = {}
-        self._events_serializer: CalEventsSerializerDict = CalEventsSerializerDict()
-        self._event_serializer: CalEventSerializerDict = CalEventSerializerDict()
+        self._event_serializer: CalEventSerializerDict = CalEventSerializerDictApi()
+        self._events_serializer: CalEventsSerializerDict = CalEventsSerializerDict(self._event_serializer)
         self._event_deserializer: CalEventDeserializerDict = CalEventDeserializerDict()
         self._file_serializer: CalEventFileSerializerDict = CalEventFileSerializerDict()
         self._task_serializer: CalTaskSerializerDict = CalTaskSerializerDict()
@@ -305,6 +306,10 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
                 # A new revision only: the reminders and the TRANSP of the organizer are its own
                 if updated.uid != existing.uid or updated.sequence > existing.sequence:
                     messages.extend(self.module.build_imip_requests(calendar_user, updated.require_key, self.settings))
+                # The attendees taken off are told (RFC 6638 section 3.2.1.2); the ones the following occurrences cut
+                # off leave out never received them, and the REQUEST of the series cut tells them
+                if updated.uid == existing.uid:
+                    messages.extend(ImipBuilder.build_removal_cancels([(existing, updated)]))
             elif updated.attendance_status_for(calendar_user.owner.mail) != answer:
                 # An attendee replies when their answer changed
                 messages.append(ImipBuilder.build_reply(updated, calendar_user))

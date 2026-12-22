@@ -539,6 +539,26 @@ def test_update_event_no_realign_when_start_unchanged():
     assert not hasattr(source, "realigned")
 
 
+class FakeSlotCalendarSource(FakeCalendarSource):
+    def move_detached_slots(self, uid, old_start, new_start):
+        self.slots_moved = {"uid": uid, "old_start": old_start, "new_start": new_start}
+
+
+def test_update_event_keeping_occurrence_times_moves_their_slots():
+    """A writer giving the times of the detached occurrences of a series it moves: their slots alone follow it."""
+    event = _make_event(key="evt-key", date_start=_dt(2026, 4, 27, 10), date_end=_dt(2026, 4, 27, 11))
+    source = FakeSlotCalendarSource(CalCalendar(key="cal-key", user_uid="user@example.com", name="My Cal", ctag=0),
+                                    events=[event])
+    module = _build_module({"cal-key": source})
+    update = _merge(event, date_start=_dt(2026, 4, 27, 12), date_end=_dt(2026, 4, 27, 13))
+    module.update_event(_fake_user(), "evt-key", update, CalOrganizer(email="user@example.com"),
+                        keep_occurrence_times=True)
+    assert source.slots_moved == {
+        "uid": "evt@example.com", "old_start": _dt(2026, 4, 27, 10), "new_start": _dt(2026, 4, 27, 12)
+    }
+    assert not hasattr(source, "realigned")
+
+
 def test_update_detached_occurrence_propagates_to_attendee_copies():
     """Editing a detached occurrence must propagate to attendee copies (not to their masters)."""
     organizer = CalOrganizer(email="user@example.com")

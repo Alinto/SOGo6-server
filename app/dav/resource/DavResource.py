@@ -151,6 +151,13 @@ class DavResource(ABC):
         attendees the server applied since the version the client read (RFC 6638 section 3.2.10.1)."""
         raise BugException(f"PUT of {self.path}, which does not serve it")
 
+    def answered_by_creation(self) -> bool:
+        """Return whether a creation of the resource, which exists (If-None-Match: *), replaces it as the answer of its
+        owner to the invitation it holds instead of being refused: a client adding to the calendar of its user the
+        invitation of a mail the server delivered there, as Thunderbird does before it synchronizes. A departure from
+        RFC 4791 section 5.3.2 and RFC 9110 section 13.1.2, made for this client only."""
+        return False
+
     def create_member(self, name: str, body: bytes, media_type: str, charset: str | None) -> None:
         """
         Create a member of the collection, for a calendar: the other resources have no member created by PUT.

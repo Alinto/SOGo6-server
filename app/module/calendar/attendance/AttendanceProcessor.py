@@ -69,8 +69,9 @@ class AttendanceProcessor:
     def keep_answers(calendar_user: CalendarUser, stored: list[CalEvent], events: list[CalEvent]) -> None:
         """Give back to each component written the answers of its attendees but the owner of the calendar, as the
         server recorded them: a client writing on a version read before them has not read the answers arrived since
-        (RFC 6638 section 3.2.10.1). A component is compared with the stored one of its RECURRENCE-ID, or the series
-        for a new occurrence; an attendee the client adds keeps the answer written.
+        (RFC 6638 section 3.2.10.1). A component is compared with the stored one of its key, which a detached
+        occurrence of a series moved keeps at its slot moved as much, else of its RECURRENCE-ID, or the series for a
+        new occurrence; an attendee the client adds keeps the answer written.
 
         :param calendar_user: The user writing the components and the owner of their calendar
         :type calendar_user: CalendarUser
@@ -80,9 +81,10 @@ class AttendanceProcessor:
         :type events: list[CalEvent]
         """
         owner: frozenset[str] = lower_addresses(calendar_user.owner.mail, *calendar_user.owner.extra_mail)
+        by_key: dict[str | None, CalEvent] = {component.key: component for component in stored}
         by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
         for event in events:
-            replaced: CalEvent = by_slot.get(event.recurrence_id, stored[0])
+            replaced: CalEvent = by_key.get(event.key) or by_slot.get(event.recurrence_id, stored[0])
             for attendee in event.attendees:
                 kept: CalAttendee | None = replaced.attendee_for(attendee.email)
                 if kept is not None and attendee.email.lower() not in owner:

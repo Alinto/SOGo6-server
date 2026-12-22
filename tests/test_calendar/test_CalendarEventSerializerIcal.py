@@ -678,6 +678,19 @@ def test_attach_uri(serializer):
     assert _has_line(output, "ATTACH;FMTTYPE=application/pdf:https://example.com/doc.pdf")
 
 
+def test_attach_uri_not_escaped(serializer):
+    """A URI is written as it is (RFC 5545 section 3.3.13): an escaped comma would break the link of a map."""
+    url = "https://www.google.fr/maps/@45.71,4.76,4018m/data=!3m1?entry=ttu&g_ep=Eg%3D%3D"
+    event = CalEvent(
+        uid="attach@test.com",
+        title="Meeting",
+        date_start=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        date_end=datetime(2024, 1, 1, 1, tzinfo=timezone.utc),
+        attachments=[CalAttachment(url=url)],
+    )
+    assert _has_line(serializer.serialize(event), f"ATTACH:{url}")
+
+
 def test_attach_binary(serializer):
     event = CalEvent(
         uid="attach@test.com",

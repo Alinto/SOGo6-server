@@ -79,7 +79,7 @@ if TYPE_CHECKING:
     from app.utils.serializer.Serializer import Serializer
 
 
-class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
+class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """Calendars of the user of a DAV request and their events, as the properties of their resources.
 
     An event here is a calendar object (RFC 4791 section 4.1): the components of one UID as the calendar module stores
@@ -465,7 +465,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """Return an event found by get_all_events or get_event in the request, as a VCALENDAR holding its
         components, from the ones already read. With ``object_url``, the absolute URL of the event, its files are
         written as ATTACH under it (RFC 8607 section 4)."""
-        events: list[CalEvent] = self._found_events(calendar_name=calendar_name, object_name=object_name)
+        events: list[CalEvent] = self._shown(
+            self._found_events(calendar_name=calendar_name, object_name=object_name)
+        )
         if object_url is None:
             return self._ics_serializer.serialize(events)
         return CalObjectSerializerIcal(
@@ -536,7 +538,7 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                 file_serializer=CalEventFileSerializerIcal(object_url) if object_url is not None else None,
             )
         )
-        return serializer.serialize(found)
+        return serializer.serialize(self._shown(found))
 
     def get_event_file(self, calendar_name: str, object_name: str, file_key: str) -> DavFile:
         """Return a file of an event found in the request (RFC 8607 managed attachment), as the user sees the event:
@@ -711,7 +713,8 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         :param body: The VCALENDAR of the event
         :type body: str
         :param keep_answers: Whether the client writes on the version of its schedule tag: the answers of the other
-            attendees the server applied since are kept (see AttendanceProcessor.keep_answers)
+            attendees the server applied since are kept (see AttendanceProcessor.keep_answers), as they always are on
+            the copy of an attendee
         :type keep_answers: bool
         :raises RequestException: the errors of the deserializer, of CalEvent.validate for the components of their
             organizer or of _require_owner_organizer, before anything is written, or of the calendar module
@@ -724,7 +727,9 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             default_timezone=stored[0].timezone, calendar_user=calendar_user
         )
         events: list[CalEvent] = deserializer.deserialize_with_update(stored, body)
-        if keep_answers:
+        # An attendee never changes the answers of the others: its copy keeps the ones the server recorded, whatever the
+        # version its client read, as Thunderbird overwriting its copy after a 412
+        if keep_answers or (events[0].organizer is not None and not calendar_user.organizes(events[0])):
             AttendanceProcessor.keep_answers(calendar_user=calendar_user, stored=stored, events=events)
         # The calendar module writes each component in turn: the ones of their organizer are checked before the first
         # write. The attendee of an invitation received by mail answers it whatever its content; the changes its
@@ -740,9 +745,10 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
             left_out: list[CalEventFile] = InterfaceDavCalendar._files_left_out(
                 calendar_user=calendar_user, stored=stored, events=events
             )
-            slots: set[datetime | None] = {event.recurrence_id for event in events}
+            # By row: a series moved names its detached occurrences at their slots moved as much
+            kept: set[str | None] = {event.key for event in events}
             for occurrence in stored:
-                if occurrence.recurrence_id is None or occurrence.recurrence_id in slots:
+                if occurrence.recurrence_id is None or occurrence.key in kept:
                     continue
                 # An attendee who removes an occurrence and excludes it from the series received declines it (RFC 6638
                 # section 3.2.2.3), as an occurrence not detached (see ModuleCalendar.update_event)
@@ -766,10 +772,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                     calendar_user=calendar_user, event_key=occurrence.require_key
                 )
                 self._send(None if cancelled is None else ImipBuilder.build_cancel(cancelled))
-            by_slot: dict[datetime | None, CalEvent] = {component.recurrence_id: component for component in stored}
+            by_key: dict[str | None, CalEvent] = {component.key: component for component in stored}
             organizer: CalOrganizer = CalOrganizer(email=calendar_user.owner.mail)
             # Files removed or a new revision: the whole object goes once written, its files removed
             revised: bool = bool(left_out)
+            # The components the organizer wrote, with the ones they replace, for the attendees taken off
+            removals: list[tuple[CalEvent, CalEvent]] = []
             for event in events:
                 written: CalEvent = self.module.update_event(
                     calendar_user=calendar_user,
@@ -777,16 +785,24 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
                     event_update=event,
                     organizer=organizer,
                     keep_attendee_changes=self._client_keeps_attendee_changes(),
+                    # A client gives the time of each occurrence it keeps: a series it moves moves only their slots
+                    keep_occurrence_times=True,
                 )
-                # A new occurrence is compared with its series
-                previous: CalEvent = by_slot.get(event.recurrence_id, stored[0])
+                # A new occurrence, written on the row of its series, is compared with it
+                previous: CalEvent = by_key.get(event.key, stored[0])
                 if not calendar_user.organizes(written):
                     self._send(
                         InterfaceDavCalendar._reply(calendar_user=calendar_user, stored=previous, written=written)
                     )
-                elif written.sequence > previous.sequence:
+                    continue
+                removals.append((previous, written))
+                if written.sequence > previous.sequence:
                     # A client sends its whole object back on any change: a REQUEST for a new revision only
                     revised = True
+            # The attendees taken off are told, once each with every component they were taken off (RFC 6638 section
+            # 3.2.1.2)
+            for message in ImipBuilder.build_removal_cancels(removals):
+                self._send(message)
             for file in left_out:
                 self.module.delete_event_file(
                     calendar_user=calendar_user, event_key=stored[0].require_key, file_key=file.key
@@ -869,6 +885,12 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         False for a client of the RFCs, refused with 403 (RFC 6638 section 3.2.4.4)."""
         return False
 
+    def _shown(self, events: list[CalEvent]) -> list[CalEvent]:
+        """Return the components of an event as its client is shown them, as stored for a client reading the iCalendar
+        of the RFCs: the subclass of a client that shows some of them otherwise overrides this, its object deserializer
+        giving them back (see CalObjectDeserializerIcal._give_back_shown)."""
+        return events
+
     def _object_deserializer_class(self) -> type[CalObjectDeserializerIcal]:
         """Return the class that reads the objects the client writes: the one of the iCalendar of the RFCs, which gives
         back nothing to the copy of an attendee. The subclass of a vendor whose client rewrites it overrides this."""
@@ -879,6 +901,11 @@ class InterfaceDavCalendar:  # pylint: disable=too-many-instance-attributes
         """Return whether a property a PROPPATCH sets on a calendar shared with the user is accepted without being kept:
         none from a client of the RFCs. The subclass of a vendor whose client writes one on every calendar at each
         synchronization overrides this."""
+        return False
+
+    def answers_by_creation(self, calendar_name: str, object_name: str) -> bool:
+        """Return whether the client answers an invitation by creating again its copy the server delivered to the
+        calendar: False for a client of the RFCs, which reads the copy there before answering it."""
         return False
 
     def _client_sends_its_replies(self) -> bool:

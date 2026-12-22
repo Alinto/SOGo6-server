@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, final
 from abc import ABC, abstractmethod
 from http import HTTPStatus
 
+from app.dav.DavTag import DavTag
 from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
@@ -93,7 +94,9 @@ class DavHandler(ABC):
         """Refuse a write whose If-Match or If-None-Match header fails against the entity tag of the resource, None
         when it does not exist (RFC 9110 sections 13.1.1 and 13.1.2): a client changes only the version it read. An
         If-Schedule-Tag-Match header fails against the schedule tag of a scheduling object, and on any other resource
-        (RFC 6638 section 3.2.10): the client changes the version it read but for the answers applied since.
+        (RFC 6638 section 3.2.10): the client changes the version it read but for the answers applied since. An
+        If-Match naming a version of a scheduling object read before such answers stands for its schedule tag, for
+        the clients without one (see DavTag.carries_schedule_tag).
 
         :raises RequestException: ERROR_DAV_PRECONDITION_FAILED, answered 412
         """
@@ -103,7 +106,11 @@ class DavHandler(ABC):
         ):
             raise RequestException(error=err.ERROR_DAV_PRECONDITION_FAILED)
         if_match: str | None = request.headers.get("if-match")
-        if if_match is not None and not DavHandler._matches(header=if_match, etag=etag, weak=False):
+        if (
+            if_match is not None
+            and not DavHandler._matches(header=if_match, etag=etag, weak=False)
+            and not DavTag.carries_schedule_tag(header=if_match, schedule_tag=schedule_tag)
+        ):
             raise RequestException(error=err.ERROR_DAV_PRECONDITION_FAILED)
         if_none_match: str | None = request.headers.get("if-none-match")
         if if_none_match is not None and DavHandler._matches(header=if_none_match, etag=etag, weak=True):

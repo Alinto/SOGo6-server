@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 
 from http import HTTPStatus
 
+from app.dav.DavTag import DavTag
 from app.dav.handler.DavHandler import DavHandler
 from app.dav.model.DavResponse import DavResponse
 from app.dav.resource.DavResourceResolver import DavResourceResolver
@@ -55,12 +56,20 @@ class DavPutHandler(DavHandler):
 
         :raises RequestException: ERROR_DAV_PRECONDITION_FAILED when a condition fails, or the error of the writing
         """
-        self._check_conditions(request=request, etag=self._etag(resource), schedule_tag=self._schedule_tag(resource))
+        # A creation of the copy of an invitation already delivered to the calendar answers it (see
+        # DavResource.answered_by_creation): its If-None-Match does not refuse it
+        answered: bool = request.headers.get("if-none-match", "").strip() == "*" and resource.answered_by_creation()
+        self._check_conditions(
+            request=request, etag=None if answered else self._etag(resource), schedule_tag=self._schedule_tag(resource)
+        )
         resource.write(
             body=request.body,
             media_type=request.media_type,
             charset=request.charset,
-            keep_answers="if-schedule-tag-match" in request.headers,
+            keep_answers="if-schedule-tag-match" in request.headers
+            or DavTag.carries_schedule_tag(
+                header=request.headers.get("if-match", ""), schedule_tag=self._schedule_tag(resource)
+            ),
         )
 
     def _create(self, request: DavRequest, context: DavContext) -> DavResponse:

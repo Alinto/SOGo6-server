@@ -215,6 +215,13 @@ class DavCalendarObjectResource(DavResource):
     def has_content(self) -> bool:
         return True
 
+    def answered_by_creation(self) -> bool:
+        """Return whether the client answers the invitation of the object by creating it again (see
+        InterfaceDavCalendar.answers_by_creation)."""
+        return self._calendar_interface.answers_by_creation(
+            calendar_name=self._calendar_name, object_name=self._object_name
+        )
+
     def lock(self) -> CacheLock:
         """Return the lock of the event of the object (see InterfaceDavCalendar.lock_event)."""
         return self._calendar_interface.lock_event(calendar_name=self._calendar_name, object_name=self._object_name)

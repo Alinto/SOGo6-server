@@ -44,6 +44,9 @@ class ScopeResult:
     # attendee's copy for an UPDATE lookup).
     realign_from: datetime | None = None
     realign_to: datetime | None = None
+    # Whether only the slots of the detached occurrences move, their writer giving their times (see
+    # CalendarSource.move_detached_slots)
+    keep_occurrence_times: bool = False
 
 
 class RecurrenceScopeProcessor:
@@ -69,11 +72,15 @@ class RecurrenceScopeProcessor:
     """
 
     @staticmethod
-    def process(source: CalendarSource, original: CalEvent, event_update: CalEvent) -> ScopeResult:
+    def process(
+        source: CalendarSource, original: CalEvent, event_update: CalEvent, keep_occurrence_times: bool = False
+    ) -> ScopeResult:
         """Dispatch a recurrence-scoped update to the appropriate handler.
 
         Returns a ScopeResult carrying the resulting CalEvent and the full list of
         touched (CalEvent, EventAction) pairs persisted on the organizer's calendar.
+        With keep_occurrence_times, for a writer giving the times of the detached occurrences it keeps, written next,
+        a series moved moves only their slots, their times and answers kept (see CalendarSource.move_detached_slots).
         """
         # Branch 1: "This and following events" - split the series at recurrence_id
         if RecurrenceScopeProcessor.splits_series(original, event_update):
@@ -119,13 +126,22 @@ class RecurrenceScopeProcessor:
             and event_update.date_start is not None
             and original.date_start != event_update.date_start
         ):
-            source.realign_detached_occurrences(
-                uid=event_update.require_uid, old_start=original.date_start, new_start=event_update.date_start,
-            )
+            if keep_occurrence_times:
+                source.move_detached_slots(
+                    uid=event_update.require_uid, old_start=original.date_start, new_start=event_update.date_start
+                )
+            else:
+                source.realign_detached_occurrences(
+                    uid=event_update.require_uid, old_start=original.date_start, new_start=event_update.date_start,
+                )
             realign_from = original.date_start
             realign_to = event_update.date_start
         return ScopeResult(
-            result=event_update, touched=touched, realign_from=realign_from, realign_to=realign_to,
+            result=event_update,
+            touched=touched,
+            realign_from=realign_from,
+            realign_to=realign_to,
+            keep_occurrence_times=keep_occurrence_times,
         )
 
     @staticmethod
@@ -239,6 +255,9 @@ class RecurrenceScopeProcessor:
         compared = dataclasses.replace(
             compared,
             sequence=baseline.sequence,
+            # The time zone the dates are written in, UTC for a series in iMIP, is no change of the organizer: an
+            # invitation read in a mail and written back keeps the one of the copy
+            timezone=baseline.timezone,
             # The other exceptions may come in another order
             recurrence_exceptions=(
                 baseline.recurrence_exceptions if set(exceptions) == set(baseline.recurrence_exceptions) else exceptions
@@ -254,6 +273,12 @@ class RecurrenceScopeProcessor:
                     ),
                     cutype_explicit=stored_attendees[attendee.email].cutype_explicit,
                     email_param=stored_attendees[attendee.email].email_param,
+                    # The RSVP an invitation of a mail asks, which the client of the attendee writes back
+                    rsvp=stored_attendees[attendee.email].rsvp,
+                    # The revision and the date of the last answer are the server's: an answer to the series applies
+                    # them to the occurrences in the same writing, before the client sends them
+                    reply_sequence=stored_attendees[attendee.email].reply_sequence,
+                    reply_dtstamp=stored_attendees[attendee.email].reply_dtstamp,
                     proposed_date_start=stored_attendees[attendee.email].proposed_date_start,
                 )
                 if attendee.email in stored_attendees

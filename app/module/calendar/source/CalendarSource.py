@@ -482,6 +482,12 @@ class CalendarSource(ABC):  # pylint: disable=too-many-public-methods
         """
         return []
 
+    def move_detached_slots(self, uid: str, old_start: datetime, new_start: datetime) -> None:
+        """Move the slots of the detached occurrences of a series moved, their times and answers kept.
+
+        No-op on read-only sources.
+        """
+
     def get_or_create_occurrence(self, master: CalEvent, recurrence_id: datetime) -> CalEvent:
         """Return the detached occurrence for recurrence_id, creating it if needed.
 

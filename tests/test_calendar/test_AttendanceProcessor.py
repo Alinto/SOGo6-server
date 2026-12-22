@@ -1,6 +1,7 @@
 """Unit tests for AttendanceProcessor, the core shared by both response paths."""
 import dataclasses
 from datetime import datetime, timezone
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -8,6 +9,7 @@ from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcess
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.source.CalendarSource import CalendarSource
@@ -380,3 +382,19 @@ def test_drop_proposal_dates_the_decline():
     )
 
     assert (late, event.proposed_start_for("bob@example.com")) == (None, None)
+
+
+def test_keep_answers_of_an_occurrence_of_a_series_moved():
+    """A series moved names its detached occurrences at their slots moved as much: an occurrence is given back the
+    answers of its own row, found by its key, not the ones of the series."""
+    owner = MagicMock(mail="alice@example.com", extra_mail=[])
+    series = _make_event(key="k-series")
+    occurrence = _make_event(
+        key="k-occ", recurrence_id=_dt(2037, 6, 8, 9), attendees=[_attendee(status=AttendeeStatus.ACCEPTED)]
+    )
+    moved = dataclasses.replace(occurrence, recurrence_id=_dt(2037, 6, 8, 10), attendees=[_attendee()])
+    AttendanceProcessor.keep_answers(
+        calendar_user=CalendarUser(user=owner, owner=owner), stored=[series, occurrence], events=[series, moved]
+    )
+    assert moved.attendees[0].status == AttendeeStatus.ACCEPTED
+

@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from app.auth.User import User
+from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalEvent import CalEvent
@@ -66,3 +67,36 @@ def test_copy_of_an_attendee_keeps_the_parameters_apple_rewrites():
 def test_event_organized_taken_as_written():
     (event,) = _deserializer("boss@example.com").deserialize_with_update([STORED], ANSWERED)
     assert [(attendee.cutype, attendee.rsvp) for attendee in event.attendees] == [(CalUserType.UNKNOWN, False)] * 2
+
+
+# The invitation with a link attached, which Apple Calendar is shown as its URL
+LINKED = replace(STORED, attachments=[CalAttachment(url="https://example.org/map")])
+
+
+def _with_url(url):
+    return ANSWERED.replace("SUMMARY:Meeting", f"SUMMARY:Meeting\r\nURL:{url}")
+
+
+def test_link_shown_as_url_given_back():
+    """The URL Apple Calendar writes back is the link of the event it was shown there."""
+    (event,) = _deserializer("me@example.com").deserialize_with_update([LINKED], _with_url("https://example.org/map"))
+    assert (event.url, event.attachments) == (None, LINKED.attachments)
+
+
+def test_link_changed_by_the_organizer():
+    (event,) = _deserializer("boss@example.com").deserialize_with_update(
+        [LINKED], _with_url("https://example.org/other")
+    )
+    assert (event.url, event.attachments) == (None, [CalAttachment(url="https://example.org/other")])
+
+
+def test_link_shown_as_url():
+    """The first web page attached is the link Apple Calendar is shown as the URL of the event."""
+    pdf = CalAttachment(url="https://example.org/doc.pdf", mime_type="application/pdf")
+    page = CalAttachment(url="https://example.org/map")
+    event = replace(STORED, attachments=[pdf, page])
+    assert CalObjectDeserializerIcalApple.link_shown_as_url(event) is page
+    assert CalObjectDeserializerIcalApple.link_shown_as_url(replace(event, url="https://example.org")) is None
+    shown = CalObjectDeserializerIcalApple.with_link_as_url(event)
+    assert (shown.url, shown.attachments, event.attachments) == ("https://example.org/map", [pdf], [pdf, page])
+

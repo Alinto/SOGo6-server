@@ -472,9 +472,11 @@ class CalEventDeserializerIcal(CalEventDeserializer[str]):
         and the properties kept in extra_properties (see _extra_properties).
         """
         organizer: CalOrganizer | None = None
-        org_prop = vevent.get("organizer")
-        if org_prop is not None:
-            organizer = self._parse_organizer(org_prop)
+        # One ORGANIZER at most (RFC 5545 section 3.6.1): Thunderbird writes it a second time when it invites
+        # someone to an event without attendees; the first is read
+        org_props: list[Any] = self._get_multi(vevent, "organizer")
+        if org_props:
+            organizer = self._parse_organizer(org_props[0])
 
         related_to: list[CalEventRelation] = []
         uid_parent_split: str | None = None

@@ -49,6 +49,9 @@ DAV_PUBLIC_NAME: str = "public"
 
 # Components a calendar holds (RFC 4791 section 5.2.3).
 DAV_CALENDAR_COMPONENTS: tuple[DavComponent, ...] = CALDAV_COMPONENTS
+# Components the scheduling outbox receives: the busy time requests, which the Apple clients send only to an outbox
+# listing VFREEBUSY in the home, as SOGo 5 listed its outbox
+DAV_OUTBOX_COMPONENTS: tuple[DavComponent, ...] = (DavComponent.VFREEBUSY,)
 
 # Extension of the name of a calendar object in the paths, and type of its content.
 DAV_CALENDAR_OBJECT_EXTENSION: str = ".ics"
@@ -132,7 +135,8 @@ DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"
 # Compliance classes announced in the DAV header of OPTIONS responses (RFC 4918 section 18). "calendar-access" (RFC 4791
 # section 5.1) is required by the Apple clients to add an account. It promises every MUST of CalDAV, of which a gap is
 # accepted: some occurrences are not written (of a new invitation, without their series but the ones of an invitation,
-# or of a series moved with them), the METHOD of an object is not refused, a VJOURNAL alone is refused as invalid data
+# or of a series moved with one named at its former slot, or neither sent nor excluded), the METHOD of an object is not
+# refused, a VJOURNAL alone is refused as invalid data
 # and not as a component the calendar does not support, and a UID conflict does not name the other object. The
 # properties of WebDAV ACL but the privileges (acl, owner, acl-restrictions, inherited-acl-set,
 # principal-collection-set) and their reports, the collations of text-match and limit-recurrence-set are not served
@@ -153,7 +157,9 @@ DAV_COMPLIANCE_CLASSES: tuple[str, ...] = ("1", "calendar-access", "addressbook"
 # user (RFC 6638 section 2), unless the user lets its client send them: a client then leaves the scheduling to the
 # server. The scheduling outbox answers only the busy time requests, the scheduling inbox stays empty; a scheduling
 # object has a Schedule-Tag (see DavTag.schedule_tag), and its attendees no SCHEDULE-STATUS (RFC 6638 sections 2,
-# 3.2.10 and 7.3).
+# 3.2.10 and 7.3). Its entity tag carries its schedule tag: an If-Match naming a former version of the same schedule
+# is read as an If-Schedule-Tag-Match, for every client, where RFC 6638 section 3.2.10 refuses it (412), the answers
+# applied since being kept (see DavTag.carries_schedule_tag).
 DAV_AUTO_SCHEDULE_CLASS: str = "calendar-auto-schedule"
 
 # Compliance classes of the managed attachments (RFC 8607 section 3.2), announced by the home of the calendars and the

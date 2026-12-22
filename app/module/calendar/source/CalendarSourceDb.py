@@ -288,6 +288,20 @@ class CalendarSourceDb(CalendarSource):  # pylint: disable=too-many-public-metho
                 logger_calendar.warning("Could not realign detached occurrence key=%s (uid=%s)", occ.key, uid)
         return touched
 
+    def move_detached_slots(self, uid: str, old_start: datetime, new_start: datetime) -> None:
+        """Move the recurrence_id of each detached occurrence of a series by as much as its start moved, its dates and
+        the answers of its attendees kept: the writer of the series gives the times of the occurrences it keeps, and
+        each one written next is a new revision only if its time changes (see RecurrenceScopeProcessor.process)."""
+        delta: timedelta = new_start - old_start
+        for occ in self._repo_event.find_detached_occurrences(self._calendar.require_key, uid):
+            if occ.recurrence_id is None:
+                continue
+            occ.recurrence_id = occ.recurrence_id + delta
+            try:
+                self._repo_event.update(occ, None)
+            except RequestException:
+                logger_calendar.warning("Could not move the slot of detached occurrence key=%s (uid=%s)", occ.key, uid)
+
     def propagate_partstat_to_copies(  # pylint: disable=too-many-locals
         self, event: CalEvent, attendee_email: str, status: AttendeeStatus
     ) -> None:

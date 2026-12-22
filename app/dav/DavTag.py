@@ -64,6 +64,28 @@ class DavTag:
         return DavTag.resource_tag([DavTag._scheduled_content(row=row, owner=owner) for row in rows])
 
     @staticmethod
+    def scheduling_object_tag(rows: list[dict[str, Any]], owner: frozenset[str] = frozenset()) -> str:
+        """Return the strong entity tag of a scheduling object: its schedule tag then the digest of its rows, so that
+        the tag a client holds names the schedule of the version it read (see carries_schedule_tag). It changes with
+        any change of any row, as resource_tag."""
+        schedule: str = DavTag.schedule_tag(rows=rows, owner=owner).strip('"')
+        return f'"{schedule}-{DavTag.resource_tag(rows).strip(chr(34))}"'
+
+    @staticmethod
+    def carries_schedule_tag(header: str, schedule_tag: str | None) -> bool:
+        """Return whether a strong entity tag of an If-Match header is the one of a version of a scheduling object of
+        this schedule tag (see scheduling_object_tag): read before answers the server applied since, which a client
+        without schedule tag writes on as on its schedule tag (RFC 6638 section 3.2.10)."""
+        if schedule_tag is None:
+            return False
+        schedule: str = schedule_tag.strip('"')
+        for tag in header.split(","):
+            head, separator, _ = tag.strip().strip('"').partition("-")
+            if separator and head == schedule:
+                return True
+        return False
+
+    @staticmethod
     def _scheduled_content(row: dict[str, Any], owner: frozenset[str]) -> dict[str, Any]:
         """Return a row without what changes no schedule tag (see schedule_tag)."""
         content: dict[str, Any] = {

@@ -2,7 +2,9 @@
 from datetime import datetime, timezone
 
 from app.module.calendar.model.CalEvent import CalEvent
+from app.module.calendar.model.CalReminder import CalReminder
 from app.module.calendar.model.enums.ComponentType import ComponentType
+from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.serializer.CalTaskDeserializerDict import CalTaskDeserializerDict
 
 _deserializer = CalTaskDeserializerDict()
@@ -49,3 +51,14 @@ def test_deserialize_with_update_maps_due_and_keeps_origin_start():
     updated = _deserializer.deserialize_with_update(origin, {"date_due": "2026-07-01T00:00:00+00:00"})
     assert updated.date_end is not None
     assert updated.date_start == start  # untouched
+
+
+def test_update_reminders_sent_back_with_the_alarm_never_shown():
+    """The task API serves the alarm Apple Calendar writes to have none: sent back, it is not added a second time."""
+    never = CalReminder(method=ReminderMethod.NONE, minutes_before=26680744)
+    origin = CalEvent(uid="t@example.com", date_start=datetime(2026, 3, 2, 9, tzinfo=timezone.utc), reminders=[never])
+    merged = CalTaskDeserializerDict().deserialize_with_update(
+        origin, {"reminders": [{"method": "none", "minutes_before": 26680744}]}
+    )
+    assert [reminder.method for reminder in merged.reminders] == [ReminderMethod.NONE]
+

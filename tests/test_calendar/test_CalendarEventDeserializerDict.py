@@ -312,6 +312,14 @@ def test_update_keeps_the_object_name(deserializer):
     assert (merged.title, merged.object_name) == ("New", "R.ics")
 
 
+def test_update_keeps_the_reminders_never_shown(deserializer):
+    """The alarm Apple Calendar writes to have none, which the API never serves, stays when the reminders change."""
+    never = CalReminder(method=ReminderMethod.NONE, minutes_before=26680744)
+    origin = CalEvent(uid="r@example.com", date_start=datetime(2026, 3, 2, 9, tzinfo=timezone.utc), reminders=[never])
+    merged = deserializer.deserialize_with_update(origin, {"reminders": [{"method": "popup", "minutes_before": 10}]})
+    assert merged.reminders == [CalReminder(method=ReminderMethod.POPUP, minutes_before=10), never]
+
+
 # ==========================================================================
 # deserialize - partial dict (update scenario)
 # ==========================================================================

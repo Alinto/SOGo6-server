@@ -146,13 +146,18 @@ class EventFileProcessor:
             raise
 
     def process_update(
-        self, source: CalendarSource, original: CalEvent, event_update: CalEvent, calendar_user: CalendarUser
+        self,
+        source: CalendarSource,
+        original: CalEvent,
+        event_update: CalEvent,
+        calendar_user: CalendarUser,
+        keep_occurrence_times: bool = False,
     ) -> ScopeResult:
-        """Apply an update of the organizer (RecurrenceScopeProcessor.process). The update keeps the files of the event
-        whatever it lists, and the files it brings (see take_received) join those of the series, whether it changed
-        anything else or not, the update comparing no files. A new series split from it gets a copy of its files, made
-        before it is written, so that two events never share a key. The files stored for the update are deleted when it
-        cannot be written."""
+        """Apply an update of the organizer (RecurrenceScopeProcessor.process, with keep_occurrence_times). The update
+        keeps the files of the event whatever it lists, and the files it brings (see take_received) join those of the
+        series, whether it changed anything else or not, the update comparing no files. A new series split from it gets
+        a copy of its files, made before it is written, so that two events never share a key. The files stored for the
+        update are deleted when it cannot be written."""
         event_update.files = original.files
         stored: list[CalEventFile] = self.take_received(event_update, calendar_user=calendar_user, keep=True)
         split: bool = RecurrenceScopeProcessor.splits_series(original, event_update)
@@ -162,7 +167,10 @@ class EventFileProcessor:
                 copies = self.copy(original.files)
             event_update.files = copies if split else original.files
             scope_result: ScopeResult = RecurrenceScopeProcessor.process(
-                source=source, original=original, event_update=event_update
+                source=source,
+                original=original,
+                event_update=event_update,
+                keep_occurrence_times=keep_occurrence_times,
             )
         except Exception:
             self.delete_stored(stored + copies)

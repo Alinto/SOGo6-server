@@ -208,6 +208,88 @@ def test_update_gives_back_slot_of_occurrence_removed():
     assert series.recurrence_exceptions == []
 
 
+INVITATION = replace(
+    SERIES,
+    organizer=CalOrganizer(email="alice@example.org"),
+    attendees=[CalAttendee(email="bob@example.org", status=AttendeeStatus.ACCEPTED)],
+    recurrence_exceptions=[_at(3)],
+)
+# The occurrence the server detached for an answer of bob to it alone, at its slot
+ANSWERED = replace(
+    INVITATION,
+    key="k-answered",
+    date_start=_at(3),
+    date_end=_at(3, 10),
+    recurrence_rule=None,
+    recurrence_exceptions=[],
+    recurrence_id=_at(3),
+    sequence=1,
+    attendees=[CalAttendee(email="bob@example.org", status=AttendeeStatus.DECLINED)],
+)
+
+
+def test_update_series_moved_with_its_occurrences():
+    """A client moving a series names its detached occurrences at their slots moved as much (RFC 5545 section
+    3.8.4.4), each one written at the time it gives, on its stored row; the slots out of the series move with it."""
+    stored = replace(SERIES, recurrence_exceptions=[_at(3)])
+    ics = _ics(
+        _component("VEVENT", "series@example.org", _RRULE, start=_at(1, 10)),
+        _component("VEVENT", "series@example.org", "RECURRENCE-ID:20261203T100000Z", start=_at(3, 11)),
+    )
+    series, occurrence = _deserializer().deserialize_with_update([stored, DETACHED], ics)
+    assert (series.date_start, series.recurrence_exceptions) == (_at(1, 10), [_at(3, 10)])
+    assert (occurrence.key, occurrence.recurrence_id, occurrence.date_start) == ("k-detached", _at(3, 10), _at(3, 11))
+
+
+def test_update_series_moved_with_an_occurrence_at_its_former_slot_refused():
+    ics = _ics(
+        _component("VEVENT", "series@example.org", _RRULE, start=_at(1, 10)),
+        _occurrence("series@example.org", 3),
+    )
+    with pytest.raises(RequestException) as raised:
+        _deserializer().deserialize_with_update([SERIES, DETACHED], ics)
+    assert raised.value.error == err.ERROR_CALENDAR_OCCURRENCES_NOT_SUPPORTED
+
+
+def test_update_keeps_an_occurrence_of_answers_not_read():
+    """A client writing the series it read before an attendee answered one occurrence alone keeps it: its slot stays
+    out of the series, which no reinstated occurrence reschedules, and the answer stays."""
+    ics = _ics(_component("VEVENT", "series@example.org", _RRULE, "ORGANIZER:mailto:alice@example.org"))
+    series, occurrence = _deserializer().deserialize_with_update([INVITATION, ANSWERED], ics)
+    assert series.recurrence_exceptions == [_at(3)]
+    answer = occurrence.attendance_status_for("bob@example.org")
+    assert (occurrence.key, answer) == ("k-answered", AttendeeStatus.DECLINED)
+
+
+def test_update_series_moved_moves_its_occurrences_of_answers():
+    """An occurrence detached for answers alone is one of the series: moved with it, the client sending it at the time
+    it had; an occurrence the organizer changed keeps the time the client gives."""
+    ics = _ics(
+        _component("VEVENT", "series@example.org", _RRULE, "ORGANIZER:mailto:alice@example.org", start=_at(1, 10)),
+        _component(
+            "VEVENT",
+            "series@example.org",
+            "RECURRENCE-ID:20261203T100000Z",
+            "ORGANIZER:mailto:alice@example.org",
+            "ATTENDEE;PARTSTAT=DECLINED:mailto:bob@example.org",
+            start=_at(3),
+        ),
+    )
+    _, occurrence = _deserializer().deserialize_with_update([INVITATION, ANSWERED], ics)
+    assert (occurrence.date_start, occurrence.date_end) == (_at(3, 10), _at(3, 11))
+
+
+def test_update_removes_an_occurrence_of_answers_excluded():
+    # The client cancels the occurrence: it excludes its slot
+    ics = _ics(
+        _component(
+            "VEVENT", "series@example.org", _RRULE, "ORGANIZER:mailto:alice@example.org", "EXDATE:20261203T090000Z"
+        )
+    )
+    (series,) = _deserializer().deserialize_with_update([INVITATION, ANSWERED], ics)
+    assert series.recurrence_exceptions == [_at(3)]
+
+
 @pytest.mark.parametrize(
     "stored, ics, error",
     [

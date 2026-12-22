@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.utils.exceptions import RequestException
+
+if TYPE_CHECKING:
+    from app.module.calendar.model.CalEvent import CalEvent
+    from app.module.calendar.model.CalendarUser import CalendarUser
 
 
 class InterfaceDavCalendarThunderbird(InterfaceDavCalendar):
@@ -48,3 +54,10 @@ class InterfaceDavCalendarThunderbird(InterfaceDavCalendar):
             ):
                 return name
         return None
+
+    def answers_by_creation(self, calendar_name: str, object_name: str) -> bool:
+        """Thunderbird answering the invitation of a mail adds it to the calendar when it has not read yet the copy the
+        server delivered there: its creation of the copy of an invitation the user is invited to is its answer."""
+        series: CalEvent = self._found_events(calendar_name=calendar_name, object_name=object_name)[0]
+        calendar_user: CalendarUser = self._calendar_user_for(self._require_calendar(calendar_name))
+        return series.organizer is not None and not calendar_user.organizes(series)

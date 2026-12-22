@@ -375,12 +375,22 @@ class CalendarSources:
                         "Could not propagate %s uid=%s to attendee %s: %s", action.value, evt.uid, attendee.email, exc,
                     )
 
-            # 2. Realign detached occurrences if the master moved
+            # 2. Realign detached occurrences if the master moved, only their slots when their writer gives their times
             if scope_result.realign_from is not None and scope_result.realign_to is not None:
                 try:
-                    self._copy_holder(att_source, event.require_uid).realign_detached_occurrences(
-                        uid=event.require_uid, old_start=scope_result.realign_from, new_start=scope_result.realign_to,
-                    )
+                    holder: CalendarSource = self._copy_holder(att_source, event.require_uid)
+                    if scope_result.keep_occurrence_times:
+                        holder.move_detached_slots(
+                            uid=event.require_uid,
+                            old_start=scope_result.realign_from,
+                            new_start=scope_result.realign_to,
+                        )
+                    else:
+                        holder.realign_detached_occurrences(
+                            uid=event.require_uid,
+                            old_start=scope_result.realign_from,
+                            new_start=scope_result.realign_to,
+                        )
                 except Exception as exc:  # pylint: disable=broad-except
                     logger_calendar.warning(
                         "Could not realign detached uid=%s for attendee %s: %s", event.uid, attendee.email, exc,

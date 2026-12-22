@@ -235,6 +235,53 @@ def test_build_cancel_returns_message():
     assert "METHOD:CANCEL" in msg.ical_content
 
 
+@pytest.mark.parametrize(
+    "removed, recipients",
+    [
+        (_attendee("carol@example.com"), ["carol@example.com"]),
+        (replace(_attendee("carol@example.com"), schedule_agent=ScheduleAgent.CLIENT), None),
+        (None, None),
+    ],
+)
+def test_build_removal_cancel(removed, recipients):
+    """The attendees the organizer takes off get a CANCEL listing them alone (RFC 6638 section 3.2.1.2), but the ones
+    the server does not schedule; the attendees kept get none."""
+    written = _make_event(organizer=_organizer(), attendees=[_attendee()], sequence=1)
+    stored = replace(written, attendees=[_attendee(), *([removed] if removed else [])], sequence=0)
+    messages = ImipBuilder.build_removal_cancels([(stored, written)])
+    msg = messages[0] if messages else None
+    assert (msg and msg.to_emails) == recipients
+    if msg is not None:
+        listed = [line.rsplit(":", 1)[-1] for line in _attendee_lines(msg.ical_content)]
+        assert (msg.method, listed) == (ImipMethod.CANCEL, ["carol@example.com"])
+
+
+def test_build_removal_cancels_one_message_per_attendee():
+    """An attendee taken off a series and one of its detached occurrences gets a single CANCEL holding both."""
+    series = _make_event(organizer=_organizer(), attendees=[_attendee()], sequence=1)
+    occurrence = replace(
+        series,
+        key="occ-key",
+        recurrence_id=datetime(2026, 6, 8, 9, tzinfo=_UTC),
+        date_start=datetime(2026, 6, 8, 11, tzinfo=_UTC),
+        date_end=datetime(2026, 6, 8, 12, tzinfo=_UTC),
+    )
+    taken_off = [_attendee(), _attendee("carol@example.com")]
+    components = [(replace(component, attendees=taken_off), component) for component in (series, occurrence)]
+    (msg,) = ImipBuilder.build_removal_cancels(components)
+    assert (msg.to_emails, msg.ical_content.count("BEGIN:VEVENT")) == (["carol@example.com"], 2)
+
+
+def test_build_removal_cancels_without_status():
+    """A CANCEL taking off some attendees carries no STATUS (RFC 5546 section 3.2.5), the event going on for the
+    others."""
+    written = _make_event(organizer=_organizer(), attendees=[_attendee()], sequence=1)
+    stored = replace(written, attendees=[_attendee(), _attendee("carol@example.com")])
+    (msg,) = ImipBuilder.build_removal_cancels([(stored, written)])
+    assert "METHOD:CANCEL" in msg.ical_content
+    assert "STATUS:" not in msg.ical_content
+
+
 def test_build_cancel_no_organizer_returns_none():
     event = _make_event(attendees=[_attendee()])
     assert ImipBuilder.build_cancel(event) is None

@@ -93,3 +93,25 @@ def test_schedule_tag_changes_with_the_proposal_of_the_owner():
     }
     owner = frozenset({"bob@example.org"})
     assert DavTag.schedule_tag([ORGANIZED], owner) != DavTag.schedule_tag([proposed], owner)
+
+
+# ========== Tests for scheduling_object_tag ==========
+
+ANSWERED = {**ORGANIZED, "attendees": [{"email": "bob@example.org", "status": "accepted", "reply_sequence": 0}]}
+
+
+def test_scheduling_object_tag_changes_with_any_row_and_carries_its_schedule():
+    """Its entity tag changes with the answers the server applies, its schedule tag does not: a client holding the tag
+    of a version read before them writes on the same schedule (RFC 6638 section 3.2.10)."""
+    before, after = DavTag.scheduling_object_tag([ORGANIZED]), DavTag.scheduling_object_tag([ANSWERED])
+    assert before != after and before.startswith('"') and before.endswith('"')
+    assert DavTag.carries_schedule_tag(header=before, schedule_tag=DavTag.schedule_tag([ANSWERED]))
+
+
+def test_carries_schedule_tag_refuses_another_schedule():
+    renamed = DavTag.schedule_tag([{**ORGANIZED, "title": "Weekly, renamed"}])
+    tag = DavTag.scheduling_object_tag([ORGANIZED])
+    assert not DavTag.carries_schedule_tag(header=tag, schedule_tag=renamed)
+    # A weak tag never matches an If-Match, nor a resource without schedule tag
+    assert not DavTag.carries_schedule_tag(header=f"W/{tag}", schedule_tag=DavTag.schedule_tag([ORGANIZED]))
+    assert not DavTag.carries_schedule_tag(header=tag, schedule_tag=None)

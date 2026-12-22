@@ -909,3 +909,14 @@ def test_propagate_realigns_the_copy_out_of_the_default_calendar():
     sources.propagate(scope, owner_uid="boss@x")
     holder.realign_detached_occurrences.assert_called_once()
     default.realign_detached_occurrences.assert_not_called()
+
+
+def test_propagate_moves_only_the_slots_of_the_copies():
+    """The writer of a series moved gives the times of its occurrences: the copies move their slots alone."""
+    sources, _, holder, _ = _moved_copy()
+    scope = ScopeResult(result=_organized_event(), touched=[],
+                        realign_from=datetime(2026, 6, 1, 9, tzinfo=timezone.utc),
+                        realign_to=datetime(2026, 6, 1, 10, tzinfo=timezone.utc), keep_occurrence_times=True)
+    sources.propagate(scope, owner_uid="boss@x")
+    holder.move_detached_slots.assert_called_once()
+    holder.realign_detached_occurrences.assert_not_called()

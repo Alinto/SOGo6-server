@@ -8,6 +8,7 @@ from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
+from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.serializer.CalAttachmentDeserializerDict import CalAttachmentDeserializerDict
 from app.module.calendar.serializer.CalAttendeeDeserializerDict import CalAttendeeDeserializerDict
@@ -104,7 +105,9 @@ class CalEventDeserializerDict(CalEventDeserializer[dict]):  # pylint: disable=t
         Only keys present in the dict are modified - other fields keep origin's values.
         When update is a CalEvent, return it directly (full replacement). The attendees sent keep the revision and
         the date of their last answer, which the API never serves, and the start they propose, which it serves but never
-        reads, unless their answer changed: a new answer replaces it.
+        reads, unless their answer changed: a new answer replaces it. The reminders sent keep the alarms never shown,
+        which the event API does not serve (see CalEventSerializerDictApi); the task API serves them, and a client
+        sending them back keeps them so.
         """
         if isinstance(update, CalEvent):
             return update
@@ -124,6 +127,12 @@ class CalEventDeserializerDict(CalEventDeserializer[dict]):  # pylint: disable=t
                     attendee.reply_dtstamp = stored.reply_dtstamp
                     if attendee.status == stored.status:
                         attendee.proposed_date_start = stored.proposed_date_start
+        if "reminders" in update and all(reminder.method != ReminderMethod.NONE for reminder in merged.reminders):
+            # The alarm Apple Calendar writes to have none stays: it would add its default alarm without it. A client
+            # served it, as by the task API, sends it back itself
+            merged.reminders = merged.reminders + [
+                reminder for reminder in origin.reminders if reminder.method == ReminderMethod.NONE
+            ]
         return merged
 
     def _parse_field(self, key: str, value: Any) -> Any:  # pylint: disable=too-many-return-statements,too-many-branches

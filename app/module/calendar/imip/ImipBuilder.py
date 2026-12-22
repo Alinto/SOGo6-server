@@ -13,6 +13,7 @@ from app.manager.storage.ClientStorage import ClientStorage
 from app.module.calendar.imip.ImipFile import ImipFile
 from app.module.calendar.serializer.CalEventProposalSerializerIcal import CalEventProposalSerializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
+from app.module.calendar.serializer.CalEventsRemovalSerializerIcal import CalEventsRemovalSerializerIcal
 from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSerializerIcal
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
@@ -125,6 +126,44 @@ class ImipBuilder:
             to_emails=recipients,
             ical_content=ical,
         )
+
+    @staticmethod
+    def build_removal_cancels(components: list[tuple[CalEvent, CalEvent]]) -> list[ImipMessage]:
+        """Build the METHOD:CANCEL of the attendees the organizer took off components, the ones the server schedules
+        (RFC 6638 section 3.2.1.2, RFC 5546 section 3.2.5): each one gets a single message with the components it was
+        taken off, each written listing the attendees taken off it without STATUS (see CalEventsRemovalSerializerIcal),
+        as the REQUEST of an object (see build_request).
+
+        :param components: Each component before the writing with the one its organizer wrote: (stored, written)
+        :type components: list[tuple[CalEvent, CalEvent]]
+        :return: One message per set of components taken off, none when no attendee was taken off
+        :rtype: list[ImipMessage]
+        """
+        taken: list[tuple[CalEvent, str]] = []
+        for stored, written in components:
+            kept: set[str] = {attendee.email.lower() for attendee in written.attendees}
+            removed: list[CalAttendee] = [a for a in stored.attendees if a.email.lower() not in kept]
+            if removed and written.organizer is not None:
+                taken.append((dataclasses.replace(written, attendees=removed), written.organizer.email))
+        taken_off: dict[str, list[int]] = {}
+        for index, (event, _) in enumerate(taken):
+            for recipient in ImipBuilder._recipients(event):
+                taken_off.setdefault(recipient, []).append(index)
+        recipients_of: dict[tuple[int, ...], list[str]] = {}
+        for recipient, indexes in taken_off.items():
+            recipients_of.setdefault(tuple(indexes), []).append(recipient)
+        return [
+            ImipMessage(
+                method=ImipMethod.CANCEL,
+                event=taken[indexes[0]][0],
+                from_email=taken[indexes[0]][1],
+                to_emails=recipients,
+                ical_content=CalEventsRemovalSerializerIcal().serialize(
+                    [taken[index][0].without_schedule_agent() for index in indexes]
+                ),
+            )
+            for indexes, recipients in recipients_of.items()
+        ]
 
     @staticmethod
     def build_reply(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:

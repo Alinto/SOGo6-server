@@ -16,6 +16,7 @@ from icalendar import (
     vDatetime,
     vRecur,
     vText,
+    vUri,
 )
 
 from app.module.calendar.CalendarConst import EXTRA_PROPERTIES_PREFIXES
@@ -516,9 +517,8 @@ class CalEventSerializerIcal(CalEventSerializer[str]):
                 bin_val.params["FMTTYPE"] = attach.mime_type
             vevent.add("attach", bin_val)
         elif attach.url:
-            # URI attachment: use vText with encode=False to avoid URI escaping
-            url_val = vText(attach.url)
-            url_val.params.clear()
+            # A URI value is never escaped (RFC 5545 section 3.3.13), where a TEXT one escapes its commas
+            url_val = vUri(attach.url)
             if attach.filename:
                 url_val.params["FILENAME"] = attach.filename
             if attach.mime_type:

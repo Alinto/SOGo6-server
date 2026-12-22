@@ -227,6 +227,18 @@ def test_example3_attachment(deserializer):
     assert attach.mime_type == "application/postscript"
 
 
+def test_organizer_written_twice(deserializer):
+    """Thunderbird writes the ORGANIZER of an event a second time when it invites someone to it: the first is read."""
+    text = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:org@test\r\n"
+        "DTSTAMP:20261222T144848Z\r\nDTSTART:20261222T093000Z\r\nDTEND:20261222T094500Z\r\n"
+        "ORGANIZER:mailto:boss@example.org\r\nORGANIZER:mailto:boss@example.org\r\n"
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    event = deserializer.deserialize(text)
+    assert (event.organizer.email, [a.email for a in event.attendees]) == ("boss@example.org", ["bob@example.org"])
+
+
 _BINARY_ATTACH = (
     "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:bin@test\r\n"
     "DTSTAMP:20260601T090000Z\r\nDTSTART:20260601T090000Z\r\nDTEND:20260601T100000Z\r\n"

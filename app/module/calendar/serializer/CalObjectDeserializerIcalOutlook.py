@@ -21,8 +21,9 @@ class CalObjectDeserializerIcalOutlook(CalObjectDeserializerIcal):
         on every attendee, writes the address of the user as its name, a priority, the Windows name of the time zone at
         the same instants, and the text of the invitation or cancellation mail it received as description. The line of
         the organizer among the attendees, the line of every other attendee stored but its answer, the priority, the
-        time zone and the description are the stored ones, an attendee written twice is kept once: the answer of the
-        user is taken, and a change of the answer of another attendee is still refused by the calendar module.
+        time zone and the description are the stored ones, an attendee written twice is kept once and one left out is
+        given back: the answer of the user is taken, and a change of the answer of another attendee is still refused by
+        the calendar module.
 
         :param stored: The component replaced, or the series for a new occurrence
         :type stored: CalEvent
@@ -45,6 +46,8 @@ class CalObjectDeserializerIcalOutlook(CalObjectDeserializerIcal):
                 attendees.append(replace(kept, status=attendee.status, proposed_date_start=proposed))
             else:
                 attendees.append(attendee)
+        # CalDav Synchronizer may leave out an attendee of the invitation, which an attendee does not take off
+        attendees.extend(kept for kept in stored.attendees if kept.email not in seen)
         written.attendees = attendees
         written.priority = stored.priority
         written.timezone = stored.timezone

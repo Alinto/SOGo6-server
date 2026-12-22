@@ -114,6 +114,16 @@ def test_copy_of_an_attendee_passes_on_the_answer_of_another_attendee():
     assert event.attendance_status_for("carol@example.org") == AttendeeStatus.DECLINED
 
 
+def test_copy_of_an_attendee_keeps_an_attendee_outlook_drops():
+    """CalDav Synchronizer may leave out an attendee of the invitation: the copy keeps its line, an attendee does not
+    take another one off."""
+    carol = CalAttendee(email="carol@example.org", status=AttendeeStatus.ACCEPTED)
+    stored = replace(STORED, attendees=[*STORED.attendees, carol])
+    (event,) = _deserializer("alice@example.org").deserialize_with_update([stored], _rewritten_by_outlook())
+    answered = replace(stored.attendees[1], status=AttendeeStatus.ACCEPTED)
+    assert event.attendees == [stored.attendees[0], answered, carol]
+
+
 def test_event_organized_taken_as_written():
     (event,) = _deserializer("bob@example.org").deserialize_with_update([STORED], _rewritten_by_outlook())
     assert (event.priority, len(event.attendees)) == (5, 3)

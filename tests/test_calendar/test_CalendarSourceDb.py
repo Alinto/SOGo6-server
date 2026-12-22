@@ -367,6 +367,22 @@ def test_realign_detached_occurrences_resets_attendee_responses():
     source._repo_event.update.assert_called_once()
 
 
+def test_move_detached_slots_keeps_times_and_answers():
+    """The writer of a series moved gives the times of the occurrences it keeps: their slots alone follow it."""
+    source = _build_source()
+    source._repo_event = MagicMock()
+    occ = _event(_dt(2026, 6, 3, 11), _dt(2026, 6, 3, 12),
+                 recurrence_id=_dt(2026, 6, 3, 9),
+                 organizer=CalOrganizer(email="boss@example.com"),
+                 attendees=[CalAttendee(email="bob@example.com", status=AttendeeStatus.ACCEPTED)])
+    source._repo_event.find_detached_occurrences.return_value = [occ]
+    source.move_detached_slots(uid="e@x", old_start=_dt(2026, 6, 1, 9), new_start=_dt(2026, 6, 1, 10))
+    assert (occ.recurrence_id, occ.date_start, occ.attendees[0].status) == (
+        _dt(2026, 6, 3, 10), _dt(2026, 6, 3, 11), AttendeeStatus.ACCEPTED
+    )
+    source._repo_event.update.assert_called_once()
+
+
 # ========== split_event ==========
 
 def test_split_event_is_a_new_revision():

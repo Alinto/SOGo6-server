@@ -212,6 +212,42 @@ def test_patch_event_without_new_revision_sends_nothing():
     inter._mail_outgoing.send_raw_message.assert_not_called()
 
 
+def test_patch_event_cancels_the_attendees_taken_off():
+    """An attendee the organizer takes off gets a CANCEL (RFC 6638 section 3.2.1.2)."""
+    module = MagicMock()
+    module.get_event.return_value = replace(
+        _organized(), attendees=[CalAttendee(email="guest@example.com"), CalAttendee(email="gone@example.com")]
+    )
+    module.update_event.return_value = _organized()
+    module.build_imip_requests.return_value = []
+    inter = _build_interface(module)
+    response, _ = inter.patch_event("evt-key", {"attendees": [{"email": "guest@example.com"}]})
+    assert response["error_code"] == "S000000"
+    ((_, message), _) = inter._mail_outgoing.send_raw_message.call_args
+    assert (message["To"], message["Subject"].split(":")[0]) == ("gone@example.com", "Cancelled")
+
+
+def test_patch_event_following_occurrences_cancel_nothing():
+    """The following occurrences changed are a new series: an attendee it leaves out never received it, and the series
+    cut before them tells it already."""
+    module = MagicMock()
+    module.get_event.return_value = replace(
+        _organized(), attendees=[CalAttendee(email="guest@example.com"), CalAttendee(email="gone@example.com")]
+    )
+    module.update_event.return_value = replace(_organized(), uid="split@example.com", sequence=0)
+    module.build_imip_requests.return_value = []
+    inter = _build_interface(module)
+    body = {
+        "attendees": [{"email": "guest@example.com"}],
+        "recurrence_id": "2026-03-08T09:00:00.000Z",
+        "recurrence_range": "THISANDFUTURE",
+    }
+    response, _ = inter.patch_event("evt-key", body)
+    assert response["error_code"] == "S000000"
+    subjects = [call.args[1]["Subject"] for call in inter._mail_outgoing.send_raw_message.call_args_list]
+    assert not [subject for subject in subjects if subject.startswith("Cancelled")]
+
+
 def test_patch_event_new_series_sends_requests():
     """The following occurrences changed are a new series, a new object whose revision starts again at 0, and the
     series cut before them a new revision: both are sent."""

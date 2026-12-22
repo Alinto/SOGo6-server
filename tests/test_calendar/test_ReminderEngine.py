@@ -145,6 +145,37 @@ def test_recurring_event_active_occurrence():
     assert results[0].date_start == _dt(2026, 6, 2, 10, 0)
 
 
+def test_recurring_event_reminder_after_its_start():
+    """An alert 20 minutes after the start (TRIGGER:PT20M), as Apple Calendar writes one: the occurrence running is
+    reminded until its end."""
+    master = _make_event(
+        date_start=_dt(2026, 10, 6, 14, 0),
+        date_end=_dt(2026, 10, 6, 15, 16),
+        recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.WEEKLY, interval=1),
+    )
+    results = ReminderEngine().compute_active(
+        reminders=[_reminder(minutes_before=-20, trigger_at=_dt(2026, 10, 6, 14, 20))],
+        events_by_key={"evt-key": master},
+        now=_dt(2026, 12, 22, 15, 0),
+    )
+    assert [(r.date_start, r.trigger_at) for r in results] == [(_dt(2026, 12, 22, 14, 0), _dt(2026, 12, 22, 14, 20))]
+
+
+def test_recurring_event_reminded_within_the_lookahead_after_its_end():
+    master = _make_event(
+        date_start=_dt(2026, 6, 1, 10, 0),
+        date_end=_dt(2026, 6, 1, 11, 0),
+        recurrence_rule=CalRecurrenceRule(frequency=RecurrenceFrequency.DAILY, interval=1),
+    )
+    results = ReminderEngine().compute_active(
+        reminders=[_reminder(minutes_before=5, trigger_at=_dt(2026, 6, 1, 9, 55))],
+        events_by_key={"evt-key": master},
+        now=_dt(2026, 6, 2, 11, 20),
+        lookahead_minutes=30,
+    )
+    assert [r.date_start for r in results] == [_dt(2026, 6, 2, 10, 0)]
+
+
 def test_recurring_event_not_active_between_occurrences():
     master = _make_event(
         date_start=_dt(2026, 6, 1, 10, 0),

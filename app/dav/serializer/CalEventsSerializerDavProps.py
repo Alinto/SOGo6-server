@@ -29,7 +29,7 @@ class CalEventsSerializerDavProps(Serializer[list[CalEvent], DavProps]):
     def serialize(self, data: list[CalEvent]) -> DavProps:
         """Return the type of the content and the entity tag of the object, computed from its rows as they are
         stored (see DavTag), and the schedule tag of a scheduling object, one with an organizer and attendees (RFC 6638
-        sections 3.1 and 3.2.10)."""
+        sections 3.1 and 3.2.10), which its entity tag carries (see DavTag.scheduling_object_tag)."""
         rows: list[dict[str, Any]] = [self._stored_form(event) for event in data]
         properties: dict[DavName, DavPropValue] = {
             DAV_GETCONTENTTYPE: DavText(value=DAV_CALENDAR_CONTENT_TYPE),
@@ -37,6 +37,7 @@ class CalEventsSerializerDavProps(Serializer[list[CalEvent], DavProps]):
         }
         if any(event.organizer is not None and event.attendees for event in data):
             properties[CALDAV_SCHEDULE_TAG] = DavText(value=DavTag.schedule_tag(rows=rows, owner=self._owner))
+            properties[DAV_GETETAG] = DavText(value=DavTag.scheduling_object_tag(rows=rows, owner=self._owner))
         return DavProps(values=properties)
 
     def _stored_form(self, event: CalEvent) -> dict[str, Any]:
