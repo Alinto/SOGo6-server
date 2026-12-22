@@ -166,7 +166,7 @@ class CalendarEventCreateSchema(DatesValidationSchema):
     completed_at = fields.String(load_default=None, allow_none=True)
     force = fields.Boolean(load_default=False, metadata={
         "description": "Book the resources even if they are already booked, when they allow it "
-                       "(error S000634). Never overrides a resource full (S000635)."})
+                       "(error S000646). Never overrides a resource full (S000647)."})
 
 
 class CalendarEventPatchSchema(DatesValidationSchema):
@@ -200,7 +200,7 @@ class CalendarEventPatchSchema(DatesValidationSchema):
     completed_at = fields.String(allow_none=True)
     force = fields.Boolean(load_default=False, metadata={
         "description": "Book the resources even if they are already booked, when they allow it "
-                       "(error S000634). Never overrides a resource full (S000635)."})
+                       "(error S000646). Never overrides a resource full (S000647)."})
 
 
 class AttendanceSchema(Schema):
@@ -223,7 +223,7 @@ class AttendanceSchema(Schema):
     )
     force = fields.Boolean(load_default=False, metadata={
         "description": "Accepting an invitation books the resources invited with it, not booked yet. "
-                       "Book them even if they are already booked, when they allow it (error S000634)."})
+                       "Book them even if they are already booked, when they allow it (error S000646)."})
 
 
 class ResourceConflictSchema(Schema):
@@ -241,7 +241,7 @@ class CalendarEventResponseSchema(ApiBaseResponse):
 
     data = fields.Nested(CalendarEventSchema, allow_none=True)
     conflicts = fields.List(fields.Nested(ResourceConflictSchema), metadata={
-        "description": "Only with errors S000634 (resource already booked, forceable) and S000635 "
+        "description": "Only with errors S000646 (resource already booked, forceable) and S000647 "
                        "(resource full, not forceable): the bookings in the way. Nothing was saved."})
 
 

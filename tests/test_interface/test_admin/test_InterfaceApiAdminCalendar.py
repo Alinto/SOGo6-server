@@ -74,7 +74,7 @@ def test_unknown_resource(user_sources):
     inter = _build_interface()
     user_sources.find_resources_by_uid.return_value = {}
     response, status = inter.remove_resource_from_event("acme.org", "room9", "key-evt")
-    assert (response["error_code"], status) == ("S000637", 404)
+    assert (response["error_code"], status) == ("S000649", 404)
     inter.module.admin_remove_resource.assert_not_called()
 
 

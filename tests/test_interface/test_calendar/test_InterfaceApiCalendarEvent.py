@@ -445,7 +445,7 @@ def test_accepting_with_a_busy_resource_returns_conflicts_and_sends_no_reply():
     inter = _resource_interface(module)
     with patch.object(inter, "_send_imip") as send:
         response, status = inter.set_attendance_status("evt-key", {"status": "accepted", "sequence": 0})
-    assert (response["error_code"], status) == ("S000634", 409)
+    assert (response["error_code"], status) == ("S000646", 409)
     assert response["conflicts"] == []
     send.assert_not_called()
 
