@@ -5,7 +5,6 @@ from email.message import Message
 from socket import timeout as sock_timeout, gaierror
 from ssl import SSLError
 import base64
-from logging import WARNING
 
 from app.manager.outgoing.ClientOutgoing import ClientOutgoing
 from app.utils.exceptions import BugException, RequestException
@@ -60,8 +59,8 @@ class ClientSmtp(ClientOutgoing):
                 raise BugException(f"Unknown encryption given: {self.encryption}")
 
             if self.connection:
-                if logger_mail_outgoing.level < WARNING:
-                    self.connection.set_debuglevel(1) #Add smtplib log only if the logger is below warning
+                # No smtplib set_debuglevel: it writes AUTH (password in base64) and whole messages to stderr,
+                # outside logging. Never tie it to a logger level.
                 self.connection.ehlo()
                 logger_mail_outgoing.info(self.connection.esmtp_features)
 

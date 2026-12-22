@@ -7,7 +7,6 @@ from email import message_from_bytes
 from email.message import EmailMessage
 from email import policy
 import imaplib
-from logging import WARNING
 import re
 import time
 from socket import timeout as sock_timeout, gaierror
@@ -27,11 +26,9 @@ _EXCLUDED_SYSTEM_TAGS: frozenset[str] = frozenset(
     flag.lower() for flag in ('\\Deleted', '\\Draft', '\\Flagged', '\\Seen', '\\Answered')
 )
 
-# Maximum debug output from imaplib
-if logger_imap.level < WARNING:
-    imaplib.Debug = 4  # type: ignore[attr-defined]
-else:
-    imaplib.Debug = 0 # type: ignore[attr-defined]
+# imaplib protocol dump stays off: it writes to stderr, outside logging (no format, no uid),
+# and holds every command and answer of every user. Never tie it to a logger level.
+imaplib.Debug = 0  # type: ignore[attr-defined]
 
 P = ParamSpec("P")
 R = TypeVar("R")

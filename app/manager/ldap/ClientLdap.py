@@ -3,7 +3,6 @@ from typing import TYPE_CHECKING, Any, Generator
 
 import base64
 from datetime import datetime
-from logging import WARNING
 import ldap #Warning! pylint and mypy are disabled on this lib as it's build on a C library; Therefore they are lost on liting.
 import ldap.dn
 import ldap.filter
@@ -235,17 +234,12 @@ class ClientLdap(ClientUserSource):
         """
         Connect to the ldap server
         """
-        # Possible values for trace_level are 0 for no logging, 1 for only logging the method calls with arguments,
-        # 2 for logging the method calls with arguments and the complete results
-        # and 9 for also logging the traceback of method calls.
-        trace_level = 0
-        if logger_ldap.level < WARNING:
-            trace_level = 2
-
         uri_with_scheme = build_ldap_uri(self.host, self.port, self.enc)
 
         try:
-            self.ldap_conn = ldap.initialize(uri_with_scheme, trace_level=trace_level)
+            # python-ldap trace stays off (trace_level=0): any other level writes every call with its
+            # arguments, bind passwords included, to stdout, outside logging. Never tie it to a logger level.
+            self.ldap_conn = ldap.initialize(uri_with_scheme, trace_level=0)
             # Not sur if mandatory. I don't know if some sogo users stiil used ldap2 version
             self.ldap_conn.protocol_version = ldap.VERSION3
 

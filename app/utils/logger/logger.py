@@ -42,8 +42,9 @@ _log_domain: ContextVar[str] = ContextVar("sogo_log_domain", default=NO_CONTEXT)
 # Levels of the trace of the current user, None if it is not traced
 _trace_levels: ContextVar[dict[str, int] | None] = ContextVar("sogo_trace_levels", default=None)
 
-# Traces of the process, by uid. Replaced as a whole by set_traces
-_traces: dict[str, LogTrace] = {}
+# Traces of the process, by uid. set_traces swaps in a new dict (one assignment) so a thread never reads a half-built one
+class _Traces:
+    by_uid: dict[str, LogTrace] = {}
 
 
 class SogoLogger(Logger):
@@ -121,8 +122,7 @@ def set_traces(traces: dict[str, LogTrace]) -> None:
     :param traces: uid -> trace
     :type traces: dict[str, LogTrace]
     """
-    _traces.clear()
-    _traces.update(traces)
+    _Traces.by_uid = dict(traces)
 
 
 def set_log_context(uid: str, domain: str = "") -> None:
@@ -136,7 +136,7 @@ def set_log_context(uid: str, domain: str = "") -> None:
     """
     _log_uid.set(uid or NO_CONTEXT)
     _log_domain.set(domain or NO_CONTEXT)
-    trace = _traces.get(uid) if uid else None
+    trace = _Traces.by_uid.get(uid) if uid else None
     if trace is not None and trace.expires_at <= datetime.now(timezone.utc):
         trace = None
     _trace_levels.set(trace.levels if trace is not None else None)
