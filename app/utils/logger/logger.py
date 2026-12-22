@@ -93,8 +93,13 @@ logger_calendar = getLogger(f"{LOG_PREFIX}.calendar")
 logger_agent = getLogger(f"{LOG_PREFIX}.agent")
 logger_contact = getLogger(f"{LOG_PREFIX}.contact")
 logger_ldap = getLogger(f"{LOG_PREFIX}.ldap")
-logger_mfa = getLogger(f"{LOG_PREFIX}.mfa") #Audit log of MFA events. Never log a code, a secret or a password
+logger_mfa = getLogger(f"{LOG_PREFIX}.mfa") #MFA debug and errors. Audit events go to logger_audit
 setLoggerClass(Logger)
+
+# Audit log: debug settings changes, MFA events. Not in LOGGERS, so the debug settings can never lower it:
+# always written at INFO and above. Never log a code, a secret or a password
+logger_audit = getLogger(f"{LOG_PREFIX}.audit")
+logger_audit.setLevel(INFO)
 
 # SOGo loggers by the short name used in the debug settings
 LOGGERS: dict[str, Logger] = {"general": logger}

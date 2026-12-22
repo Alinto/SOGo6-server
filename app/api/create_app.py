@@ -187,6 +187,9 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
             g.mfa_voucher_invalid = mfa_voucher_invalid
         elif kind == cs.API_ADMIN:
             g.admin = admin
+            if admin is not None and admin.authenticated:
+                #Admin actions show in the logs as uid=admin:<uid>, apart from users of the same uid
+                set_log_context(f"admin:{admin.uid}")
         return None
 
     if kind == cs.API_BASIC:

@@ -6,7 +6,8 @@ from marshmallow.exceptions import ValidationError
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.exceptions import RequestException, BugException
-from app.utils.logger.logger import logger
+from app.config.settings.DebugSettings import describe_debug_change
+from app.utils.logger.logger import logger_audit
 from app.utils import errors as err
 
 if TYPE_CHECKING:
@@ -79,8 +80,9 @@ class InterfaceApiAdminConfig:
             _, ret_values = self.module.update_debug_settings(new_param)
         except ValidationError as ex:
             return create_api_base_response(ex.messages, err.ERROR_VALIDATION_ERROR)
-        #Warning so it is written whatever the levels
-        logger.warning("Debug settings changed by admin %s: %s", admin_uid, new_param)
+        #Audit logger: the debug settings cannot lower it
+        logger_audit.info("event=debug_settings_changed admin=%s changes=%s", admin_uid,
+                          describe_debug_change(new_param, ret_values))
         return create_api_base_response(ret_values)
 
     def get_all_setting_domain_default(self) -> tuple[dict, int]:

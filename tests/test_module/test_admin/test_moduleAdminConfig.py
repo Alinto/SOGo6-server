@@ -736,8 +736,74 @@ def test_update_debug_settings_removes_and_purges_traces(monkeypatch):
     assert list(result["DEBUG_TRACES"]) == ["kept"]
 
 
+def _hours_ahead(value: str) -> float:
+    from datetime import datetime, timezone
+    return (datetime.fromisoformat(value) - datetime.now(timezone.utc)).total_seconds() / 3600
+
+
+def test_update_debug_settings_level_change_sets_expiry(monkeypatch):
+    """A level changed without expiry date lasts 24 h; no expiry is kept once all levels are WARNING or above."""
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [({},)]
+
+    _, result = module.update_debug_settings({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG"}})
+    assert 23.9 < _hours_ahead(result["DEBUG_LOG_LEVELS"]["SOGO_DBG_LOG_EXPIRES_AT"]) <= 24
+
+    fake_db.select_result = [(result,)]
+    _, result = module.update_debug_settings({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "WARNING"}})
+    assert "SOGO_DBG_LOG_EXPIRES_AT" not in result["DEBUG_LOG_LEVELS"]
+
+
+def test_update_debug_settings_ended_levels_back_to_warning(monkeypatch):
+    """Stored levels whose expiry passed go back to WARNING at the next change."""
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", "SOGO_DBG_LOG_IMAP": "ERROR",
+                                                    "SOGO_DBG_LOG_EXPIRES_AT": "2020-01-01T00:00:00+00:00"}},)]
+
+    _, result = module.update_debug_settings({"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_REASON": "ticket 42"}}})
+
+    assert result["DEBUG_LOG_LEVELS"]["SOGO_DBG_LOG_SQL"] == "WARNING"
+    assert result["DEBUG_LOG_LEVELS"]["SOGO_DBG_LOG_IMAP"] == "ERROR"
+    assert "SOGO_DBG_LOG_EXPIRES_AT" not in result["DEBUG_LOG_LEVELS"]
+    assert result["DEBUG_TRACES"]["jdoe"]["SOGO_DBG_TRACE_REASON"] == "ticket 42"
+
+
+def test_update_debug_settings_max_hours(monkeypatch):
+    """SOGO_P_DEBUG_MAX_HOURS caps the default expiry and the stored ones."""
+    from app.config.settings.ProcessSetting import process_config
+    monkeypatch.setattr(process_config, "SOGO_P_DEBUG_MAX_HOURS", 2)
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [({"DEBUG_TRACES": {"old": {"SOGO_DBG_TRACE_UID": "old",
+                                                        "SOGO_DBG_TRACE_EXPIRES_AT": "2999-01-01T00:00:00+00:00"}}},)]
+
+    _, result = module.update_debug_settings({"DEBUG_TRACES": {"jdoe": {}},
+                                              "DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG"}})
+
+    assert _hours_ahead(result["DEBUG_TRACES"]["jdoe"]["SOGO_DBG_TRACE_EXPIRES_AT"]) <= 2
+    assert _hours_ahead(result["DEBUG_TRACES"]["old"]["SOGO_DBG_TRACE_EXPIRES_AT"]) <= 2
+    assert _hours_ahead(result["DEBUG_LOG_LEVELS"]["SOGO_DBG_LOG_EXPIRES_AT"]) <= 2
+
+
+def test_get_debug_settings_hides_ended(monkeypatch):
+    """GET shows the settings in force: ended traces removed, ended levels back to WARNING."""
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [({
+        "DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", "SOGO_DBG_LOG_EXPIRES_AT": "2020-01-01T00:00:00+00:00"},
+        "DEBUG_TRACES": {"old": {"SOGO_DBG_TRACE_UID": "old", "SOGO_DBG_TRACE_EXPIRES_AT": "2020-01-01T00:00:00+00:00"}},
+    },)]
+
+    result = module.get_debug_settings()
+
+    assert result == {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "WARNING"}, "DEBUG_TRACES": {}}
+
+
 @pytest.mark.parametrize("patch_data", [
     {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_IMAP": "VERBOSE"}},
+    {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_IMAP": "DEBUG", "SOGO_DBG_LOG_EXPIRES_AT": "2020-01-01T00:00:00+00:00"}},
+    {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_IMAP": "DEBUG", "SOGO_DBG_LOG_EXPIRES_AT": "2999-01-01T00:00:00+00:00"}},
+    {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_EXPIRES_AT": "2999-01-01T00:00:00+00:00"}}},
+    {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_EXPIRES_AT": "2020-01-01T00:00:00+00:00"}}},
+    {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_REASON": "x" * 501}}},
     {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_LOGGERS": ["unknown"]}}},
     {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_EXPIRES_AT": "tomorrow"}}},
     {"DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_EXPIRES_AT": "2999-01-01T00:00:00"}}},
@@ -1139,3 +1205,16 @@ def test_get_domain_settings_selects_the_columns_by_name(monkeypatch):
     module.get_one_domain_setting(DOMAIN_ID)
     assert fake_db.select_calls[0]["table"] is tbl.TABLE_DOMAIN
     assert fake_db.select_calls[0]["columns"] == tbl.TABLE_DOMAIN.columns
+
+
+@pytest.mark.parametrize("current", [None, {}, {"DEBUG_TRACES": {}}])
+def test_update_debug_settings_empty_trace_uses_defaults(monkeypatch, current):
+    """{"jdoe": {}} creates a trace with the defaults, although merge patch drops empty objects."""
+    module, fake_db = _make_module(monkeypatch)
+    fake_db.select_result = [(current,)]
+
+    _, result = module.update_debug_settings({"DEBUG_TRACES": {"jdoe": {}}})
+
+    trace = result["DEBUG_TRACES"]["jdoe"]
+    assert (trace["SOGO_DBG_TRACE_UID"], trace["SOGO_DBG_TRACE_LOGGERS"]) == ("jdoe", [])
+    assert 23.9 < _hours_ahead(trace["SOGO_DBG_TRACE_EXPIRES_AT"]) <= 24

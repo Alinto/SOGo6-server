@@ -198,12 +198,15 @@ class ModuleAdminConfig:
 
     def get_debug_settings(self) -> dict:
         """
-        Return the debug settings (logger levels and traced users) or an empty dict if there is not
+        Return the debug settings in force (logger levels and traced users) or an empty dict if there is not.
+        Ended levels and traces are shown as they apply: levels back to WARNING, traces removed
 
         :return: dict with current debug settings
         :rtype: dict
         """
-        return self._get_setting_from_table_settings([tbl.COL_SETTINGS_DEBUG])[0] or {}
+        settings = self._get_setting_from_table_settings([tbl.COL_SETTINGS_DEBUG])[0] or {}
+        prepare_debug_settings(settings, {})
+        return settings
 
     def get_request_settings(self) -> tuple[dict, dict, dict]:
         """
@@ -346,7 +349,7 @@ class ModuleAdminConfig:
         return ret
 
     def _update_setting_in_table_settings(self, new_param: dict, column: Column, get_schema: Callable,
-                                          prepare: Callable[[dict], None] | None = None) -> tuple[str, dict]:
+                                          prepare: Callable[[dict, dict], None] | None = None) -> tuple[str, dict]:
         """
         new_param is expected to be of JSON merge patch.
         If the subparent allows multiple entrees, it should be a dict key=uid, value=dict of param
@@ -374,8 +377,9 @@ class ModuleAdminConfig:
         :type new_param: dict
         :param new_param: column name of the settings (either system or domain_default)
         :type new_param: str
-        :param prepare: Function changing in place the merged settings before their validation, if any
-        :type prepare: Callable[[dict], None] | None
+        :param prepare: Function changing in place the merged settings before their validation, if any. Gets the
+                        merged settings and a copy of the patch
+        :type prepare: Callable[[dict, dict], None] | None
         :return: True if everything was ok, False with a string that explains the problem
         :rtype: tuple[bool, str]
 
@@ -404,7 +408,7 @@ class ModuleAdminConfig:
             clean_param: dict = {}
             merge_patch(new_param, clean_param)
             if prepare is not None:
-                prepare(clean_param)
+                prepare(clean_param, deepcopy(new_param))
             values = check_data_for_sogo_schemas(clean_param, get_schema)
             values_by_column: dict[str, dict] = {tbl.COL_SETTINGS_SYSTEM.name: {},
                                                  tbl.COL_SETTINGS_DOMAIN_DEFAULT.name: {},
@@ -428,7 +432,7 @@ class ModuleAdminConfig:
             current_settings: dict = result[0][0] or {}
             merge_patch(new_param, current_settings)
             if prepare is not None:
-                prepare(current_settings)
+                prepare(current_settings, deepcopy(new_param))
 
             values = check_data_for_sogo_schemas(current_settings, get_schema)
 
@@ -473,6 +477,7 @@ class ModuleAdminConfig:
     def update_debug_settings(self, new_param: dict) -> tuple[str, dict]:
         """
         Method to update/insert the debug settings (logger levels and traced users).
+        A level changed without SOGO_DBG_LOG_EXPIRES_AT lasts 24 h, ended levels go back to WARNING.
         A trace is keyed by the uid of the user, null removes it. Expired traces are removed.
         Workers apply the new settings at their next request.
 

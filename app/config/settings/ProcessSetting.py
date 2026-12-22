@@ -133,6 +133,11 @@ class ProcessSetting(FlaskConfig):
     SOGO_P_MFA_RL_IP_MAX: int = Field(200, ge=10)
     SOGO_P_MFA_RL_IP_WINDOW: int = Field(300, ge=60, le=3600)
 
+    # --- Debug ---
+    # Longest time, in hours, debug levels below WARNING or a user trace can last (debug settings).
+    # Debug logs can hold private data: they always end.
+    SOGO_P_DEBUG_MAX_HOURS: int = Field(168, ge=1)
+
     # Agent (Celery) — broker and result backend reuse SOGO_P_REDIS_URL. Only the
     # process-wide settings are exposed here. Per-job settings (soft / hard timeout,
     # retry policy) belong to each JobRequest and are set at job definition time.

@@ -6,10 +6,11 @@ from logging import DEBUG, INFO, WARNING, Handler, LogRecord, getLogger
 
 import pytest
 
-from app.config.settings.DebugSettings import (_AppliedDebugSettings, apply_debug_settings,
-                                               get_all_debug_schemas, level_setting_name, DebugLogLevelSettings)
+from app.config.settings.DebugSettings import (LEVELS_EXPIRES_AT, _AppliedDebugSettings, apply_debug_settings,
+                                               describe_debug_change, get_all_debug_schemas, level_setting_name,
+                                               DebugLogLevelSettings)
 from app.utils.logger.logger import (LOGGERS, NO_CONTEXT, LogTrace, SogoLogger, clear_log_context, logger_imap,
-                                     logger_sql, set_log_context, set_logger_levels, set_traces)
+                                     logger_audit, logger_sql, set_log_context, set_logger_levels, set_traces)
 
 IN_A_DAY = datetime.now(timezone.utc) + timedelta(days=1)
 
@@ -31,6 +32,7 @@ def reset_loggers():
     set_traces({})
     clear_log_context()
     _AppliedDebugSettings.settings = None
+    _AppliedDebugSettings.levels_expire_at = None
 
 
 def test_sogo_loggers_have_sogo_class_others_not():
@@ -40,7 +42,7 @@ def test_sogo_loggers_have_sogo_class_others_not():
 
 def test_every_logger_has_a_level_setting():
     fields = set(DebugLogLevelSettings().fields)
-    assert {level_setting_name(name) for name in LOGGERS} == fields
+    assert {level_setting_name(name) for name in LOGGERS} | {LEVELS_EXPIRES_AT} == fields
 
 
 def test_default_level_is_warning():
@@ -94,7 +96,7 @@ def test_records_carry_uid_and_domain():
 
 def test_apply_debug_settings_levels_and_traces():
     apply_debug_settings({
-        "DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "INFO"},
+        "DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "INFO", LEVELS_EXPIRES_AT: IN_A_DAY.isoformat()},
         "DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_LOGGERS": ["imap"], "SOGO_DBG_TRACE_LEVEL": "DEBUG",
                                   "SOGO_DBG_TRACE_EXPIRES_AT": IN_A_DAY.isoformat()}},
     })
@@ -119,11 +121,11 @@ def test_apply_debug_settings_skips_invalid_trace():
 
 
 def test_apply_debug_settings_only_when_changed():
-    settings = {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG"}}
+    settings = {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", LEVELS_EXPIRES_AT: IN_A_DAY.isoformat()}}
     apply_debug_settings(settings)
     #Changed by hand: not applied again while the settings are the same
     set_logger_levels({})
-    apply_debug_settings({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG"}})
+    apply_debug_settings({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", LEVELS_EXPIRES_AT: IN_A_DAY.isoformat()}})
     assert not logger_sql.isEnabledFor(DEBUG)
 
     apply_debug_settings({})
@@ -136,3 +138,45 @@ def test_debug_schemas_load_defaults():
     trace = trace_schema.load({"SOGO_DBG_TRACE_UID": "jdoe"})
     expires_at = datetime.fromisoformat(trace["SOGO_DBG_TRACE_EXPIRES_AT"])
     assert timedelta(hours=23) < expires_at - datetime.now(timezone.utc) <= timedelta(hours=24)
+
+
+class _Later(datetime):
+    """datetime whose now() is two days ahead"""
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + timedelta(days=2)
+
+
+def test_apply_debug_settings_levels_without_expiry_stay_at_warning():
+    apply_debug_settings({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", "SOGO_DBG_LOG_IMAP": "ERROR"}})
+    assert not logger_sql.isEnabledFor(INFO)
+    assert logger_sql.isEnabledFor(WARNING)
+    assert not logger_imap.isEnabledFor(WARNING) #ERROR is above WARNING: no expiry needed
+
+
+def test_apply_debug_settings_levels_end_without_settings_change(monkeypatch):
+    settings = {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", LEVELS_EXPIRES_AT: IN_A_DAY.isoformat()}}
+    apply_debug_settings(settings)
+    assert logger_sql.isEnabledFor(DEBUG)
+
+    monkeypatch.setattr("app.config.settings.DebugSettings.datetime", _Later)
+    apply_debug_settings(settings)
+    assert not logger_sql.isEnabledFor(INFO)
+    assert _AppliedDebugSettings.levels_expire_at is None
+
+
+def test_audit_logger_not_lowered_by_debug_settings():
+    apply_debug_settings({"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_GENERAL": "CRITICAL", "SOGO_DBG_LOG_MFA": "CRITICAL"}})
+    assert "audit" not in LOGGERS
+    assert logger_audit.isEnabledFor(INFO)
+
+
+def test_describe_debug_change():
+    values = {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", "SOGO_DBG_LOG_IMAP": "WARNING",
+                                   LEVELS_EXPIRES_AT: "2030-01-01T00:00:00+00:00"},
+              "DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_REASON": "ticket 42"}}}
+    patch = {"DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "debug"}, "DEBUG_TRACES": {"jdoe": {}, "asmith": None}}
+    assert describe_debug_change(patch, values) == {
+        "DEBUG_LOG_LEVELS": {"SOGO_DBG_LOG_SQL": "DEBUG", LEVELS_EXPIRES_AT: "2030-01-01T00:00:00+00:00"},
+        "DEBUG_TRACES": {"jdoe": {"SOGO_DBG_TRACE_REASON": "ticket 42"}, "asmith": None},
+    }
