@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless Thunderbird driven from the standard input, for test_dav_calendar.sh.
+"""Headless Thunderbird driven from the standard input, for test_dav.sh.
 
 One command per line, answered by "OK <n>" followed by n lines, or by "ERROR <message>":
 

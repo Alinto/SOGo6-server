@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# SOGo 6 DAV server - functional test script for the calendars
+# SOGo 6 DAV server - functional test script for the calendars and the address books
 #
 # Usage:
-#   ./test_dav_calendar.sh [OPTIONS] [base_url] [dav_url] [username] [password] [other_username]
+#   ./test_dav.sh [OPTIONS] [base_url] [dav_url] [username] [password] [other_username]
 #
 # Defaults: http://localhost:5000/api/user/v1   http://localhost:5001   sogo-tests1@example.org   sogo
 #           sogo-tests2@example.org
@@ -13,8 +13,9 @@ trap '' PIPE
 usage() {
     cat <<EOF
 Usage: $(basename "$0") [OPTIONS] [base_url] [dav_url] [username] [password] [other_username] [directory_only] [other_alias]
+       [third_username]
 
-Functional tests for the calendars of the SOGo 6 DAV server.
+Functional tests for the calendars and the address books of the SOGo 6 DAV server.
 
 The events are written with the REST API, then read in three ways, each one compared with the same
 expected lines, written by hand from what the event means and not from what a reader answers:
@@ -45,6 +46,8 @@ POSITIONAL ARGUMENTS:
   other_alias     A secondary address of other_username, another value of the first mail field of US_MAIL
                   (free/busy; default: dude2@example.org, its second mail in the LDAP of the devcontainer, added by
                   ldapmodify through docker exec)
+  third_username  A third account, with the same password, invited with the user (interoperability; default:
+                  sogo-tests3@example.org)
 
 Thunderbird is started headless on a temporary profile, removed at the end. Its checks are skipped when it is
 not installed; THUNDERBIRD names its binary when it is not in a usual place.
@@ -87,6 +90,12 @@ TEST COVERAGE:
   P   New time proposed (iTIP COUNTER): proposed in its copy as Apple Calendar writes it, read by the organizer and
       mailed to it, withdrawn; to an organizer over DAV, read in its object with its schedule tag unchanged, kept when
       written back without it, declined and accepted over REST; one occurrence of a series proposed by Apple Calendar
+  I   Interoperability, the writes of Apple Calendar, Outlook and Thunderbird met in use: the answers of the other
+      attendees kept, the entity tag carrying the schedule tag, an invitation answered by its creation, an answer
+      rewriting the time zone and the RSVP, an attendee dropped by Outlook, one CANCEL for the attendee taken off, an
+      occurrence answered apart kept, a series moved with its occurrences, a series and its occurrence answered by
+      Apple, the outbox, a link and an organizer written twice, the link shown as URL to Apple, the alarm Apple writes
+      to have none, an alert after the start of an occurrence running
   C   Address books (CardDAV): discovery, a contact of Apple Contacts written and read in vCard 3.0 and 4.0 with its
       groups and labels, kept by the web interface, groups, refused writes, search, properties, shared address books,
       directories, the clients of Apple (single address book of macOS, alias), deletion
@@ -132,6 +141,7 @@ PASS="${4:-$DEFAULT_PASSWORD}"
 OTHER="${5:-$DEFAULT_OTHER_LOGIN}"
 DIRECTORY_ONLY="${6:-sogo-tests-super@example.org}"
 OTHER_ALIAS="${7:-dude2@example.org}"
+THIRD="${8:-sogo-tests3@example.org}"
 
 # Same fixed year as test_api_calendar.sh: June 1st is a Monday. A listing is limited to 45 days.
 FIXTURE_YEAR=2037
@@ -2335,7 +2345,7 @@ done
 # -- 20. FREE/BUSY -------------------------------------------------------------
 
 step "53. Free/busy - scheduling collections"
-info "The principal gives the scheduling outbox and inbox while the server sends the invitations of the user (RFC 6638 sections 2.1 and 2.2): Thunderbird asks the busy time of the attendees only then. They are found by the principal, not listed in the home."
+info "The principal gives the scheduling outbox and inbox while the server sends the invitations of the user (RFC 6638 sections 2.1 and 2.2): Thunderbird asks the busy time of the attendees only then. They are found by the principal; the home lists the outbox, where the Apple clients look for it, not the inbox."
 
 OUTBOX="${HOME_PATH}outbox/"
 INBOX="${HOME_PATH}inbox/"
@@ -2390,7 +2400,7 @@ check_code "PROPFIND Depth 1 of the inbox" "$CODE" "207"
 check_equal "members of the inbox" "$(hrefs)" "$INBOX"
 CODE=$(propfind "$HOME_PATH" 1 D:resourcetype)
 check_code "PROPFIND Depth 1 of the home" "$CODE" "207"
-check_not_contains "home" "$(hrefs)" "$OUTBOX"
+check_contains "home" "$(hrefs)" "$OUTBOX"
 check_not_contains "home" "$(hrefs)" "$INBOX"
 check_contains "home" "$(hrefs)" "$CAL_PATH"
 
@@ -3661,6 +3671,416 @@ check_lines "proposals read by the organizer, by occurrence" "$(body | jq -r --a
 2036-06-16T08:00 none"
 CODE=$(req -X DELETE "$BASE/events/$PROPOSED_SERIES_KEY" -H "$H_OTHER")
 check_code "DELETE /events of the series by the organizer" "$CODE" "200"
+
+
+# -- I. INTEROPERABILITY RUN (APPLE CALENDAR, OUTLOOK, THUNDERBIRD) ----------------
+
+TB_UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:153.0) Gecko/20100101 Thunderbird/153.9.0"
+OUTLOOK_UA="CalDavSynchronizer/4.4.0"
+CODE=$(req -X POST "$BASE/auth/login" -H "$H_JSON" -d "{\"username\":\"$THIRD\",\"password\":\"$PASS\"}")
+check_code "POST /auth/login of $THIRD" "$CODE" "200"
+H_THIRD="Authorization: Bearer $(extract '.data.jwt_token')"
+CODE=$(req "$BASE/calendars" -H "$H_THIRD")
+THIRD_CAL=$(extract '[.data.calendars[] | select(.is_default)][0].key')
+# The key of an event of a calendar, by its title. Arguments: authorization header, calendar key, title, range start
+# and end (45 days at most).
+event_key() {
+    req "$BASE/calendars/$2/events?start_date_time=$4&end_date_time=$5" -H "$1" > /dev/null
+    extract "[.data.events[] | select(.title == \"$3\")][0].key"
+}
+# Answers an event over REST and prints the HTTP code. Arguments: authorization header, key, status, RECURRENCE-ID.
+answer_as() {
+    local sequence
+    req "$BASE/events/$2" -H "$1" > /dev/null
+    sequence=$(extract '.data.sequence')
+    req -X POST "$BASE/events/$2/attendance" -H "$H_JSON" -H "$1" \
+        -d "{\"status\": \"$3\", \"sequence\": ${sequence:-0}${4:+, \"recurrence_id\": \"$4\"}}"
+}
+# $OTHER invites the user and $THIRD. Arguments: title, start, end.
+invite_two() {
+    CODE=$(req -X POST "$BASE/calendars/$OTHER_CAL/events" -H "$H_JSON" -H "$H_OTHER" -d "{\"title\": \"$1\", \"date_start\": \"$2\", \"date_end\": \"$3\", \"timezone\": \"Europe/Paris\", \"attendees\": [{\"email\": \"$USER\"}, {\"email\": \"$THIRD\"}]}")
+    check_code "POST /events $1, organized by $OTHER for the user and $THIRD" "$CODE" "201"
+    INVITED_KEY=$(extract '.data.key'); INVITED_UID=$(extract '.data.uid')
+}
+# The answer of an attendee in the object just read over DAV, by component: one PARTSTAT per line. Argument: address.
+partstats() {
+    unfold < "$TMPFILE" | grep "^ATTENDEE.*mailto:$1" | sed -e 's/.*PARTSTAT=\([A-Z-]*\).*/\1/'
+}
+
+
+step "I1. Interop - the answers of the other attendees, kept on the copy of an attendee"
+info "The client of the user writes its copy read before $THIRD answered, its own answer changed and without condition, as Thunderbird writes after a 412: the answer of $THIRD stays (RFC 6638 section 3.2.10.1), the one of the user is taken."
+
+invite_two "Two attendees $RUN" "2036-09-01T08:00:00Z" "2036-09-01T09:00:00Z"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+check_code "GET of the copy of the user" "$CODE" "200"
+unfold < "$TMPFILE" | sed "/mailto:$USER/s/PARTSTAT=NEEDS-ACTION/PARTSTAT=ACCEPTED/" > "$WORKDIR/stale.ics"
+THIRD_COPY=$(event_key "$H_THIRD" "$THIRD_CAL" "Two attendees $RUN" 2036-08-25T00:00:00Z 2036-09-08T00:00:00Z)
+check_code "POST /events/attendance of $THIRD" "$(answer_as "$H_THIRD" "$THIRD_COPY" accepted)" "200"
+CODE=$(put_file "$COPY" "$WORKDIR/stale.ics")
+check_code "PUT of the copy read before the answer of $THIRD" "$CODE" "204"
+check_equal "answer of the user read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "accepted"
+check_equal "answer of $THIRD kept" "$(status_of "$INVITED_KEY" "$THIRD")" "accepted"
+CODE=$(dav GET "$COPY")
+check_equal "answer of $THIRD in the copy of the user" "$(partstats "$THIRD")" "ACCEPTED"
+
+
+step "I2. Interop - the entity tag of a scheduling object carries its schedule tag"
+info "Outlook writes on the entity tag it read: an answer of an attendee changes it, never the schedule tag it starts with. An If-Match naming a version of the same schedule is read as an If-Schedule-Tag-Match, the answers applied since kept; another schedule is refused (412)."
+
+TAGGED="BEGIN:VEVENT
+UID:tagged-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Tagged $RUN
+DTSTART:20360902T080000Z
+DTEND:20360902T090000Z
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT"
+CODE=$(put "${CAL_PATH}tagged.ics" "$TAGGED")
+check_code "PUT of an event the user organizes" "$CODE" "201"
+CODE=$(dav GET "${CAL_PATH}tagged.ics")
+ETAG=$(header etag); SCHEDULE_TAG=$(header schedule-tag)
+case "$ETAG" in
+    "${SCHEDULE_TAG%\"}-"*) ok "entity tag starting with the schedule tag" ;;
+    *) fail "entity tag starting with the schedule tag - $ETAG, schedule tag $SCHEDULE_TAG" ;;
+esac
+OTHER_COPY=$(event_key "$H_OTHER" "$OTHER_CAL" "Tagged $RUN" 2036-08-25T00:00:00Z 2036-09-08T00:00:00Z)
+check_code "POST /events/attendance of $OTHER" "$(answer_as "$H_OTHER" "$OTHER_COPY" accepted)" "200"
+CODE=$(dav GET "${CAL_PATH}tagged.ics")
+check_equal "schedule tag unchanged by the answer" "$(header schedule-tag)" "$SCHEDULE_TAG"
+[ "$(header etag)" != "$ETAG" ] && ok "entity tag changed by the answer" || fail "entity tag changed by the answer"
+CODE=$(put "${CAL_PATH}tagged.ics" "${TAGGED/SUMMARY:Tagged/SUMMARY:Retagged}" -H "If-Match: $ETAG")
+check_code "PUT on the entity tag read before the answer" "$CODE" "204"
+CODE=$(dav GET "${CAL_PATH}tagged.ics")
+check_contains "title written" "$(unfold < "$TMPFILE" | grep '^SUMMARY')" "Retagged $RUN"
+check_equal "answer of $OTHER kept" "$(partstats "$OTHER")" "ACCEPTED"
+CODE=$(put "${CAL_PATH}tagged.ics" "$TAGGED" -H 'If-Match: "0000-0000"')
+check_code "PUT on the entity tag of another schedule" "$CODE" "412"
+CODE=$(dav DELETE "${CAL_PATH}tagged.ics")
+check_code "DELETE of the event" "$CODE" "204"
+
+
+step "I3. Interop - Thunderbird answering an invitation by creating its copy"
+info "Thunderbird answering the invitation of a mail it has not synchronized creates the event (If-None-Match: *), which the server already delivered: for Thunderbird alone, the creation answers it; another client gets the 412 of RFC 4791 section 5.3.2."
+
+invite "Created answer $RUN" "2036-09-03T08:00:00Z" "2036-09-03T09:00:00Z"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+unfold < "$TMPFILE" | sed "/mailto:$USER/s/PARTSTAT=NEEDS-ACTION/PARTSTAT=TENTATIVE/" > "$WORKDIR/created.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/created.ics" -H "If-None-Match: *")
+check_code "PUT If-None-Match: * of another client" "$CODE" "412"
+CODE=$(put_file "$COPY" "$WORKDIR/created.ics" -H "If-None-Match: *" -A "$TB_UA")
+check_code "PUT If-None-Match: * of Thunderbird" "$CODE" "204"
+check_equal "answer read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "tentative"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events by the organizer" "$CODE" "200"
+
+
+step "I4. Interop - an answer whose client rewrites the time zone and the RSVP"
+info "Thunderbird answering from a mail writes the dates in another time zone and the RSVP of the mail: the same instants and an RSVP are no change of the organizer, the answer is taken."
+
+invite "Rewritten $RUN" "2036-09-04T08:00:00Z" "2036-09-04T09:00:00Z"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+check_contains "dates of the copy in the time zone of the event" "$(unfold < "$TMPFILE" | grep '^DTSTART')" "TZID=Europe/Paris"
+unfold < "$TMPFILE" | sed -e 's/^DTSTART;.*/DTSTART:20360904T080000Z/' -e 's/^DTEND;.*/DTEND:20360904T090000Z/' \
+    -e "/mailto:$USER/s/;RSVP=[A-Z]*//" -e "/mailto:$USER/s/PARTSTAT=NEEDS-ACTION/PARTSTAT=ACCEPTED;RSVP=FALSE/" \
+    > "$WORKDIR/rewritten.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/rewritten.ics" -A "$TB_UA")
+check_code "PUT of the answer in UTC, its RSVP rewritten" "$CODE" "204"
+check_equal "answer read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "accepted"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events by the organizer" "$CODE" "200"
+
+
+step "I5. Interop - Outlook dropping an attendee of its copy"
+info "CalDav Synchronizer writes back the copy of an attendee without the attendees Outlook dropped: they are given back, the answer is taken, nothing is refused."
+
+invite_two "Dropped $RUN" "2036-09-05T08:00:00Z" "2036-09-05T09:00:00Z"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+unfold < "$TMPFILE" | grep -v "^ATTENDEE.*mailto:$THIRD" \
+    | sed "/mailto:$USER/s/PARTSTAT=NEEDS-ACTION/PARTSTAT=ACCEPTED/" > "$WORKDIR/dropped.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/dropped.ics" -A "$OUTLOOK_UA")
+check_code "PUT of the copy without $THIRD, as Outlook writes it" "$CODE" "204"
+check_equal "answer read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "accepted"
+check_equal "$THIRD still invited by the organizer" "$(status_of "$INVITED_KEY" "$THIRD")" "needs-action"
+CODE=$(dav GET "$COPY")
+check_equal "$THIRD still in the copy" "$(partstats "$THIRD")" "NEEDS-ACTION"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events by the organizer" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/events/$(event_key "$H_OTHER" "$OTHER_CAL" "Two attendees $RUN" 2036-08-25T00:00:00Z 2036-09-08T00:00:00Z)" -H "$H_OTHER")
+check_code "DELETE /events of I1 by the organizer" "$CODE" "200"
+
+
+step "I6. Interop - the attendees taken off a series and its occurrence"
+info "The organizer takes $THIRD off a series and its detached occurrence: its copy is removed and it gets one CANCEL holding both components (RFC 6638 section 3.2.1.2), $OTHER none."
+
+REMOVED_SERIES="BEGIN:VEVENT
+UID:removed-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Taken off $RUN
+DTSTART:20360907T080000Z
+DTEND:20360907T090000Z
+RRULE:FREQ=WEEKLY;COUNT=3
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$THIRD
+END:VEVENT
+BEGIN:VEVENT
+UID:removed-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Taken off $RUN
+RECURRENCE-ID:20360914T080000Z
+DTSTART:20360915T080000Z
+DTEND:20360915T090000Z
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$THIRD
+END:VEVENT"
+CODE=$(put "${CAL_PATH}taken-off.ics" "$REMOVED_SERIES")
+check_code "PUT of a series with a detached occurrence, for $OTHER and $THIRD" "$CODE" "201"
+[ -n "$(event_key "$H_THIRD" "$THIRD_CAL" "Taken off $RUN" 2036-09-01T00:00:00Z 2036-10-01T00:00:00Z)" ] \
+    && ok "copy of $THIRD written" || fail "copy of $THIRD written"
+CODE=$(req "$BASE/mailboxes" -H "$H_THIRD")
+MAILBOXES="$CODE"
+[ "$MAILBOXES" = "200" ] && CANCELS_BEFORE=$(mail_count "$H_THIRD" "Cancelled: Taken off $RUN")
+CODE=$(put "${CAL_PATH}taken-off.ics" "$(printf '%s\n' "$REMOVED_SERIES" | grep -v "mailto:$THIRD")")
+check_code "PUT of the series and its occurrence without $THIRD" "$CODE" "204"
+check_equal "copy of $THIRD removed" \
+    "$(event_key "$H_THIRD" "$THIRD_CAL" "Taken off $RUN" 2036-09-01T00:00:00Z 2036-10-01T00:00:00Z)" ""
+[ -n "$(event_key "$H_OTHER" "$OTHER_CAL" "Taken off $RUN" 2036-09-01T00:00:00Z 2036-10-01T00:00:00Z)" ] \
+    && ok "copy of $OTHER kept" || fail "copy of $OTHER kept"
+if [ "$MAILBOXES" = "200" ]; then
+    mail_received "$H_THIRD" "Cancelled: Taken off $RUN" && ok "CANCEL received by $THIRD" \
+        || fail "CANCEL received by $THIRD - no mail 'Cancelled: Taken off $RUN'"
+    sleep 2
+    check_equal "one CANCEL for the series and its occurrence" \
+        "$(( $(mail_count "$H_THIRD" "Cancelled: Taken off $RUN") - CANCELS_BEFORE ))" "1"
+    check_equal "no CANCEL for $OTHER" "$(mail_count "$H_OTHER" "Cancelled: Taken off $RUN")" "0"
+else
+    skip "the CANCEL mailed to $THIRD (no mailbox)"
+fi
+CODE=$(dav DELETE "${CAL_PATH}taken-off.ics")
+check_code "DELETE of the series" "$CODE" "204"
+
+
+step "I7. Interop - an occurrence answered apart, kept from a client that has not read it"
+info "$OTHER answers one occurrence of a series of the user: the server detaches it for its answer alone. The client of the user, which has not read it, writes the series back without it and without EXDATE: the occurrence stays, its answer with it."
+
+APART="BEGIN:VEVENT
+UID:apart-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Answered apart $RUN
+DTSTART:20360921T080000Z
+DTEND:20360921T090000Z
+RRULE:FREQ=WEEKLY;COUNT=3
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT"
+CODE=$(put "${CAL_PATH}apart.ics" "$APART")
+check_code "PUT of a series the user organizes" "$CODE" "201"
+OTHER_COPY=$(event_key "$H_OTHER" "$OTHER_CAL" "Answered apart $RUN" 2036-09-15T00:00:00Z 2036-10-15T00:00:00Z)
+check_code "POST /events/attendance of $OTHER to the second occurrence" \
+    "$(answer_as "$H_OTHER" "$OTHER_COPY" accepted 2036-09-28T08:00:00Z)" "200"
+CODE=$(put "${CAL_PATH}apart.ics" "$APART")
+check_code "PUT of the series read before the answer" "$CODE" "204"
+CODE=$(dav GET "${CAL_PATH}apart.ics")
+check_contains "occurrence answered apart kept" "$(unfold < "$TMPFILE" | grep '^RECURRENCE-ID')" "20360928T080000Z"
+check_equal "answers of $OTHER, by component" "$(partstats "$OTHER" | tr '\n' ' ')" "NEEDS-ACTION ACCEPTED "
+CODE=$(dav DELETE "${CAL_PATH}apart.ics")
+check_code "DELETE of the series" "$CODE" "204"
+
+
+step "I8. Interop - a series moved with its detached occurrences"
+info "Thunderbird moves a series an hour later, its detached occurrences written as read and named at their slots moved as much. The occurrence moved apart keeps its time and its answer; the one detached for an answer alone, sent at the time it had, follows the series, its answer asked again with the ones of the series."
+
+MOVED_SERIES="BEGIN:VEVENT
+UID:moved-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Moved series $RUN
+DTSTART:20361005T080000Z
+DTEND:20361005T090000Z
+RRULE:FREQ=WEEKLY;COUNT=4
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT
+BEGIN:VEVENT
+UID:moved-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Moved series $RUN
+RECURRENCE-ID:20361012T080000Z
+DTSTART:20361013T080000Z
+DTEND:20361013T090000Z
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+END:VEVENT"
+CODE=$(put "${CAL_PATH}moved-series.ics" "$MOVED_SERIES")
+check_code "PUT of a series with an occurrence moved apart" "$CODE" "201"
+OTHER_COPY=$(event_key "$H_OTHER" "$OTHER_CAL" "Moved series $RUN" 2036-10-01T00:00:00Z 2036-11-01T00:00:00Z)
+check_code "POST /events/attendance of $OTHER to the series" "$(answer_as "$H_OTHER" "$OTHER_COPY" accepted)" "200"
+check_code "POST /events/attendance of $OTHER declining the third occurrence" \
+    "$(answer_as "$H_OTHER" "$OTHER_COPY" declined 2036-10-19T08:00:00Z)" "200"
+CODE=$(dav GET "${CAL_PATH}moved-series.ics")
+check_equal "answers of $OTHER, by component" "$(partstats "$OTHER" | tr '\n' ' ')" "ACCEPTED ACCEPTED DECLINED "
+# Thunderbird moves the series an hour later: the occurrences written as read, at their slots moved as much
+unfold < "$TMPFILE" | sed -e 's/^DTSTART:20361005T080000Z/DTSTART:20361005T090000Z/' \
+    -e 's/^DTEND:20361005T090000Z/DTEND:20361005T100000Z/' -e '/^RECURRENCE-ID/s/T080000Z/T090000Z/' \
+    > "$WORKDIR/moved-series.ics"
+CODE=$(put_file "${CAL_PATH}moved-series.ics" "$WORKDIR/moved-series.ics" -A "$TB_UA")
+check_code "PUT of the series an hour later, its occurrences renamed" "$CODE" "204"
+req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2036-10-01T00:00:00Z&end_date_time=2036-11-01T00:00:00Z" \
+    -H "$H_OTHER" > /dev/null
+check_lines "occurrences and answers read by $OTHER" "$(body | jq -r --arg title "Moved series $RUN" \
+    --arg user "$OTHER" '.data.events[] | select(.title == $title)
+    | .date_start[0:16] + " " + ([.attendees[] | select(.email == $user) | .status][0])')" "2036-10-05T09:00 needs-action
+2036-10-13T08:00 accepted
+2036-10-19T09:00 needs-action
+2036-10-26T09:00 needs-action"
+CODE=$(dav DELETE "${CAL_PATH}moved-series.ics")
+check_code "DELETE of the series" "$CODE" "204"
+
+
+step "I9. Interop - Apple Calendar answering a series with an occurrence moved"
+info "Apple Calendar accepts a series whose occurrence the organizer moved, its answer written in every component, each with the DTSTAMP of its answer: no change of the organizer, the series and its occurrence accepted."
+
+invite "Apple series $RUN" "2036-11-02T08:00:00Z" "2036-11-02T09:00:00Z" '"recurrence_rule": {"frequency": "weekly", "count": 3}'
+SERIES_KEY="$INVITED_KEY"
+CODE=$(req -X PATCH "$BASE/events/$SERIES_KEY" -H "$H_JSON" -H "$H_OTHER" \
+    -d '{"recurrence_id": "2036-11-09T08:00:00Z", "date_start": "2036-11-10T08:00:00Z", "date_end": "2036-11-10T09:00:00Z"}')
+check_code "PATCH /events of the second occurrence, moved by the organizer" "$CODE" "200"
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY")
+check_equal "components of the copy" "$(unfold < "$TMPFILE" | grep -c '^BEGIN:VEVENT')" "2"
+unfold < "$TMPFILE" | sed -e "/mailto:$USER/s/PARTSTAT=[A-Z-]*/PARTSTAT=ACCEPTED/" \
+    -e 's/^DTSTAMP:.*/DTSTAMP:20361001T120000Z/' > "$WORKDIR/apple-series.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/apple-series.ics" -H "If-Schedule-Tag-Match: $(header schedule-tag)" -A "$APPLE_UA")
+check_code "PUT of the series and its occurrence accepted" "$CODE" "204"
+req "$BASE/calendars/$OTHER_CAL/events?start_date_time=2036-11-01T00:00:00Z&end_date_time=2036-11-20T00:00:00Z" \
+    -H "$H_OTHER" > /dev/null
+check_lines "answers read by the organizer, by occurrence" "$(body | jq -r --arg title "Apple series $RUN" \
+    --arg user "$USER" '.data.events[] | select(.title == $title)
+    | .date_start[0:16] + " " + ([.attendees[] | select(.email == $user) | .status][0])')" "2036-11-02T08:00 accepted
+2036-11-10T08:00 accepted
+2036-11-16T08:00 accepted"
+CODE=$(req -X DELETE "$BASE/events/$SERIES_KEY" -H "$H_OTHER")
+check_code "DELETE /events of the series by the organizer" "$CODE" "200"
+
+
+step "I10. Interop - the scheduling outbox, found by Apple Calendar"
+info "Apple Calendar asks the busy time of the attendees only to an outbox listed in the home (step 53) which receives VFREEBUSY."
+
+CODE=$(propfind "${HOME_PATH}outbox/" 0 C:supported-calendar-component-set)
+check_code "PROPFIND of the components of the outbox" "$CODE" "207"
+check_equal "components received by the outbox" \
+    "$(xpath "//*[local-name()='supported-calendar-component-set']/*[local-name()='comp']/@name" | tr -d ' ')" \
+    'name="VFREEBUSY"'
+
+
+step "I11. Interop - a link and an organizer written twice"
+info "Thunderbird attaches a web page as an ATTACH and writes the ORGANIZER of an event a second time when it invites someone: the object is taken, its organizer read once, and the link written back as received, a URI never escaped (RFC 5545 section 3.3.13)."
+
+LINK="https://example.org/maps/@45.71,4.76,4018m/data=!3m1?entry=ttu&g_ep=Eg%3D%3D"
+LINKED="BEGIN:VEVENT
+UID:linked-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:Linked $RUN
+DTSTART:20361116T080000Z
+DTEND:20361116T090000Z
+ORGANIZER:mailto:$USER
+ORGANIZER:mailto:$USER
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$OTHER
+ATTACH:$LINK
+END:VEVENT"
+CODE=$(put "${CAL_PATH}linked.ics" "$LINKED" -A "$TB_UA")
+check_code "PUT of an event with its organizer twice and a link" "$CODE" "201"
+CODE=$(dav GET "${CAL_PATH}linked.ics")
+check_equal "organizer read once" "$(unfold < "$TMPFILE" | grep -c '^ORGANIZER')" "1"
+check_equal "link written back unescaped" "$(unfold < "$TMPFILE" | grep '^ATTACH' | sed 's/^ATTACH[^:]*://')" "$LINK"
+
+
+step "I12. Interop - the link of an event shown to Apple Calendar as its URL"
+info "Apple Calendar shows an ATTACH as a file to download and a link in the URL of an event only: it reads the link as the URL, the other clients as an ATTACH. The URL it writes back is the link: its answer changes nothing of the organizer."
+
+CODE=$(dav GET "${CAL_PATH}linked.ics" -A "$APPLE_UA")
+check_equal "link read by Apple Calendar as the URL" "$(unfold < "$TMPFILE" | grep -E '^(URL|ATTACH)')" "URL:$LINK"
+CODE=$(dav DELETE "${CAL_PATH}linked.ics")
+check_code "DELETE of the event" "$CODE" "204"
+invite "Apple link $RUN" "2036-11-17T08:00:00Z" "2036-11-17T09:00:00Z" '"attachments": [{"url": "https://example.org/agenda"}]'
+COPY="$PERSONAL$INVITED_UID.ics"
+CODE=$(dav GET "$COPY" -A "$APPLE_UA")
+check_equal "link of the invitation read by Apple Calendar" "$(unfold < "$TMPFILE" | grep -E '^(URL|ATTACH)')" \
+    "URL:https://example.org/agenda"
+apple_answer "" > "$WORKDIR/apple-link.ics"
+CODE=$(put_file "$COPY" "$WORKDIR/apple-link.ics" -H "If-Schedule-Tag-Match: $(header schedule-tag)" -A "$APPLE_UA")
+check_code "PUT of the answer of Apple Calendar, the link as the URL" "$CODE" "204"
+CODE=$(req "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_equal "link kept by the organizer" "$(extract '.data.attachments[0].url')" "https://example.org/agenda"
+check_equal "no URL for the organizer" "$(extract '.data.url')" ""
+check_equal "answer read by the organizer" "$(status_of "$INVITED_KEY" "$USER")" "tentative"
+CODE=$(req -X DELETE "$BASE/events/$INVITED_KEY" -H "$H_OTHER")
+check_code "DELETE /events by the organizer" "$CODE" "200"
+
+
+step "I13. Interop - the alarm Apple Calendar writes to have none"
+info "Apple Calendar writes an alarm never shown (ACTION:NONE, in 1976) when its default alarm is off: the REST API serves no reminder for it, and keeps it when it writes the reminders of the event."
+
+NONE_ALARM="BEGIN:VEVENT
+UID:none-alarm-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:No alarm $RUN
+DTSTART:20361118T080000Z
+DTEND:20361118T090000Z
+BEGIN:VALARM
+ACTION:NONE
+TRIGGER;VALUE=DATE-TIME:19760401T005545Z
+END:VALARM
+END:VEVENT"
+CODE=$(put "${CAL_PATH}none-alarm.ics" "$NONE_ALARM" -A "$APPLE_UA")
+check_code "PUT of an event with the alarm of Apple Calendar" "$CODE" "201"
+NONE_KEY=$(event_key "$H_AUTH" "$CAL_KEY" "No alarm $RUN" 2036-11-15T00:00:00Z 2036-11-20T00:00:00Z)
+CODE=$(req "$BASE/events/$NONE_KEY" -H "$H_AUTH")
+check_equal "no reminder served by the REST API" "$(body | jq -c '.data.reminders')" "[]"
+CODE=$(req -X PATCH "$BASE/events/$NONE_KEY" -H "$H_JSON" -H "$H_AUTH" \
+    -d '{"reminders": [{"method": "popup", "minutes_before": 10}]}')
+check_code "PATCH /events of its reminders" "$CODE" "200"
+check_equal "reminder written, served alone" "$(body | jq -c '[.data.reminders[] | .method]')" '["popup"]'
+CODE=$(dav GET "${CAL_PATH}none-alarm.ics")
+check_lines "alarms of the object" "$(unfold < "$TMPFILE" | grep -E '^(ACTION|TRIGGER)')" "ACTION:DISPLAY
+TRIGGER:-PT10M
+ACTION:NONE
+TRIGGER;VALUE=DATE-TIME:19760401T005545Z"
+CODE=$(dav DELETE "${CAL_PATH}none-alarm.ics")
+check_code "DELETE of the event" "$CODE" "204"
+
+
+step "I14. Interop - an alert after the start of an occurrence running"
+info "Apple Calendar writes an alert after the start of an event (TRIGGER:PT15M): the occurrence of a series started weeks ago, running now, is reminded until its end, its alert gone off five minutes ago."
+
+AFTER_START=$(python3 -c 'import datetime as d; n = d.datetime.now(d.timezone.utc).replace(second=0, microsecond=0) - d.timedelta(minutes=20, days=14); print(n.strftime("%Y%m%dT%H%M%SZ"), (n + d.timedelta(minutes=30)).strftime("%Y%m%dT%H%M%SZ"))')
+AFTER="BEGIN:VEVENT
+UID:after-start-$CAL_KEY
+DTSTAMP:20360101T000000Z
+SUMMARY:After the start $RUN
+DTSTART:${AFTER_START% *}
+DTEND:${AFTER_START#* }
+RRULE:FREQ=WEEKLY;COUNT=5
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:After the start
+TRIGGER:PT15M
+END:VALARM
+END:VEVENT"
+CODE=$(put "${CAL_PATH}after-start.ics" "$AFTER" -A "$APPLE_UA")
+check_code "PUT of a series started two weeks ago, its alert after the start" "$CODE" "201"
+CODE=$(req "$BASE/reminders?method=popup" -H "$H_AUTH")
+check_code "GET /reminders?method=popup" "$CODE" "200"
+check_equal "occurrence running reminded" \
+    "$(body | jq -r --arg title "After the start $RUN" '[.data.reminders[] | select(.title == $title)] | length')" "1"
+CODE=$(dav DELETE "${CAL_PATH}after-start.ics")
+check_code "DELETE of the series" "$CODE" "204"
 
 
 # -- C. ADDRESS BOOKS (CARDDAV) ------------------------------------------------
