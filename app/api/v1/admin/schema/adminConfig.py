@@ -102,6 +102,7 @@ class AdminConfigDebugGetRetSchema(ApiBaseResponse):
                     "SOGO_DBG_LOG_GENERAL": "WARNING",
                     "SOGO_DBG_LOG_IMAP": "DEBUG",
                     "SOGO_DBG_LOG_SQL": "INFO",
+                    "SOGO_DBG_LOG_EXPIRES_AT": "2026-12-23T10:00:00+00:00",
                 },
                 "DEBUG_TRACES": {
                     "jdoe": {
@@ -109,6 +110,7 @@ class AdminConfigDebugGetRetSchema(ApiBaseResponse):
                         "SOGO_DBG_TRACE_LOGGERS": ["imap", "mailserver"],
                         "SOGO_DBG_TRACE_LEVEL": "DEBUG",
                         "SOGO_DBG_TRACE_EXPIRES_AT": "2026-12-23T10:00:00+00:00",
+                        "SOGO_DBG_TRACE_REASON": "Mails not shown, ticket 42",
                     }
                 }
             }
@@ -126,7 +128,7 @@ class AdminConfigDebugPatchSchema(Schema):
     @classmethod
     def example(cls) -> dict:
         """
-        Example of data for the patch request: imap logs in debug for everyone,
+        Example of data for the patch request: imap logs in debug for everyone for 24 hours,
         all the logs of jdoe in debug for 24 hours, stop the trace of asmith
 
         :return: Example data
