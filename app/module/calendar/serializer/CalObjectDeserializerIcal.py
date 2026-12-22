@@ -278,8 +278,13 @@ class CalObjectDeserializerIcal(CalEventsDeserializer[str]):
             sequence=occurrence.sequence,
             attendees=CalObjectDeserializerIcal._unanswered(series.attendees),
         )
+        # The database keeps in a detached occurrence the EXDATE of its series when it was detached, never served
         return not at_slot.has_revision_changes(
-            dataclasses.replace(occurrence, attendees=CalObjectDeserializerIcal._unanswered(occurrence.attendees))
+            dataclasses.replace(
+                occurrence,
+                recurrence_exceptions=[],
+                attendees=CalObjectDeserializerIcal._unanswered(occurrence.attendees),
+            )
         )
 
     @staticmethod

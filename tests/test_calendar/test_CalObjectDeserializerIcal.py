@@ -279,6 +279,44 @@ def test_update_series_moved_moves_its_occurrences_of_answers():
     assert (occurrence.date_start, occurrence.date_end) == (_at(3, 10), _at(3, 11))
 
 
+# The database keeps in a detached occurrence the EXDATE of its series when it was detached
+INVITATION_WITH_EXDATE = replace(INVITATION, recurrence_exceptions=[_at(2), _at(3)])
+ANSWERED_AFTER_EXDATE = replace(ANSWERED, recurrence_exceptions=[_at(2)])
+
+
+def test_update_series_moved_moves_its_occurrences_of_answers_after_an_exdate():
+    ics = _ics(
+        _component(
+            "VEVENT",
+            "series@example.org",
+            _RRULE,
+            "ORGANIZER:mailto:alice@example.org",
+            "EXDATE:20261202T100000Z",
+            start=_at(1, 10),
+        ),
+        _component(
+            "VEVENT",
+            "series@example.org",
+            "RECURRENCE-ID:20261203T100000Z",
+            "ORGANIZER:mailto:alice@example.org",
+            "ATTENDEE;PARTSTAT=DECLINED:mailto:bob@example.org",
+            start=_at(3),
+        ),
+    )
+    _, occurrence = _deserializer().deserialize_with_update([INVITATION_WITH_EXDATE, ANSWERED_AFTER_EXDATE], ics)
+    assert (occurrence.date_start, occurrence.date_end) == (_at(3, 10), _at(3, 11))
+
+
+def test_update_keeps_an_occurrence_of_answers_not_read_after_an_exdate():
+    ics = _ics(
+        _component(
+            "VEVENT", "series@example.org", _RRULE, "ORGANIZER:mailto:alice@example.org", "EXDATE:20261202T090000Z"
+        )
+    )
+    components = _deserializer().deserialize_with_update([INVITATION_WITH_EXDATE, ANSWERED_AFTER_EXDATE], ics)
+    assert [component.key for component in components[1:]] == ["k-answered"]
+
+
 def test_update_removes_an_occurrence_of_answers_excluded():
     # The client cancels the occurrence: it excludes its slot
     ics = _ics(
