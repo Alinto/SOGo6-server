@@ -102,7 +102,7 @@ if [ "$CODE" = "200" ]; then
     fi
 else
     check_code "GET /client-configs without public settings" "$CODE" "404"
-    check_error_code "Nothing to configure" "S001601"
+    check_error_code "Nothing to configure" "S001701"
     info "No public setting in this domain: the profiles and the discovery are checked as refused only."
 fi
 
@@ -120,21 +120,21 @@ for CLIENT in ios macos; do
         [ "$ACCOUNTS" -ge 1 ] && ok "$CLIENT profile holds $ACCOUNTS accounts" || fail "$CLIENT profile unreadable"
         CODE=$(req "$URL")
         check_code "GET the $CLIENT profile again" "$CODE" "404"
-        check_error_code "Download used once" "S001603"
+        check_error_code "Download used once" "S001703"
     else
         check_code "POST /client-configs/$CLIENT/download without public settings" "$CODE" "404"
-        check_error_code "Nothing to configure" "S001601"
+        check_error_code "Nothing to configure" "S001701"
     fi
 done
 CODE=$(req -X POST "$BASE/client-configs/davx5/download" -H "$H_AUTH" -H "Content-Type: application/json" --data '{}')
 check_code "POST /client-configs/davx5/download" "$CODE" "400"
-check_error_code "DAVx5 is not a file" "S001602"
+check_error_code "DAVx5 is not a file" "S001702"
 CODE=$(req -X POST "$BASE/client-configs/android/download" -H "$H_AUTH" -H "Content-Type: application/json" --data '{}')
 check_code "POST /client-configs/android/download" "$CODE" "404"
-check_error_code "Unknown client" "S001600"
+check_error_code "Unknown client" "S001700"
 CODE=$(req "$BASE/client-configs/downloads/not-a-token")
 check_code "GET an unknown download" "$CODE" "404"
-check_error_code "Unknown download" "S001603"
+check_error_code "Unknown download" "S001703"
 CODE=$(req "$BASE/client-configs")
 check_code "GET /client-configs without token" "$CODE" "401"
 
