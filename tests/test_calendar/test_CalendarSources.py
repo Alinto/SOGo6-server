@@ -16,7 +16,7 @@ from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceTyp
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, ScopeResult
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction, ScopeResult
 from app.module.calendar.source.CalendarSources import CalendarSources
 from app.utils import errors as err
 from app.utils.exceptions import RequestException

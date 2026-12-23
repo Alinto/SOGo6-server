@@ -36,7 +36,7 @@ class ContactSources:
     The optional user_sources threaded through the read methods are the domain's user sources
     (keyed by source_uid). When None, only the local DB address books are served; when provided,
     the ones flagged US_IS_ADDRESSBOOK are surfaced as read-only directory address books - the seam
-    for the annuaire (SQL or LDAP), one ContactSourceDirectory per source.
+    for the annuaire (SQL or LDAP).
     """
 
     def __init__(self, db: ClientSQL, acl: ContactAclEngine) -> None:
@@ -68,9 +68,9 @@ class ContactSources:
         """
         if addressbook.source_type == CardSourceType.LOCAL:
             return ContactSourceDb(self._db, addressbook)
-        # TODO directory: a non-LOCAL source builds a read-only ContactSourceDirectory from the
-        # matching US_IS_ADDRESSBOOK entry in user_sources. Blocked on the user source query
-        # primitive; wired together with the key routing in get_by_key (see TODO there).
+        # TODO directory: a non-LOCAL source would serve the matching US_IS_ADDRESSBOOK entry of user_sources read
+        # only. The directory is served by the interfaces through ModuleUserSource today; wired together with the key
+        # routing in get_by_key (see TODO there).
         logger_contact.error("Unknown source_type=%s for address book key=%s", addressbook.source_type, addressbook.key)
         raise RequestException(error=err.ERROR_CONTACT_ADDRESSBOOK_NOT_SUPPORTED)
 

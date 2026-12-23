@@ -49,7 +49,7 @@ class ScopeResult:
     keep_occurrence_times: bool = False
 
 
-class RecurrenceScopeProcessor:
+class RecurrenceScopeEngine:
     """Handles recurrence scope operations for recurring events.
 
     When a user modifies a recurring event, three scopes are possible:
@@ -66,9 +66,9 @@ class RecurrenceScopeProcessor:
     3. **All events** - Standard update applied directly to the event.
 
     All methods are static. event_update is always a fully merged CalEvent produced by
-    deserialize_with_update (origin + body changes). The processor uses it directly
+    deserialize_with_update (origin + body changes). The engine uses it directly
     for construction - no field-level detection or sentinel logic needed.
-    Propagation to attendees is handled by the caller (ModuleCalendar).
+    Propagation to attendees is handled by the caller (EventProcessor, EventFileProcessor).
     """
 
     @staticmethod
@@ -83,16 +83,16 @@ class RecurrenceScopeProcessor:
         a series moved moves only their slots, their times and answers kept (see CalendarSource.move_detached_slots).
         """
         # Branch 1: "This and following events" - split the series at recurrence_id
-        if RecurrenceScopeProcessor.splits_series(original, event_update):
+        if RecurrenceScopeEngine.splits_series(original, event_update):
             if original.recurrence_rule is None:
                 raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_RECURRING)
-            return RecurrenceScopeProcessor._process_split_series(source, original, event_update)
+            return RecurrenceScopeEngine._process_split_series(source, original, event_update)
 
         # Branch 2: "This event only" - create a detached occurrence override
         if not original.is_detached and event_update.recurrence_id is not None:
             if original.recurrence_rule is None:
                 raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_RECURRING)
-            occurrence: CalEvent = RecurrenceScopeProcessor.split_occurrence(source, original, event_update)
+            occurrence: CalEvent = RecurrenceScopeEngine.split_occurrence(source, original, event_update)
             return ScopeResult(result=occurrence, touched=[(occurrence, EventAction.INSERT)])
 
         # Branch 3: "All events" (or standalone/detached event) - standard update
@@ -209,7 +209,7 @@ class RecurrenceScopeProcessor:
             ))
         answers.extend(
             CalAttendeeAnswer(status=AttendeeStatus.DECLINED, recurrence_id=slot)
-            for slot in RecurrenceScopeProcessor.declined_occurrences(original=original, event_update=event_update)
+            for slot in RecurrenceScopeEngine.declined_occurrences(original=original, event_update=event_update)
         )
         return answers
 
@@ -248,7 +248,7 @@ class RecurrenceScopeProcessor:
             compared = dataclasses.replace(event_update, recurrence_rule=None, recurrence_exceptions=[])
         stored_answer: AttendeeStatus | None = baseline.attendance_status_for(attendee_email)
         stored_attendees: dict[str, CalAttendee] = {attendee.email: attendee for attendee in baseline.attendees}
-        declined: list[datetime] = RecurrenceScopeProcessor.declined_occurrences(
+        declined: list[datetime] = RecurrenceScopeEngine.declined_occurrences(
             original=original, event_update=event_update
         )
         exceptions: list[datetime] = [exdate for exdate in compared.recurrence_exceptions if exdate not in declined]
@@ -359,7 +359,7 @@ class RecurrenceScopeProcessor:
         from_dt: datetime = event_update.require_recurrence_id
         until: datetime = from_dt - timedelta(seconds=1)
         touched: list[tuple[CalEvent, EventAction]] = list(source.split_event(original.require_uid, until, from_dt))
-        result: CalEvent = RecurrenceScopeProcessor.split_series(source, original, event_update)
+        result: CalEvent = RecurrenceScopeEngine.split_series(source, original, event_update)
         if result.uid != original.uid:
             touched.append((result, EventAction.INSERT))
         return ScopeResult(result=result, touched=touched)

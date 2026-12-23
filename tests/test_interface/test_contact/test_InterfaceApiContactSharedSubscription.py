@@ -2,6 +2,8 @@
 from unittest.mock import MagicMock, patch
 
 from app.auth.User import User
+from app.interface.contact.InterfaceApiContactAddressBook import InterfaceApiContactAddressBook
+from app.interface.contact.InterfaceApiContactAutocomplete import InterfaceApiContactAutocomplete
 from app.interface.contact.InterfaceApiContactContact import InterfaceApiContactContact
 from app.module.contact.ModuleContact import ModuleContact
 from app.module.contact.model.CardAddressBook import CardAddressBook
@@ -13,13 +15,18 @@ from app.utils import errors as err
 from app.utils.api.paginate_sort_filter import CollectionPaginateArgs
 from app.utils.exceptions import RequestException
 
+
+class _Interfaces(InterfaceApiContactAddressBook, InterfaceApiContactAutocomplete, InterfaceApiContactContact):
+    """The contact interfaces of the REST API these tests exercise, as one."""
+
+
 _ME = "bob@example.com"
 _VIEW_RIGHTS = {"can_view": True, "can_create_objects": False, "can_edit_objects": False, "can_erase_objects": False}
 _NO_VIEW_RIGHTS = {"can_view": False, "can_create_objects": True, "can_edit_objects": True, "can_erase_objects": True}
 
 
 def _build_interface(subs=None):
-    inter = object.__new__(InterfaceApiContactContact)
+    inter = object.__new__(_Interfaces)
     inter.user = MagicMock()
     inter.user.uid = _ME
     inter.user.folders = {"ADDRESSBOOKS": {"OWNER": {"mine": True}, "SUBS": dict(subs or {})}}
@@ -78,7 +85,7 @@ def test_get_contacts_does_not_pass_subscriptions():
 
 def test_autocomplete_does_not_pass_subscriptions():
     inter = _build_interface(subs={"a": True})
-    with patch("app.interface.contact.InterfaceApiContactContact.ModuleUserSource") as module_us:
+    with patch("app.interface.contact.InterfaceApiContactAutocomplete.ModuleUserSource") as module_us:
         module_us.init_from_domain_settings.return_value.search_for_all_us.return_value = []
         inter.autocomplete("ali")
     assert "listed_shared_keys" not in inter.module.get_contacts.call_args.kwargs
@@ -249,7 +256,7 @@ def test_post_share_grants_full_rights_and_honours_subscribe():
 
 def _interface_with_profiles(*uids):
     """Interface where only the given users have a profile, as remove_folder_key requires one."""
-    inter = object.__new__(InterfaceApiContactContact)
+    inter = object.__new__(_Interfaces)
     inter.user = MagicMock(uid="owner@example.com")
     inter.module = MagicMock()
     inter._user_module = MagicMock()

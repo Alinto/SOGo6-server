@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.module.calendar import ModuleCalendar as module_calendar
+from app.module.calendar.freebusy import FreeBusyProcessor as freebusy_processor
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.utils import errors as err
@@ -25,7 +25,7 @@ def _module():
 def test_get_freebusy_passes_addresses(monkeypatch):
     engine = MagicMock()
     engine.return_value.compute.return_value = ["period"]
-    monkeypatch.setattr(module_calendar, "FreeBusyEngine", engine)
+    monkeypatch.setattr(freebusy_processor, "FreeBusyEngine", engine)
     module = _module()
     prefs = FreeBusyPrefs()
 

@@ -15,7 +15,7 @@ from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.CalEventSyncMeta import CalEventSyncMeta
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalOrganizer import CalOrganizer
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
 from app.utils.exceptions import RequestException

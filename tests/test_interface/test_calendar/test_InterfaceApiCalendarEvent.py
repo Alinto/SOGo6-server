@@ -1,4 +1,4 @@
-"""Unit tests for InterfaceApiCalendarCalendar - event CRUD methods."""
+"""Unit tests for InterfaceApiCalendarEvent - event CRUD methods."""
 from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -8,7 +8,8 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 import pytest
 
 from app.config.settings.DomainSettings import CalendarContactSettingsObj
-from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarEvent import InterfaceApiCalendarEvent
+from app.module.calendar.attendance.AttendanceEngine import AttendanceEngine
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.imip.ImipMessage import ImipMessage
 from app.module.calendar.imip.ImipMethod import ImipMethod
@@ -47,7 +48,7 @@ def _make_event(**kwargs):
 
 
 def _build_interface(module=None):
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(InterfaceApiCalendarEvent)
     inter.user = MagicMock()
     inter.user.uid = "user@example.com"
     inter.user.mail = "user@example.com"
@@ -64,6 +65,16 @@ def _build_interface(module=None):
     # The REQUEST built as the calendar module builds it, the event written read again by its key
     builder = ImipBuilder(FakeStorage(), _WrittenEvents(inter.module))
     inter.module.build_imip_requests.side_effect = builder.build_request
+    # The other messages built as the calendar module builds them, read at the call so that a test can patch them
+    inter.module.build_imip_cancel.side_effect = lambda *args: ImipBuilder.build_cancel(*args)
+    inter.module.build_imip_removal_cancels.side_effect = lambda *args: ImipBuilder.build_removal_cancels(*args)
+    inter.module.build_imip_reply.side_effect = lambda *args: ImipBuilder.build_reply(*args)
+    inter.module.build_imip_decline.side_effect = lambda *args: ImipBuilder.build_decline(*args)
+    inter.module.build_imip_counter.side_effect = lambda *args: ImipBuilder.build_proposal(*args)
+    inter.module.build_imip_decline_counter.side_effect = lambda *args: ImipBuilder.build_proposal_decline(*args)
+    # The answers kept and the declines read as the calendar module reads them
+    inter.module.keep_answers.side_effect = AttendanceEngine.keep_answers
+    inter.module.declined_by_removal.side_effect = AttendanceEngine.declined_by_removal
     return inter
 
 
@@ -340,8 +351,8 @@ def test_get_events_error_returns_error():
 
 # ========== iMIP send on create_event ==========
 
-_BUILD_CANCEL = "app.interface.calendar.InterfaceApiCalendarCalendar.ImipBuilder.build_cancel"
-_BUILD_REPLY = "app.interface.calendar.InterfaceApiCalendarCalendar.ImipBuilder.build_reply"
+_BUILD_CANCEL = "app.module.calendar.imip.ImipBuilder.ImipBuilder.build_cancel"
+_BUILD_REPLY = "app.module.calendar.imip.ImipBuilder.ImipBuilder.build_reply"
 _BODY = {"title": "T", "date_start": "2026-03-01T09:00:00.000Z", "date_end": "2026-03-01T10:00:00.000Z"}
 
 

@@ -20,7 +20,7 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalRecurrenceRule import CalRecurrenceRule
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -127,6 +127,8 @@ def _event(key="m", organizer=_ALICE, **kwargs):
 def _build(events, failing=False, source_class=FakeSource):
     source = source_class(events, failing=failing)
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._agent = None
     module._db = MagicMock()
     module._cache = MagicMock()
     module._acl = MagicMock()
@@ -410,7 +412,7 @@ def test_import_keeps_files_of_replaced_events():
     calendar_source = MagicMock()
     calendar_source.calendar = CalCalendar(key="cal", user_uid=_ALICE, name="Cal")
     module._sources.get_by_key.side_effect = lambda uid, key: calendar_source
-    with patch("app.module.calendar.ModuleCalendar.SyncEngine") as engine:
+    with patch("app.module.calendar.transfer.CalendarImportExportProcessor.SyncEngine") as engine:
         module.apply_import(_user().user, "cal", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
     assert engine.return_value.apply_ics.call_args.kwargs["keep_files"] is True
 

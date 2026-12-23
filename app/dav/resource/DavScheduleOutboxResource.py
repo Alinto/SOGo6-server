@@ -29,7 +29,7 @@ from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
-    from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.interface.calendar.InterfaceDavCalendarFreeBusy import InterfaceDavCalendarFreeBusy
     from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
@@ -62,15 +62,15 @@ class DavScheduleOutboxResource(DavResource):
         )
     )
 
-    def __init__(self, account: DavAccount, calendar_interface: InterfaceDavCalendar) -> None:
+    def __init__(self, account: DavAccount, calendar_interface: InterfaceDavCalendarFreeBusy) -> None:
         super().__init__(path=DavPath.schedule_outbox(account), account=account)
-        self._calendar_interface: InterfaceDavCalendar = calendar_interface
+        self._calendar_interface: InterfaceDavCalendarFreeBusy = calendar_interface
 
     def methods(self) -> frozenset[str]:
         return DAV_OUTBOX_METHODS
 
     def schedules(self) -> bool:
-        """Return whether the server sends the iMIP messages of the user (see InterfaceDavCalendar.schedules)."""
+        """Return whether the server sends the iMIP messages of the user (see InterfaceDavCalendarBase.schedules)."""
         return self._calendar_interface.schedules()
 
     def post(self, body: bytes, media_type: str, charset: str | None) -> bytes:
@@ -79,7 +79,7 @@ class DavScheduleOutboxResource(DavResource):
 
         :raises RequestException: ERROR_DAV_CALENDAR_DATA_NOT_SUPPORTED, ERROR_DAV_CALENDAR_OBJECT_TOO_LARGE or
             ERROR_DAV_CALENDAR_DATA_INVALID for the body (see DavCalendarObjectResource.read_body), or the error of
-            the request (see InterfaceDavCalendar.get_busy_times)
+            the request (see InterfaceDavCalendarFreeBusy.get_busy_times)
         """
         text: str = DavCalendarObjectResource.read_body(body=body, media_type=media_type, charset=charset)
         return DavScheduleResponseSerializerXml().serialize(self._calendar_interface.get_busy_times(text))

@@ -10,7 +10,7 @@ from app.dav.resource.DavResource import DavResource
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
-    from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.interface.calendar.InterfaceDavCalendarEventFile import InterfaceDavCalendarEventFile
     from app.manager.dav.protocol.model.DavFile import DavFile
     from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
@@ -28,7 +28,7 @@ class DavCalendarFileResource(DavResource):
         calendar_name: str,
         object_name: str,
         file_key: str,
-        calendar_interface: InterfaceDavCalendar,
+        calendar_interface: InterfaceDavCalendarEventFile,
     ) -> None:
         super().__init__(
             path=DavPath.calendar_file(
@@ -39,7 +39,7 @@ class DavCalendarFileResource(DavResource):
         self._calendar_name: str = calendar_name
         self._object_name: str = object_name
         self._file_key: str = file_key
-        self._calendar_interface: InterfaceDavCalendar = calendar_interface
+        self._calendar_interface: InterfaceDavCalendarEventFile = calendar_interface
 
     def content(self) -> DavContent:
         """Return the bytes of the file, with its type, its key as entity tag, a file under a key never changing, and

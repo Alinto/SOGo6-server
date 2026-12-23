@@ -25,7 +25,7 @@ from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 from app.module.calendar.serializer.CalEventsDeserializerIcal import CalEventsDeserializerIcal
@@ -114,6 +114,9 @@ def _fake_user(uid="user@example.com"):
 def _build_module(sources: dict):
     """Return a ModuleCalendar with injected sources and mocked infrastructure."""
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._agent = None
+    module._files = MagicMock()
     module._db = MagicMock()
     module._cache = MagicMock()
     module._acl = MagicMock()
@@ -840,7 +843,7 @@ def test_create_event_preserves_explicit_organizer():
 # ========== all-day normalization (RFC 5545 §3.6.1) ==========
 # Create-path normalization now lives at the persistence boundary (CalendarSourceDb) and on the
 # model (CalEvent.normalize_all_day); see test_CalendarSourceDb and test_CalEvent. The update path
-# is still exercised here because it runs through RecurrenceScopeProcessor before the source.
+# is still exercised here because it runs through RecurrenceScopeEngine before the source.
 
 def test_update_allday_normalizes_zero_duration():
     """update_event must normalize date_end when the patch produces date_end <= date_start."""

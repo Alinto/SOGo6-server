@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from app.manager.cache.CacheLock import CacheLock
 from app.module.calendar.CalendarConst import CALENDAR_EVENT_LOCK_PREFIX
-from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
+from app.module.calendar.attendance.AttendanceEngine import AttendanceEngine
 from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.imip.ImipParser import ImipParser
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -42,6 +42,28 @@ class ImipProcessor:
         time: none without cache."""
         self._sources = sources
         self._cache: ClientRedis | None = cache
+
+    def process(self, calendar_user: CalendarUser, ical_bytes: bytes, from_email: str) -> CalEvent | None:
+        """Process an incoming iMIP message, dispatching on its iTIP method.
+
+        Reads METHOD from the iCalendar payload and routes to the matching handler: REQUEST adds or
+        updates the event, REPLY records an attendee's response, COUNTER the response with the time it
+        proposes, DECLINECOUNTER removes the time the owner proposed, CANCEL removes the event. Returns
+        the affected event, None for CANCEL or when the payload is not a recognized iMIP message (so the
+        caller can safely hand any opened mail's calendar part here). Every handler acts on the calendar owner.
+        """
+        method: ImipMethod | None = ImipParser.detect_method(ical_bytes)
+        if method == ImipMethod.REQUEST:
+            return self.process_request(calendar_user.owner, ical_bytes, from_email)
+        if method == ImipMethod.REPLY:
+            return self.process_reply(calendar_user.owner, ical_bytes, from_email)
+        if method == ImipMethod.CANCEL:
+            self.process_cancel(calendar_user.owner, ical_bytes, from_email)
+        if method == ImipMethod.COUNTER:
+            return self.process_proposal(calendar_user.owner, ical_bytes, from_email)
+        if method == ImipMethod.DECLINECOUNTER:
+            return self.process_proposal_decline(calendar_user.owner, ical_bytes, from_email)
+        return None
 
     @staticmethod
     def _parse_and_validate(ical_bytes: bytes, expected_method: ImipMethod) -> ImipMessage:
@@ -140,7 +162,7 @@ class ImipProcessor:
         """Process an incoming iMIP REPLY by updating the attendee status on the local event.
 
         Validates that the message reached the organizer's copy and that the sender is the attendee
-        it answers for, then hands the response to AttendanceProcessor, which resolves the targeted
+        it answers for, then hands the response to AttendanceEngine, which resolves the targeted
         occurrence, refuses obsolete revisions and mirrors the status to the local copies.
         Does not increment SEQUENCE - a REPLY does not alter event content (RFC 5545 §3.8.7.4).
 
@@ -244,7 +266,7 @@ class ImipProcessor:
         # no match. Deserialization already carries delegated_to, and storing it is also what would
         # let a delegate's SENT-BY be recognised on the next reply.
         try:
-            return AttendanceProcessor.apply_response(
+            return AttendanceEngine.apply_response(
                 source=source,
                 event=event,
                 attendee_email=replier.email,
@@ -456,7 +478,7 @@ class ImipProcessor:
             self._require_sender_is_organizer(event, from_email)
             if self._organized_by_owner(owner=owner, event=event, method=ImipMethod.DECLINECOUNTER):
                 return None
-            return AttendanceProcessor.drop_proposal(
+            return AttendanceEngine.drop_proposal(
                 source=source,
                 event=event,
                 attendee_email=owner.mail,

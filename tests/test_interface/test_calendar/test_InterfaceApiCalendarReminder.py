@@ -1,4 +1,4 @@
-"""Unit tests for InterfaceApiCalendarCalendar - get_reminders method."""
+"""Unit tests for InterfaceApiCalendarReminder - get_reminders method."""
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -6,7 +6,7 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 
 import pytest
 
-from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarReminder import InterfaceApiCalendarReminder
 from app.module.calendar.model.CalEventReminder import CalEventReminder
 from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.serializer.CalEventReminderSerializerDict import CalEventReminderSerializerDict
@@ -21,7 +21,7 @@ def _dt(year, month, day, hour=0, minute=0):
 
 
 def _build_interface(module=None):
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(InterfaceApiCalendarReminder)
     inter.user = MagicMock()
     inter.user.uid = "user@example.com"
     inter.module = module if module is not None else MagicMock()

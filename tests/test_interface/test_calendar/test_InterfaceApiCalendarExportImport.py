@@ -1,15 +1,15 @@
-"""Unit tests for InterfaceApiCalendarCalendar - export_calendar and import_calendar."""
+"""Unit tests for InterfaceApiCalendarExportImport - export_calendar and import_calendar."""
 from unittest.mock import MagicMock
 
 import pytest
 
-from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarExportImport import InterfaceApiCalendarExportImport
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 
 def _build_interface(module=None):
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(InterfaceApiCalendarExportImport)
     inter.user = MagicMock()
     inter.user.uid = "alice@example.com"
     inter.user.mail = "alice@example.com"

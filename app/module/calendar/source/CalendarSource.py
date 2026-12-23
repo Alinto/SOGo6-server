@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS, MAX_RRULE_EXPANSION_YEARS
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.utils import errors as err
 from app.utils.datetime.DateTimeUtils import to_utc

@@ -7,7 +7,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.auth.User import User, UserAnonymous
-from app.interface.calendar import InterfaceDavCalendar as interface_module
+from app.interface.calendar import InterfaceDavCalendarBase as interface_module
+from app.interface.calendar import InterfaceDavCalendarFreeBusy as freebusy_module
 from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
 from app.interface.calendar.InterfaceDavCalendarApple import InterfaceDavCalendarApple
 from app.interface.calendar.InterfaceDavCalendarOutlook import InterfaceDavCalendarOutlook
@@ -21,6 +22,7 @@ from app.manager.dav.protocol.model.DavText import DavText
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES, MAX_FREEBUSY_DAYS
+from app.module.calendar.attendance.AttendanceEngine import AttendanceEngine
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalAttendee import CalAttendee
@@ -164,6 +166,38 @@ class FakeModuleCalendar:
 
     def build_imip_requests(self, calendar_user, event_key, domain_settings):
         return self.imip_builder.build_request(calendar_user, event_key, domain_settings)
+
+    @staticmethod
+    def build_imip_cancel(event):
+        return ImipBuilder.build_cancel(event)
+
+    @staticmethod
+    def build_imip_removal_cancels(components):
+        return ImipBuilder.build_removal_cancels(components)
+
+    @staticmethod
+    def build_imip_reply(event, calendar_user):
+        return ImipBuilder.build_reply(event, calendar_user)
+
+    @staticmethod
+    def build_imip_decline(event, calendar_user):
+        return ImipBuilder.build_decline(event, calendar_user)
+
+    @staticmethod
+    def build_imip_counter(event, calendar_user):
+        return ImipBuilder.build_proposal(event, calendar_user)
+
+    @staticmethod
+    def build_imip_decline_counter(event, attendee_email):
+        return ImipBuilder.build_proposal_decline(event, attendee_email)
+
+    @staticmethod
+    def keep_answers(calendar_user, stored, events):
+        AttendanceEngine.keep_answers(calendar_user=calendar_user, stored=stored, events=events)
+
+    @staticmethod
+    def declined_by_removal(calendar_user, event):
+        return AttendanceEngine.declined_by_removal(calendar_user=calendar_user, event=event)
 
     def create_event(self, calendar_user, calendar_key, event, organizer):
         self.written.append(("create event", calendar_key, event, organizer))
@@ -1603,7 +1637,7 @@ def busy(interface, monkeypatch):
     monkeypatch.setattr(USER, "extra_mail", ["a.alias@example.org"])
     directory = FakeDirectory([BOB_ENTRY, NO_CALENDAR_ENTRY])
     monkeypatch.setattr(
-        interface_module, "ModuleUserSource", MagicMock(init_from_domain_settings=lambda settings: directory)
+        freebusy_module, "ModuleUserSource", MagicMock(init_from_domain_settings=lambda settings: directory)
     )
     asked = []
 

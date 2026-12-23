@@ -12,7 +12,7 @@ from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
-_MOD = "app.module.calendar.ModuleCalendar"
+_MOD = "app.module.calendar.sync.ExternalCalendarProcessor"
 
 
 def _user(uid="alice@example.com"):
@@ -36,6 +36,8 @@ def _source(cal):
 
 def _build_module():
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._files = MagicMock()
     module._db = MagicMock()
     module._cache = MagicMock()
     module._acl = MagicMock()

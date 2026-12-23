@@ -90,6 +90,9 @@ def _make_source(key="cal-key", events=None, writable=True):
 
 def _build_module(sources: dict):
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._agent = None
+    module._files = MagicMock()
     sources_mock = MagicMock()
     sources_mock.get_all.return_value = list(sources.values())
     sources_mock.get_default.return_value = None

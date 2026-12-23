@@ -10,7 +10,7 @@ from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
 from app.module.calendar.repository.RepositoryEvent import RepositoryEvent
 from app.module.calendar.repository.RepositoryReminder import RepositoryReminder
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction
 from app.module.calendar.rrule.RruleEngine import RruleEngine
 from app.module.calendar.source.CalendarSource import CalendarSource
 from app.utils import errors as err
@@ -291,7 +291,7 @@ class CalendarSourceDb(CalendarSource):  # pylint: disable=too-many-public-metho
     def move_detached_slots(self, uid: str, old_start: datetime, new_start: datetime) -> None:
         """Move the recurrence_id of each detached occurrence of a series by as much as its start moved, its dates and
         the answers of its attendees kept: the writer of the series gives the times of the occurrences it keeps, and
-        each one written next is a new revision only if its time changes (see RecurrenceScopeProcessor.process)."""
+        each one written next is a new revision only if its time changes (see RecurrenceScopeEngine.process)."""
         delta: timedelta = new_start - old_start
         for occ in self._repo_event.find_detached_occurrences(self._calendar.require_key, uid):
             if occ.recurrence_id is None:

@@ -19,6 +19,11 @@ def _fake_source(cal=None):
 
 def _build_module():
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._cache = None
+    module._agent = None
+    module._acl = MagicMock()
+    module._files = MagicMock()
     module._db = MagicMock()
     module._sources = MagicMock()
     return module

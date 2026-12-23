@@ -7,6 +7,9 @@ import pytest
 from app.api.v1.calendar.schemas.calendar import CalendarCreateSchema
 from app.auth.User import User
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarEvent import InterfaceApiCalendarEvent
+from app.interface.calendar.InterfaceApiCalendarExportImport import InterfaceApiCalendarExportImport
+from app.interface.calendar.InterfaceApiCalendarFreeBusy import InterfaceApiCalendarFreeBusy
 from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.model.CalCalendar import CalCalendar
@@ -19,8 +22,15 @@ from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 
+class _Interfaces(
+    InterfaceApiCalendarCalendar, InterfaceApiCalendarEvent,
+    InterfaceApiCalendarExportImport, InterfaceApiCalendarFreeBusy,
+):
+    """The calendar interfaces of the REST API these tests exercise, as one."""
+
+
 def _build_interface(user_tz="Europe/Paris", subs=None):
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(_Interfaces)
     inter.user = User(uid="alice@example.com")
     inter.user.mail = "alice@example.com"
     inter.user.profile.folders = {"CALENDAR": {"OWNER": {}, "SUBS": dict(subs or {})}}

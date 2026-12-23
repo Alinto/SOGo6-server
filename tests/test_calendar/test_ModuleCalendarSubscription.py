@@ -50,6 +50,9 @@ def _make_source(events=None):
 
 def _build_module(source):
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._agent = None
+    module._files = MagicMock()
     module._db = MagicMock()
     module._cache = MagicMock()
     module._acl = MagicMock()

@@ -68,6 +68,9 @@ def _build_module(rights, event=None, source_type=CalendarSourceType.LOCAL):
         resource_type="calendar", key=_KEY, owner=_OWNER, to_user=_ME, rights=rights)
     share.to_calendar_permissions = ShareCalendar.to_calendar_permissions
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._agent = None
+    module._files = MagicMock()
     module._db = MagicMock()
     module._cache = MagicMock()
     module._share = share
@@ -163,7 +166,9 @@ def test_update_task_refused_on_class_without_modify():
 def test_check_modify_allows_class_with_modify():
     module, _ = _build_module(_PUBLIC_ONLY)
     permissions = module._acl.get_permissions(module._sources.get_by_key.return_value.calendar, _calendar_user())
-    module._check_modify(permissions, _event(EventVisibility.PUBLIC), _event(EventVisibility.PUBLIC), _calendar_user())
+    module._events.check_modify(
+        permissions, _event(EventVisibility.PUBLIC), _event(EventVisibility.PUBLIC), _calendar_user()
+    )
 
 
 def test_read_only_sharee_cannot_update_event():

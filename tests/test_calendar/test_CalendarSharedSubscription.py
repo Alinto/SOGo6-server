@@ -175,6 +175,10 @@ def test_grants_view(rights, expected):
 
 def _build_module(sources):
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._cache = None
+    module._agent = None
+    module._files = MagicMock()
     module._db = MagicMock()
     module._sources = sources
     sources._acl._share.to_calendar_permissions = ShareCalendar.to_calendar_permissions
@@ -272,6 +276,11 @@ def test_get_shared_calendars_flags_subscription():
 def _build_listing_module():
     """ModuleCalendar over a mocked CalendarSources, to inspect what the listings pass down."""
     module = object.__new__(ModuleCalendar)
+    # The processors of the module are built with all its attributes
+    module._db = MagicMock()
+    module._cache = None
+    module._agent = None
+    module._files = MagicMock()
     module._sources = MagicMock()
     module._sources.get_all_events.return_value = []
     module._sources.get_all_tasks.return_value = []

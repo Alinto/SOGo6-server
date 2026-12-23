@@ -166,3 +166,6 @@ REJECT_ATTENDEE_CONTENT_CHANGE: bool = True
 # attendee in its calendar all the same, as SOGo 5 does, so that the event shows there without the mail. True writes
 # it no copy, as RFC 6638 section 7.1 reads to the letter: the event only reaches it by that mail.
 SCHEDULE_AGENT_DO_NOT_CREATE_EVENT: bool = False
+
+#: Calendar fields a sharee sets for themself only (folders.CALENDAR.SUBS.{key}), never on the calendar row.
+PERSONAL_CALENDAR_FIELDS: tuple[str, ...] = ("name", "color")

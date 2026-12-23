@@ -2,6 +2,8 @@
 from unittest.mock import MagicMock
 
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarEvent import InterfaceApiCalendarEvent
+from app.interface.calendar.InterfaceApiCalendarTask import InterfaceApiCalendarTask
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.serializer.CalCalendarSerializerDict import CalCalendarSerializerDict
@@ -12,6 +14,11 @@ from app.utils.api.paginate_sort_filter import CollectionPaginateArgs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
+
+class _Interfaces(InterfaceApiCalendarCalendar, InterfaceApiCalendarEvent, InterfaceApiCalendarTask):
+    """The calendar interfaces of the REST API these tests exercise, as one."""
+
+
 _ME = "bob@example.com"
 _VIEW_RIGHTS = {"public": "view-all", "confidential": "none", "private": "none",
                 "can_create_objects": False, "can_erase_objects": False}
@@ -20,7 +27,7 @@ _NO_VIEW_RIGHTS = {"public": "none", "confidential": "none", "private": "none",
 
 
 def _build_interface(subs=None):
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(_Interfaces)
     inter.user = MagicMock()
     inter.user.uid = _ME
     inter.user.mail = _ME
@@ -238,7 +245,7 @@ def test_post_share_grants_full_rights_and_honours_subscribe():
 
 def _interface_with_profiles(*uids):
     """Interface where only the given users have a profile, as remove_folder_key requires one."""
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(_Interfaces)
     inter.user = MagicMock(uid="owner@example.com")
     inter.module = MagicMock()
     inter._user_module = MagicMock()

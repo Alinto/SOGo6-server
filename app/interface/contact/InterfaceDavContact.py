@@ -164,7 +164,7 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
         """Write the properties of an address book, the ones a PROPPATCH sets and removes: all of them, or none when one
         is refused (see ``addressbook_deserializer``). On an address book shared with the user and subscribed to, only
         its name changes, the name the user gives it for itself, kept with its subscription as by the REST API
-        (InterfaceApiContactContact.update_addressbook): another property is its owner's, refused.
+        (InterfaceApiContactAddressBook.update_addressbook): another property is its owner's, refused.
 
         :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown address book, ERROR_CONTACT_ACCESS_DENIED
             for a shared address book not subscribed to, or the error of the writing

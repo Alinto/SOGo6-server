@@ -31,7 +31,7 @@ def test_calendars_of_an_owner_read_once_for_all_its_reminders():
     module._db = MagicMock()
     module._sources = MagicMock()
     module._sources.get_all_owned.return_value = [source]
-    with patch("app.module.calendar.ModuleCalendar.RepositoryReminder") as repository:
+    with patch("app.module.calendar.reminder.ReminderProcessor.RepositoryReminder") as repository:
         repository.return_value.find_pending.return_value = [_reminder(key) for key in events]
         reminders = module.get_reminders(None, method=ReminderMethod.EMAIL)
     module._sources.get_all_owned.assert_called_once_with("alice@example.com")

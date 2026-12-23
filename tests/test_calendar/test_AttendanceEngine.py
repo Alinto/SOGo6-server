@@ -1,11 +1,11 @@
-"""Unit tests for AttendanceProcessor, the core shared by both response paths."""
+"""Unit tests for AttendanceEngine, the core shared by both response paths."""
 import dataclasses
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
 
-from app.module.calendar.attendance.AttendanceProcessor import AttendanceProcessor
+from app.module.calendar.attendance.AttendanceEngine import AttendanceEngine
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalEvent import CalEvent
@@ -90,7 +90,7 @@ def test_applies_and_propagates():
     event = _make_event()
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0,
     )
@@ -104,7 +104,7 @@ def test_already_current_writes_nothing():
     event = _make_event(attendees=[_attendee(status=AttendeeStatus.ACCEPTED)])
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0,
     )
@@ -119,7 +119,7 @@ def test_not_an_attendee_raises():
     source = _source()
 
     with pytest.raises(RequestException) as exc_info:
-        AttendanceProcessor.apply_response(
+        AttendanceEngine.apply_response(
             source=source, event=event, attendee_email="bob@example.com",
             status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0,
         )
@@ -134,7 +134,7 @@ def test_obsolete_revision_is_refused():
     event = _make_event(sequence=3)
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=2,
     )
@@ -149,7 +149,7 @@ def test_same_or_newer_revision_is_applied():
         event = _make_event(sequence=3)
         source = _source()
 
-        result = AttendanceProcessor.apply_response(
+        result = AttendanceEngine.apply_response(
             source=source, event=event, attendee_email="bob@example.com",
             status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=incoming,
         )
@@ -163,7 +163,7 @@ def test_first_reply_records_the_couple():
     event = _make_event()
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0,
     )
@@ -180,7 +180,7 @@ def test_out_of_order_reply_is_discarded():
     event = _make_event(attendees=[att])
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 9), incoming_sequence=0,
     )
@@ -198,7 +198,7 @@ def test_replayed_reply_is_discarded():
     event = _make_event(attendees=[att])
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 10), incoming_sequence=0,
     )
@@ -214,7 +214,7 @@ def test_newer_reply_supersedes_and_updates_the_couple():
     event = _make_event(attendees=[att])
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com",
         status=AttendeeStatus.DECLINED, incoming_dtstamp=_dt(2037, 6, 1, 11), incoming_sequence=0,
     )
@@ -229,7 +229,7 @@ def test_recurrence_id_detaches_and_leaves_the_master_alone():
     master = _make_event(sequence=2)
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=master, attendee_email="bob@example.com",
         status=AttendeeStatus.DECLINED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=2, recurrence_id=_OCC,
     )
@@ -245,7 +245,7 @@ def test_existing_occurrence_is_reused():
     occurrence = _make_event(key="occ-key", recurrence_id=_OCC)
     source = _source(occurrence=occurrence)
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=master, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0, recurrence_id=_OCC,
     )
@@ -259,7 +259,7 @@ def test_refused_response_does_not_detach():
     master = _make_event(sequence=5)
     source = _source()
 
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=master, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=1, recurrence_id=_OCC,
     )
@@ -275,7 +275,7 @@ def test_reply_to_a_cancelled_occurrence_is_refused():
     source = _source()
 
     with pytest.raises(RequestException) as exc_info:
-        AttendanceProcessor.apply_response(
+        AttendanceEngine.apply_response(
             source=source, event=master, attendee_email="bob@example.com",
             status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0, recurrence_id=_OCC,
         )
@@ -290,13 +290,13 @@ def test_gates_read_the_master_until_the_occurrence_exists():
     master = _make_event(sequence=4)
     source = _source()
 
-    refused = AttendanceProcessor.apply_response(
+    refused = AttendanceEngine.apply_response(
         source=source, event=master, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=3, recurrence_id=_OCC,
     )
     assert refused is None
 
-    applied = AttendanceProcessor.apply_response(
+    applied = AttendanceEngine.apply_response(
         source=source, event=master, attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=4, recurrence_id=_OCC,
     )
@@ -320,7 +320,7 @@ def test_series_answer_reaches_the_occurrences_not_answered_apart():
                            attendees=[_attendee(status=AttendeeStatus.DECLINED)])
     source = OccurrencesSource(CalCalendar(key="cal-key", user_uid="alice@example.com", name="Cal", ctag=0),
                                [pending, declined])
-    AttendanceProcessor.apply_response(
+    AttendanceEngine.apply_response(
         source=source, event=_make_event(), attendee_email="bob@example.com",
         status=AttendeeStatus.ACCEPTED, incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0,
     )
@@ -334,7 +334,7 @@ def test_apply_response_records_proposal():
     source = _source()
 
     # Same answer, a proposal: written
-    result = AttendanceProcessor.apply_response(
+    result = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com", status=AttendeeStatus.TENTATIVE,
         incoming_dtstamp=_dt(2037, 6, 1, 8), incoming_sequence=0, proposed_date_start=proposed,
     )
@@ -342,7 +342,7 @@ def test_apply_response_records_proposal():
     assert len(source.updated) == 1
 
     # Same answer, same proposal: nothing written
-    AttendanceProcessor.apply_response(
+    AttendanceEngine.apply_response(
         source=source, event=result, attendee_email="bob@example.com", status=AttendeeStatus.TENTATIVE,
         incoming_dtstamp=_dt(2037, 6, 1, 9), incoming_sequence=0, proposed_date_start=proposed,
     )
@@ -354,7 +354,7 @@ def test_drop_proposal():
     event = _make_event(attendees=[proposing])
     source = _source()
 
-    result = AttendanceProcessor.drop_proposal(source=source, event=event, attendee_email="bob@example.com")
+    result = AttendanceEngine.drop_proposal(source=source, event=event, attendee_email="bob@example.com")
 
     assert (result.proposed_start_for("bob@example.com"), result.attendees[0].status) == (
         None,
@@ -362,7 +362,7 @@ def test_drop_proposal():
     )
     assert source.propagated == [("evt-key", "bob@example.com", AttendeeStatus.TENTATIVE)]
     # Nothing proposed any more: nothing written
-    AttendanceProcessor.drop_proposal(source=source, event=result, attendee_email="bob@example.com")
+    AttendanceEngine.drop_proposal(source=source, event=result, attendee_email="bob@example.com")
     assert len(source.updated) == 1
 
 
@@ -372,11 +372,11 @@ def test_drop_proposal_dates_the_decline():
                                     reply_sequence=0, reply_dtstamp=_dt(2037, 5, 1))
     event = _make_event(attendees=[proposing])
     source = _source()
-    AttendanceProcessor.drop_proposal(
+    AttendanceEngine.drop_proposal(
         source=source, event=event, attendee_email="bob@example.com", declined_at=_dt(2037, 5, 3)
     )
 
-    late = AttendanceProcessor.apply_response(
+    late = AttendanceEngine.apply_response(
         source=source, event=event, attendee_email="bob@example.com", status=AttendeeStatus.TENTATIVE,
         incoming_dtstamp=_dt(2037, 5, 2), incoming_sequence=0, proposed_date_start=_dt(2037, 6, 1, 11),
     )
@@ -393,7 +393,7 @@ def test_keep_answers_of_an_occurrence_of_a_series_moved():
         key="k-occ", recurrence_id=_dt(2037, 6, 8, 9), attendees=[_attendee(status=AttendeeStatus.ACCEPTED)]
     )
     moved = dataclasses.replace(occurrence, recurrence_id=_dt(2037, 6, 8, 10), attendees=[_attendee()])
-    AttendanceProcessor.keep_answers(
+    AttendanceEngine.keep_answers(
         calendar_user=CalendarUser(user=owner, owner=owner), stored=[series, occurrence], events=[series, moved]
     )
     assert moved.attendees[0].status == AttendeeStatus.ACCEPTED

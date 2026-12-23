@@ -1,4 +1,4 @@
-"""Unit tests for InterfaceApiCalendarCalendar - task (VTODO) CRUD methods."""
+"""Unit tests for InterfaceApiCalendarTask - task (VTODO) CRUD methods."""
 # pylint: disable=missing-function-docstring
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
@@ -7,7 +7,7 @@ from app.module.calendar.model.CalendarUser import CalendarUser
 
 import pytest
 
-from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarTask import InterfaceApiCalendarTask
 from app.module.calendar.model.CalEvent import CalEvent
 from app.module.calendar.serializer.CalTaskDeserializerDict import CalTaskDeserializerDict
 from app.module.calendar.serializer.CalTaskSerializerDict import CalTaskSerializerDict
@@ -36,7 +36,7 @@ def _make_task(**kwargs):
 
 
 def _build_interface(module=None):
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(InterfaceApiCalendarTask)
     inter.user = MagicMock()
     inter.user.uid = "user@example.com"
     inter.module = module if module is not None else MagicMock()

@@ -240,6 +240,13 @@ def _build_listing_module():
     return module
 
 
+def _replace_in_processor(module, processor_name, **methods):
+    """Replace methods of a processor of the module (ModuleContact._addressbooks...) for the calls of a test."""
+    processor = getattr(module, processor_name)
+    for name, method in methods.items():
+        setattr(processor, name, method)
+
+
 def test_get_contacts_transverse_spans_subscribed_books():
     module = _build_listing_module()
     module.get_contacts(_user(subs={"a": True}), search="ali")
@@ -248,7 +255,7 @@ def test_get_contacts_transverse_spans_subscribed_books():
 
 def test_get_contacts_of_one_book_relies_on_acl_only():
     module = _build_listing_module()
-    module.get_addressbook = MagicMock()
+    _replace_in_processor(module, "_addressbooks", get_addressbook=MagicMock())
     module.get_contacts(_user(subs={"a": True}), addressbook_key="unsubscribed")
     assert module._sources.get_contacts.call_args.kwargs["listed_shared_keys"] is None
 

@@ -9,12 +9,21 @@ from flask_smorest import Blueprint
 from werkzeug.datastructures import FileStorage
 
 from app.config.settings.DomainSettings import UserModuleSettings
+from app.interface.calendar.InterfaceApiCalendarBase import InterfaceApiCalendarBase
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarEvent import InterfaceApiCalendarEvent
+from app.interface.calendar.InterfaceApiCalendarEventFile import InterfaceApiCalendarEventFile
+from app.interface.calendar.InterfaceApiCalendarExportImport import InterfaceApiCalendarExportImport
+from app.interface.calendar.InterfaceApiCalendarExternal import InterfaceApiCalendarExternal
+from app.interface.calendar.InterfaceApiCalendarFreeBusy import InterfaceApiCalendarFreeBusy
+from app.interface.calendar.InterfaceApiCalendarReminder import InterfaceApiCalendarReminder
+from app.interface.calendar.InterfaceApiCalendarTask import InterfaceApiCalendarTask
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.api.is_async import async_endpoint
 from app.utils.api.module_access import is_module_disabled
 from app.utils.api.paginate_sort_filter import collection_paginate, CustomPaginateResponse
 from app.utils.api.share import is_export_forbidden, is_export_request, is_share_any_auth_forbidden
+from app.utils.api.view_attribute import view_interface_class
 from app.utils.errors import (
     ERROR_MODULE_DISABLED,
     ERROR_CALENDAR_EXPORT_DISABLED,
@@ -103,7 +112,8 @@ def init_calendar_config() -> ResponseReturnValue | None:  # pylint: disable=mis
         logger_api.debug("Access denied for %s: calendar export is disabled", request.path)
         return create_api_base_response(None, ERROR_CALENDAR_EXPORT_DISABLED)
 
-    g.inter = InterfaceApiCalendarCalendar(
+    # The view names the interface of its sub-domain
+    g.inter = view_interface_class(InterfaceApiCalendarBase)(
         process_setting=g.process_settings,
         user_domain_settings=g.user_domain_settings,
         user=g.user,
@@ -114,6 +124,7 @@ def init_calendar_config() -> ResponseReturnValue | None:  # pylint: disable=mis
 @blp.route("/calendars")
 class ApiCalendarList(MethodView):
     """API to list and create calendars."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarCalendar
 
     @blp.response(200, CalendarListResponseSchema)
     def get(self) -> ResponseReturnValue:
@@ -134,6 +145,7 @@ class ApiCalendarList(MethodView):
 @blp.route("/calendars/<string:key>")
 class ApiCalendarDetail(MethodView):
     """API to retrieve, update and delete a single calendar."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarCalendar
 
     @blp.response(200, CalendarResponseSchema)
     def get(self, key: str) -> ResponseReturnValue:
@@ -167,32 +179,34 @@ class ApiCalendarExport(MethodView):
     fetch the file with ``GET /jobs/<job_id>/result`` (add ``?download=true`` to
     trigger a browser save dialog).
     """
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarExportImport
 
     @blp.arguments(CalendarExportQueryArgsSchema, location="query", arg_name="query_args")
     @blp.response(202, CalendarExportResponseSchema)
     def get(self, query_args: dict, key: str) -> ResponseReturnValue:
         """Enqueue the export and return the ``job_id`` to poll."""
         logger_api.debug("GET /calendars/%s/export user=%s args=%s", key, g.user.uid, query_args)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExportImport = g.inter
         return interface.export_calendar(key, query_args)
 
 
 @blp.route("/calendars/<string:key>/subscription")
 class ApiCalendarSubscription(MethodView):
     """API to enable or disable the public .ics subscription URL of a calendar."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarExportImport
 
     @blp.response(200, CalendarSubscriptionResponseSchema)
     def post(self, key: str) -> ResponseReturnValue:
         """Activate the public subscription and return its URL + token."""
         logger_api.debug("POST /calendars/%s/subscription user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExportImport = g.inter
         return interface.enable_subscription(key)
 
     @blp.response(200, CalendarResponseSchema)
     def delete(self, key: str) -> ResponseReturnValue:
         """Revoke the public subscription (clears the token)."""
         logger_api.debug("DELETE /calendars/%s/subscription user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExportImport = g.inter
         return interface.disable_subscription(key)
 
 
@@ -204,6 +218,7 @@ class ApiCalendarPublicSubscription(MethodView):
     serve this route without a bearer token. Returns the full calendar as ``text/calendar``, or
     404 if the token does not match an active subscription.
     """
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarExportImport
 
     public_access: bool = True
 
@@ -211,7 +226,7 @@ class ApiCalendarPublicSubscription(MethodView):
         """Serve the calendar matching the token as a text/calendar feed, or 404."""
         # The token is a secret; never log it in full (capability URL - would leak access).
         logger_api.debug("GET /public/calendars/%s... (public subscription)", token[:8])
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExportImport = g.inter
         return interface.export_public_calendar(token)
 
 
@@ -229,6 +244,7 @@ class ApiCalendarImport(MethodView):
 
     With ``?is_async=false``, the import runs synchronously and returns the counters immediately (200).
     """
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarExportImport
 
     accepted_content_types: set[str] = {"multipart/form-data"}
 
@@ -254,7 +270,7 @@ class ApiCalendarImport(MethodView):
                  or import counters and 200 status if sync (?is_async=false).
         """
         logger_api.debug("POST /calendars/%s/import user=%s is_async=%s", key, g.user.uid, is_async)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExportImport = g.inter
         upload: FileStorage | None = files.get("file")
         if upload is None:
             return create_api_base_response(None, ERROR_CALENDAR_IMPORT_NO_FILE)
@@ -269,13 +285,14 @@ class ApiCalendarImport(MethodView):
 @blp.route("/calendars/<string:key>/events")
 class ApiCalendarEventList(MethodView):
     """API to list and create events in a calendar."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEvent
 
     @blp.arguments(CalendarEventQueryArgsSchema, location="query", arg_name="query_args")
     @blp.response(200, CalendarEventListResponseSchema, example=CalendarEventListResponseSchema.example())
     def get(self, query_args: dict, key: str) -> ResponseReturnValue:
         """List events in a calendar, with optional date range and search."""
         logger_api.debug("GET /calendars/%s/events args=%s", key, query_args)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.get_events(key, query_args)
 
     @blp.arguments(CalendarEventCreateSchema, error_status_code=400)
@@ -283,32 +300,34 @@ class ApiCalendarEventList(MethodView):
     def post(self, body: dict, key: str) -> ResponseReturnValue:
         """Create a new event in the calendar."""
         logger_api.debug("POST /calendars/%s/events user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.create_event(key, body)
 
 
 @blp.route("/events")
 class ApiEventList(MethodView):
     """API to list events across all user calendars."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEvent
 
     @blp.arguments(CalendarEventQueryArgsSchema, location="query", arg_name="query_args")
     @blp.response(200, CalendarEventListResponseSchema)
     def get(self, query_args: dict) -> ResponseReturnValue:
         """List events across all calendars of the current user."""
         logger_api.debug("GET /events args=%s user=%s", query_args, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.get_events(None, query_args)
 
 
 @blp.route("/events/<string:event_key>")
 class ApiEventDetail(MethodView):
     """API to retrieve, update and delete a single event."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEvent
 
     @blp.response(200, CalendarEventResponseSchema)
     def get(self, event_key: str) -> ResponseReturnValue:
         """Get a single event by its key."""
         logger_api.debug("GET /events/%s user=%s", event_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.get_event(event_key)
 
     @blp.arguments(CalendarEventPatchSchema, error_status_code=400)
@@ -316,27 +335,28 @@ class ApiEventDetail(MethodView):
     def patch(self, body: dict, event_key: str) -> ResponseReturnValue:
         """Partially update an event."""
         logger_api.debug("PATCH /events/%s user=%s", event_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.patch_event(event_key, body)
 
     @blp.response(200, CalendarEventResponseSchema)
     def delete(self, event_key: str) -> ResponseReturnValue:
         """Delete an event."""
         logger_api.debug("DELETE /events/%s user=%s", event_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.delete_event(event_key)
 
 
 @blp.route("/calendars/<string:key>/tasks")
 class ApiCalendarTaskList(MethodView):
     """API to list and create tasks (VTODO) in a calendar."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarTask
 
     @blp.arguments(CalendarTaskQueryArgsSchema, location="query", arg_name="query_args")
     @blp.response(200, CalendarTaskListResponseSchema)
     def get(self, query_args: dict, key: str) -> ResponseReturnValue:
         """List tasks in a calendar, with optional date range and search."""
         logger_api.debug("GET /calendars/%s/tasks args=%s", key, query_args)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarTask = g.inter
         return interface.get_tasks(key, query_args)
 
     @blp.arguments(CalendarTaskCreateSchema, error_status_code=400)
@@ -344,32 +364,34 @@ class ApiCalendarTaskList(MethodView):
     def post(self, body: dict, key: str) -> ResponseReturnValue:
         """Create a new task in the calendar."""
         logger_api.debug("POST /calendars/%s/tasks user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarTask = g.inter
         return interface.create_task(key, body)
 
 
 @blp.route("/tasks")
 class ApiTaskList(MethodView):
     """API to list tasks across all user calendars."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarTask
 
     @blp.arguments(CalendarTaskQueryArgsSchema, location="query", arg_name="query_args")
     @blp.response(200, CalendarTaskListResponseSchema)
     def get(self, query_args: dict) -> ResponseReturnValue:
         """List tasks across all calendars of the current user."""
         logger_api.debug("GET /tasks args=%s user=%s", query_args, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarTask = g.inter
         return interface.get_tasks(None, query_args)
 
 
 @blp.route("/tasks/<string:task_key>")
 class ApiTaskDetail(MethodView):
     """API to retrieve, update and delete a single task."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarTask
 
     @blp.response(200, CalendarTaskResponseSchema)
     def get(self, task_key: str) -> ResponseReturnValue:
         """Get a single task by its key."""
         logger_api.debug("GET /tasks/%s user=%s", task_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarTask = g.inter
         return interface.get_task(task_key)
 
     @blp.arguments(CalendarTaskPatchSchema, error_status_code=400)
@@ -377,33 +399,35 @@ class ApiTaskDetail(MethodView):
     def patch(self, body: dict, task_key: str) -> ResponseReturnValue:
         """Partially update a task."""
         logger_api.debug("PATCH /tasks/%s user=%s", task_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarTask = g.inter
         return interface.patch_task(task_key, body)
 
     @blp.response(200, CalendarTaskResponseSchema)
     def delete(self, task_key: str) -> ResponseReturnValue:
         """Delete a task."""
         logger_api.debug("DELETE /tasks/%s user=%s", task_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarTask = g.inter
         return interface.delete_task(task_key)
 
 
 @blp.route("/events/<string:event_key>/attendance")
 class ApiEventAttendance(MethodView):
     """API to set the current user's attendance status for an event."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEvent
 
     @blp.arguments(AttendanceSchema)
     @blp.response(200, CalendarEventResponseSchema)
     def post(self, body: dict, event_key: str) -> ResponseReturnValue:
         """Set attendance status (accepted / declined / tentative / delegated) for the current user."""
         logger_api.debug("POST /events/%s/attendance user=%s status=%s", event_key, g.user.uid, body.get("status"))
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.set_attendance_status(event_key, body)
 
 
 @blp.route("/events/<string:event_key>/proposal")
 class ApiEventProposal(MethodView):
     """API to propose a new time for an event the current user is invited to (iTIP COUNTER)."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEvent
 
     @blp.arguments(ProposalSchema)
     @blp.response(200, CalendarEventResponseSchema)
@@ -411,13 +435,14 @@ class ApiEventProposal(MethodView):
         """Propose another start for the event, the duration kept and the answer of the user unchanged: the organizer
         receives a COUNTER."""
         logger_api.debug("POST /events/%s/proposal user=%s", event_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.propose_new_time(event_key, body)
 
 
 @blp.route("/events/<string:event_key>/proposal/accept")
 class ApiEventProposalAccept(MethodView):
     """API to accept the time an attendee proposed for an event the current user organizes."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEvent
 
     @blp.arguments(ProposalAttendeeSchema)
     @blp.response(200, CalendarEventResponseSchema)
@@ -425,26 +450,28 @@ class ApiEventProposalAccept(MethodView):
         """Move the event to the start the attendee proposed, its duration kept: the attendees receive the REQUEST of
         the new revision."""
         logger_api.debug("POST /events/%s/proposal/accept user=%s", event_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.accept_new_time(event_key, body)
 
 
 @blp.route("/events/<string:event_key>/proposal/decline")
 class ApiEventProposalDecline(MethodView):
     """API to decline the time an attendee proposed for an event the current user organizes (iTIP DECLINECOUNTER)."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEvent
 
     @blp.arguments(ProposalAttendeeSchema)
     @blp.response(200, CalendarEventResponseSchema)
     def post(self, body: dict, event_key: str) -> ResponseReturnValue:
         """Decline the time the attendee proposed: it is removed and the attendee receives a DECLINECOUNTER."""
         logger_api.debug("POST /events/%s/proposal/decline user=%s", event_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEvent = g.inter
         return interface.decline_new_time(event_key, body)
 
 
 @blp.route("/events/<string:event_key>/files")
 class ApiEventFileList(MethodView):
     """API to add a file to an event (RFC 8607 managed attachment), by its organizer."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEventFile
 
     accepted_content_types: set[str] = {"multipart/form-data"}
 
@@ -453,7 +480,7 @@ class ApiEventFileList(MethodView):
     def post(self, files: dict, event_key: str) -> ResponseReturnValue:
         """Add the file of the ``file`` part to an event, named and typed after the part."""
         logger_api.debug("POST /events/%s/files user=%s", event_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEventFile = g.inter
         upload: FileStorage = files["file"]
         return interface.create_event_file(
             event_key, data=upload.stream.read(), filename=upload.filename or "", mime_type=upload.mimetype
@@ -463,13 +490,14 @@ class ApiEventFileList(MethodView):
 @blp.route("/events/<string:event_key>/files/<string:file_key>")
 class ApiEventFileDetail(MethodView):
     """API to download, replace and remove a file of an event."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarEventFile
 
     accepted_content_types: set[str] = {"multipart/form-data"}
 
     def get(self, event_key: str, file_key: str) -> ResponseReturnValue:
         """Download a file of an event, always as an attachment."""
         logger_api.debug("GET /events/%s/files/%s user=%s", event_key, file_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEventFile = g.inter
         return interface.get_event_file(event_key, file_key)
 
     @blp.arguments(EventFileUploadSchema, location="files")
@@ -477,7 +505,7 @@ class ApiEventFileDetail(MethodView):
     def put(self, files: dict, event_key: str, file_key: str) -> ResponseReturnValue:
         """Replace a file of an event by the file of the ``file`` part, under a new key."""
         logger_api.debug("PUT /events/%s/files/%s user=%s", event_key, file_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEventFile = g.inter
         upload: FileStorage = files["file"]
         return interface.update_event_file(
             event_key, file_key, data=upload.stream.read(), filename=upload.filename or "", mime_type=upload.mimetype
@@ -487,39 +515,42 @@ class ApiEventFileDetail(MethodView):
     def delete(self, event_key: str, file_key: str) -> ResponseReturnValue:
         """Remove a file from an event."""
         logger_api.debug("DELETE /events/%s/files/%s user=%s", event_key, file_key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarEventFile = g.inter
         return interface.delete_event_file(event_key, file_key)
 
 
 @blp.route("/freebusy")
 class ApiFreeBusy(MethodView):
     """API to query free/busy information for a user."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarFreeBusy
 
     @blp.arguments(FreeBusyRequestSchema)
     @blp.response(200, FreeBusyResponseSchema)
     def post(self, body: dict) -> ResponseReturnValue:
         """Return free/busy periods for the target users as JSON."""
         logger_api.debug("POST /freebusy user=%s targets=%s", g.user.uid, body.get("target_uids"))
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarFreeBusy = g.inter
         return interface.get_freebusy(body)
 
 
 @blp.route("/reminders")
 class ApiReminderList(MethodView):
     """API to list pending reminders for the current user."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarReminder
 
     @blp.arguments(ReminderQueryArgsSchema, location="query", arg_name="query_args")
     @blp.response(200, ReminderListResponseSchema)
     def get(self, query_args: dict) -> ResponseReturnValue:
         """Return reminders whose trigger_at falls within the next N minutes."""
         logger_api.debug("GET /reminders user=%s args=%s", g.user.uid, query_args)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarReminder = g.inter
         return interface.get_reminders(query_args)
 
 
 @blp.route("/calendars/<string:key>/share")
 class ApiCalendarShare(MethodView):
     """API to manage calendar sharing and user permissions."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarCalendar
 
     @blp.response(200, CalendarShareResponseSchema, example=CalendarShareResponseSchema.example())
     def get(self, key: str) -> ResponseReturnValue:
@@ -573,6 +604,7 @@ class ApiSharedCalendarUserList(MethodView):
     Sharing a calendar only offers it: it shows in GET /calendars once the recipient subscribes.
     Not to be confused with /calendars/{key}/subscription, the public .ics link.
     """
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarCalendar
 
     @blp.response(200, SharedCalendarUserListResponseSchema)
     @blp.arguments(SharedCalendarQueryArgsSchema, location="query", arg_name="query_args")
@@ -601,6 +633,7 @@ class ApiSharedCalendarSubscribe(MethodView):
 
     The path parameter is the owner's mail on GET, the calendar key on PUT.
     """
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarCalendar
 
     @blp.response(200, SharedCalendarListResponseSchema)
     def get(self, key: str) -> ResponseReturnValue:
@@ -629,12 +662,13 @@ class ApiSharedCalendarSubscribe(MethodView):
 @blp.route("/external-calendars")
 class ApiExternalCalendarList(MethodView):
     """API to list and create external ICS calendar subscriptions."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarExternal
 
     @blp.response(200, ExternalCalendarListResponseSchema)
     def get(self) -> ResponseReturnValue:
         """List all external calendar subscriptions for the current user."""
         logger_api.debug("GET /external-calendars user=%s", g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExternal = g.inter
         return interface.get_all_calendars(source_type="ics")
 
     @blp.arguments(ExternalCalendarCreateSchema)
@@ -642,19 +676,20 @@ class ApiExternalCalendarList(MethodView):
     def post(self, body: dict) -> ResponseReturnValue:
         """Create a new external ICS calendar subscription."""
         logger_api.debug("POST /external-calendars user=%s url=%s", g.user.uid, body.get("url"))
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExternal = g.inter
         return interface.create_external_calendar(body)
 
 
 @blp.route("/external-calendars/<string:key>")
 class ApiExternalCalendarDetail(MethodView):
     """API to retrieve, update and delete an external ICS calendar."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarExternal
 
     @blp.response(200, ExternalCalendarResponseSchema)
     def get(self, key: str) -> ResponseReturnValue:
         """Get an external calendar by its key."""
         logger_api.debug("GET /external-calendars/%s user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExternal = g.inter
         return interface.get_calendar(key)
 
     @blp.arguments(ExternalCalendarUpdateSchema)
@@ -662,31 +697,32 @@ class ApiExternalCalendarDetail(MethodView):
     def put(self, body: dict, key: str) -> ResponseReturnValue:
         """Update an external calendar."""
         logger_api.debug("PUT /external-calendars/%s user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExternal = g.inter
         return interface.update_calendar(key, body)
 
     @blp.response(200, ExternalCalendarResponseSchema)
     def delete(self, key: str) -> ResponseReturnValue:
         """Delete an external calendar and all its mirrored events."""
         logger_api.debug("DELETE /external-calendars/%s user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExternal = g.inter
         return interface.delete_calendar(key)
 
 
 @blp.route("/external-calendars/<string:key>/sync")
 class ApiExternalCalendarSync(MethodView):
     """API to trigger and monitor sync for an external ICS calendar."""
+    interface_class: type[InterfaceApiCalendarBase] = InterfaceApiCalendarExternal
 
     @blp.response(200, SyncStatusResponseSchema)
     def get(self, key: str) -> ResponseReturnValue:
         """Get the sync status for an external calendar."""
         logger_api.debug("GET /external-calendars/%s/sync user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExternal = g.inter
         return interface.get_sync_status(key)
 
     @blp.response(202, SyncTriggerResponseSchema)
     def post(self, key: str) -> ResponseReturnValue:
         """Enqueue a manual sync for an external calendar (returns a job_id)."""
         logger_api.debug("POST /external-calendars/%s/sync user=%s", key, g.user.uid)
-        interface: InterfaceApiCalendarCalendar = g.inter
+        interface: InterfaceApiCalendarExternal = g.inter
         return interface.sync_external_calendar(key)

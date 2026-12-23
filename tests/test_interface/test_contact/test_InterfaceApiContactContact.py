@@ -2,7 +2,11 @@
 from unittest.mock import MagicMock, patch
 
 from app.auth.User import User
+from app.interface.contact.InterfaceApiContactAddressBook import InterfaceApiContactAddressBook
+from app.interface.contact.InterfaceApiContactAutocomplete import InterfaceApiContactAutocomplete
 from app.interface.contact.InterfaceApiContactContact import InterfaceApiContactContact
+from app.interface.contact.InterfaceApiContactExportImport import InterfaceApiContactExportImport
+from app.interface.contact.InterfaceApiContactList import InterfaceApiContactList
 from app.module.contact.ModuleContact import ModuleContact
 from app.module.contact.model.CardAddressBook import CardAddressBook
 from app.module.contact.model.CardContact import CardContact
@@ -29,8 +33,15 @@ from app.utils.db.Condition import Order
 from app.utils.exceptions import RequestException
 
 
+class _Interfaces(
+    InterfaceApiContactAddressBook, InterfaceApiContactAutocomplete, InterfaceApiContactContact,
+    InterfaceApiContactExportImport, InterfaceApiContactList,
+):
+    """The contact interfaces of the REST API these tests exercise, as one."""
+
+
 def _build_interface(subs=None):
-    inter = object.__new__(InterfaceApiContactContact)
+    inter = object.__new__(_Interfaces)
     inter.user = User(uid="alice@example.com")
     inter.user.profile.folders = {"ADDRESSBOOKS": {"OWNER": {}, "SUBS": dict(subs or {})}}
     inter.module = MagicMock()

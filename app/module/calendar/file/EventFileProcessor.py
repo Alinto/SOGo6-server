@@ -11,7 +11,7 @@ from app.module.calendar.CalendarConst import MAX_EVENT_FILES
 from app.module.calendar.model.CalAttachment import CalAttachment
 from app.module.calendar.model.CalEventFile import CalEventFile
 from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, RecurrenceScopeProcessor, ScopeResult
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction, RecurrenceScopeEngine, ScopeResult
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
@@ -153,20 +153,20 @@ class EventFileProcessor:
         calendar_user: CalendarUser,
         keep_occurrence_times: bool = False,
     ) -> ScopeResult:
-        """Apply an update of the organizer (RecurrenceScopeProcessor.process, with keep_occurrence_times). The update
+        """Apply an update of the organizer (RecurrenceScopeEngine.process, with keep_occurrence_times). The update
         keeps the files of the event whatever it lists, and the files it brings (see take_received) join those of the
         series, whether it changed anything else or not, the update comparing no files. A new series split from it gets
         a copy of its files, made before it is written, so that two events never share a key. The files stored for the
         update are deleted when it cannot be written."""
         event_update.files = original.files
         stored: list[CalEventFile] = self.take_received(event_update, calendar_user=calendar_user, keep=True)
-        split: bool = RecurrenceScopeProcessor.splits_series(original, event_update)
+        split: bool = RecurrenceScopeEngine.splits_series(original, event_update)
         copies: list[CalEventFile] = []
         try:
             if split:
                 copies = self.copy(original.files)
             event_update.files = copies if split else original.files
-            scope_result: ScopeResult = RecurrenceScopeProcessor.process(
+            scope_result: ScopeResult = RecurrenceScopeEngine.process(
                 source=source,
                 original=original,
                 event_update=event_update,

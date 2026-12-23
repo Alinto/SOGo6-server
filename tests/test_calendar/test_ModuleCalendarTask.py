@@ -125,6 +125,7 @@ def _build_module(sources: dict):
     module._sources = sources_mock
     module._imip = ImipProcessor(sources_mock)
     module._db = MagicMock()
+    module._files = MagicMock()
     return module
 
 

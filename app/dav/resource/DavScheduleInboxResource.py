@@ -22,7 +22,7 @@ from app.manager.dav.protocol.model.DavSupportedPrivilegeSet import DavSupported
 
 if TYPE_CHECKING:
     from app.dav.model.DavAccount import DavAccount
-    from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
+    from app.interface.calendar.InterfaceDavCalendarBase import InterfaceDavCalendarBase
     from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
 
@@ -56,12 +56,12 @@ class DavScheduleInboxResource(DavResource):
         )
     )
 
-    def __init__(self, account: DavAccount, calendar_interface: InterfaceDavCalendar) -> None:
+    def __init__(self, account: DavAccount, calendar_interface: InterfaceDavCalendarBase) -> None:
         super().__init__(path=DavPath.schedule_inbox(account), account=account)
-        self._calendar_interface: InterfaceDavCalendar = calendar_interface
+        self._calendar_interface: InterfaceDavCalendarBase = calendar_interface
 
     def schedules(self) -> bool:
-        """Return whether the server sends the iMIP messages of the user (see InterfaceDavCalendar.schedules)."""
+        """Return whether the server sends the iMIP messages of the user (see InterfaceDavCalendarBase.schedules)."""
         return self._calendar_interface.schedules()
 
     def reports(self) -> tuple[DavName, ...]:

@@ -1,4 +1,4 @@
-"""Unit tests for InterfaceApiCalendarCalendar - the files of the events."""
+"""Unit tests for InterfaceApiCalendarEventFile - the files of the events."""
 from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
@@ -6,7 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.config.settings.DomainSettings import CalendarContactSettingsObj
-from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
+from app.interface.calendar.InterfaceApiCalendarEvent import InterfaceApiCalendarEvent
+from app.interface.calendar.InterfaceApiCalendarEventFile import InterfaceApiCalendarEventFile
 from app.module.calendar.imip.ImipBuilder import ImipBuilder
 from app.module.calendar.model.CalAttendee import CalAttendee
 from app.module.calendar.model.CalEvent import CalEvent
@@ -20,6 +21,11 @@ from app.utils.exceptions import RequestException
 from tests.test_calendar.fake_sources import FakeSources
 from tests.test_calendar.fake_storage import FakeStorage
 
+
+class _Interfaces(InterfaceApiCalendarEventFile, InterfaceApiCalendarEvent):
+    """The calendar interfaces of the REST API these tests exercise, as one."""
+
+
 _FILE = CalEventFile(key="k1", filename="a.pdf", mime_type="application/pdf", size=3)
 _START = datetime(2026, 3, 1, 9, tzinfo=timezone.utc)
 
@@ -32,7 +38,7 @@ def _make_event():
 
 
 def _build_interface(module):
-    inter = object.__new__(InterfaceApiCalendarCalendar)
+    inter = object.__new__(_Interfaces)
     inter.user = MagicMock()
     inter.user.uid = "user@example.com"
     inter.user.mail = "user@example.com"

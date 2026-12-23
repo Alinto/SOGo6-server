@@ -12,7 +12,7 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
-from app.module.calendar.rrule.RecurrenceScopeProcessor import EventAction, ScopeResult
+from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction, ScopeResult
 from app.module.calendar.source.CalendarSourceDb import CalendarSourceDb
 from app.module.calendar.source.CalendarSourceIcsMirror import CalendarSourceIcsMirror
 from app.utils import errors as err

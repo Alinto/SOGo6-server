@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
-class AttendanceProcessor:
+class AttendanceEngine:
     """Applies an attendee participation status on a stored event.
 
     Shared by every path through which a response can reach a calendar - a user answering their own
@@ -130,7 +130,7 @@ class AttendanceProcessor:
             # Never before the last answer of the attendee, which its clock may date ahead of the server's
             now: datetime = datetime.now(timezone.utc)
             declined_at: datetime = max(now, proposing.reply_dtstamp) if proposing.reply_dtstamp else now
-            declined: CalEvent | None = AttendanceProcessor.drop_proposal(
+            declined: CalEvent | None = AttendanceEngine.drop_proposal(
                 source=source, event=event, attendee_email=proposing.email, declined_at=declined_at
             )
         except RequestException:

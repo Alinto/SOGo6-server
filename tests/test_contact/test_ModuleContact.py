@@ -46,7 +46,15 @@ def _build_module():
     module._file.save_all.side_effect = lambda previous, incoming, max_size: incoming
     module._file.load_all.side_effect = lambda values: values
     module._file.purge_orphans.return_value = 0
+    module._agent = None
     return module
+
+
+def _replace_in_processor(module, processor_name, **methods):
+    """Replace methods of a processor of the module (ModuleContact._addressbooks...) for the calls of a test."""
+    processor = getattr(module, processor_name)
+    for name, method in methods.items():
+        setattr(processor, name, method)
 
 
 # ========== create_personal_addressbook ==========
@@ -395,8 +403,10 @@ def test_import_addressbook_creates_book_and_imports_content():
     module = _build_module()
     source = _import_source()
     created_book = _book(key="new-ab")
-    module.create_addressbook = lambda user, book, user_sources=None: created_book
-    module._get_writable_addressbook = lambda *a, **k: source
+    _replace_in_processor(
+        module, "_addressbooks", create_addressbook=lambda user, book, user_sources=None: created_book,
+    )
+    _replace_in_processor(module, "_addressbooks", get_writable_addressbook=lambda *a, **k: source)
     c1 = CardContact(display_name="Alice", uid="u1")
     c2 = CardContact(display_name="Bob", uid="u2")
     content = AddressBookContent(contacts=[c1, c2], lists=[CardList(name="Team", uid="l1", member_contacts=[c1, c2])])
@@ -412,7 +422,7 @@ def test_import_contact_updates_when_uid_already_exists():
     source = _import_source()
     existing = CardContact(display_name="Old", uid="u1", key="existing-key", db_id=7)
     source.get_contact_by_uid.side_effect = lambda uid: existing if uid == "u1" else None
-    module._get_writable_addressbook = lambda *a, **k: source
+    _replace_in_processor(module, "_addressbooks", get_writable_addressbook=lambda *a, **k: source)
     result = module.import_contact(_user(), "ab-k", [CardContact(display_name="New", uid="u1")])
     assert (result.contacts_inserted, result.contacts_updated) == (0, 1)
     source.update_contact.assert_called_once()
@@ -430,7 +440,7 @@ def test_import_contact_skips_a_failing_entry_without_aborting():
         return contact
 
     source.insert_contact.side_effect = _insert
-    module._get_writable_addressbook = lambda *a, **k: source
+    _replace_in_processor(module, "_addressbooks", get_writable_addressbook=lambda *a, **k: source)
     result = module.import_contact(
         _user(), "ab-k", [CardContact(display_name="Ok", uid="u1"), CardContact(display_name="Bad", uid="bad")])
     assert (result.contacts_inserted, result.skipped) == (1, 1)
@@ -442,7 +452,7 @@ def test_import_list_upserts_into_existing_book():
     source = _import_source()
     in_book = {"m1": CardContact(uid="m1", key="book-m1"), "m2": CardContact(uid="m2", key="book-m2")}
     source.get_contact_by_uid.side_effect = in_book.get
-    module._get_writable_addressbook = lambda *a, **k: source
+    _replace_in_processor(module, "_addressbooks", get_writable_addressbook=lambda *a, **k: source)
     members = [CardContact(uid="m1", key="doc-m1"), CardContact(uid="m2", key="doc-m2")]
     result = module.import_list(_user(), "ab-k", [CardList(name="Team", uid="l1", member_contacts=members)])
     assert (result.lists_inserted, result.skipped) == (1, 0)
@@ -455,7 +465,7 @@ def test_import_list_finds_its_members_in_the_book():
     source = _import_source()
     in_book = {"m1": CardContact(uid="m1", key="book-m1")}
     source.get_contact_by_uid.side_effect = in_book.get
-    module._get_writable_addressbook = lambda *a, **k: source
+    _replace_in_processor(module, "_addressbooks", get_writable_addressbook=lambda *a, **k: source)
     members = [CardContact(uid="m1"), CardContact(uid="not-in-book")]
     module.import_list(_user(), "ab-k", [CardList(name="Team", uid="l1", member_contacts=members)])
     assert source.insert_list.call_args.args[0].members == ["book-m1"]
@@ -466,7 +476,7 @@ def test_import_list_updates_when_uid_already_exists():
     source = _import_source()
     existing = CardList(id=9, key="existing-key", uid="l1", addressbook_key="ab-k", name="Old")
     source.get_list_by_uid.side_effect = lambda uid: existing if uid == "l1" else None
-    module._get_writable_addressbook = lambda *a, **k: source
+    _replace_in_processor(module, "_addressbooks", get_writable_addressbook=lambda *a, **k: source)
     result = module.import_list(_user(), "ab-k", [CardList(name="New", uid="l1")])
     assert (result.lists_inserted, result.lists_updated) == (0, 1)
     source.update_list.assert_called_once()
@@ -485,7 +495,7 @@ def test_import_list_skips_a_failing_entry_without_aborting():
         return card_list
 
     source.insert_list.side_effect = _insert
-    module._get_writable_addressbook = lambda *a, **k: source
+    _replace_in_processor(module, "_addressbooks", get_writable_addressbook=lambda *a, **k: source)
     result = module.import_list(
         _user(), "ab-k", [CardList(name="Ok", uid="l1"), CardList(name="Bad", uid="bad")])
     assert (result.lists_inserted, result.skipped) == (1, 1)
