@@ -48,6 +48,7 @@ def _build_sources(owned=(), by_key=None, direct=(), anyone=()):
     """
     by_key = dict(by_key or {})
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     sources._db = MagicMock()
     sources._repo_calendar = MagicMock()
     sources._repo_calendar.find_all.return_value = list(owned)

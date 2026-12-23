@@ -19,6 +19,7 @@ from app.utils.exceptions import RequestException
 
 def _build_sources():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     sources._db = MagicMock()
     sources._repo_calendar = MagicMock()
     return sources
@@ -54,6 +55,7 @@ def test_get_by_share_token_returns_none_when_absent():
 def test_apply_action_insert_carries_attendee_reminders_on_split():
     """A split sub-series propagated to an attendee carries that attendee's own reminders."""
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     reminder = CalReminder(method=ReminderMethod.POPUP, minutes_before=15)
     origin = _event(9, reminders=[reminder])
     att_source = MagicMock()
@@ -68,6 +70,7 @@ def test_apply_action_insert_carries_attendee_reminders_on_split():
 def test_apply_action_insert_strips_reminders_for_plain_event():
     """A non-split insert never inherits the organizer's reminders."""
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_source = MagicMock()
     att_source.calendar.key = "att-cal"
     new_evt = _event(9, reminders=[CalReminder(method=ReminderMethod.POPUP, minutes_before=15)])
@@ -85,6 +88,7 @@ def _organized_event(attendees=("alice@x",), organizer="boss@x", **kwargs):
 
 def test_propagate_update_applies_organizer_content_to_attendee_copy():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_copy = _event(9)
     att_copy.title = "Old"
     att_source = MagicMock()
@@ -99,6 +103,7 @@ def test_propagate_update_applies_organizer_content_to_attendee_copy():
 
 def test_propagate_delete_master_removes_attendee_copy():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_source = MagicMock()
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     ev = _organized_event()
@@ -109,6 +114,7 @@ def test_propagate_delete_master_removes_attendee_copy():
 
 def test_propagate_delete_occurrence_removes_attendee_occurrence():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_occ = _event(9)
     att_source = MagicMock()
     att_source.get_event_by_recurrence_id.return_value = att_occ
@@ -123,6 +129,7 @@ def test_propagate_delete_occurrence_removes_attendee_occurrence():
 
 def test_propagate_skips_organizer_and_external_attendees():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     local = MagicMock()
     sources._resolve_attendee_source = MagicMock(side_effect=lambda email: local if email == "alice@x" else None)
     ev = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
@@ -134,6 +141,7 @@ def test_propagate_skips_organizer_and_external_attendees():
 
 def test_propagate_no_attendees_is_noop():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     sources._resolve_attendee_source = MagicMock()
     ev = _event(9, organizer=CalOrganizer(email="boss@x"), attendees=[])
     sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]))
@@ -144,6 +152,7 @@ def test_propagate_no_attendees_is_noop():
 
 def test_sync_attendee_list_adds_copy_for_new_attendee():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     new_src = MagicMock()
     new_src.calendar.key = "bob-cal"
     sources._resolve_attendee_source = MagicMock(return_value=new_src)
@@ -156,6 +165,7 @@ def test_sync_attendee_list_adds_copy_for_new_attendee():
 
 def test_sync_attendee_list_removes_copy_for_dropped_attendee():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     drop_src = MagicMock()
     sources._resolve_attendee_source = MagicMock(return_value=drop_src)
     original = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")

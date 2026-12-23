@@ -116,3 +116,11 @@ REMINDER_EMAIL_DEFAULT_TITLE: str = "Event"  # fallback when the event has no ti
 # content change by an attendee is then dropped with no feedback. This flag is the server-side safety
 # net for the tolerant behavior.
 REJECT_ATTENDEE_CONTENT_CHANGE: bool = True
+
+# Resources (rooms, things): booking check and default share of a resource's personal calendar.
+# A recurring event is checked against the resource's bookings over this many days from its start
+# (SOGo 5 checks one year too): a series without end cannot be checked forever.
+RESOURCE_BOOKING_HORIZON_DAYS: int = 365
+# Share level given to "anyone" (<default>) on a resource's personal calendar when it is created,
+# unless the user source sets US_RESOURCE_DEFAULT_ACL. Seeing the calendar is what allows booking.
+RESOURCE_DEFAULT_ACL_LEVEL: str = "view-date-time"
