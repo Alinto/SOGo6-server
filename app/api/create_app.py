@@ -19,11 +19,12 @@ from app.auth.service.VoucherMfaService import VoucherMfaService, MfaSession
 from app.auth.mfa_access import is_endpoint_allowed_for_mfa_stage
 from app.auth.service.VoucherAdminService import VoucherAdminService
 from app.config.settings.ProcessSetting import process_config
-from app.config.init_config import init_worker, init_get_system_and_default_domain_settings, init_get_user_domain_settings, init_get_domain_settings
+from app.config.init_config import init_worker, init_get_request_settings, init_get_user_domain_settings, init_get_domain_settings
 import app.utils.errors as err
 from app.utils.api.ApiBaseResponse import create_api_base_response, ApiBaseResponse
 from app.utils import constants as cs
-from app.utils.logger.logger import logger, logger_api
+from app.config.settings.DebugSettings import apply_debug_settings
+from app.utils.logger.logger import logger, logger_api, set_log_context, clear_log_context
 from app.utils.exceptions import AggravatedException
 
 #Apis
@@ -111,6 +112,8 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
         """
         Only used in debug to log request received
         """
+        # The context of the previous request of this thread is cleared at its teardown, clear it anyway
+        clear_log_context()
 
         # Log the information
         logger_api.info("Received: \"%s %s %s\"", request.method, request.path, request.environ.get('SERVER_PROTOCOL', 'Unknown'))
@@ -184,6 +187,9 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
             g.mfa_voucher_invalid = mfa_voucher_invalid
         elif kind == cs.API_ADMIN:
             g.admin = admin
+            if admin is not None and admin.authenticated:
+                #Admin actions show in the logs as uid=admin:<uid>, apart from users of the same uid
+                set_log_context(f"admin:{admin.uid}")
         return None
 
     if kind == cs.API_BASIC:
@@ -258,7 +264,8 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
             """
             if 'process_settings' not in g:
                 g.process_settings = process_config
-            system_settings, default_domain_settings = init_get_system_and_default_domain_settings()
+            system_settings, default_domain_settings, debug_settings = init_get_request_settings()
+            apply_debug_settings(debug_settings)
             if 'system_settings' not in g:
                 g.system_settings = system_settings
             if 'default_domain' not in g:
@@ -276,6 +283,8 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
                         else:
                             g.user_domain_settings = default_domain_settings
                     else:
+                        #Set before filling the user, so a traced user also gets the logs of its user source
+                        set_log_context(user.uid, user.domain)
                         g.user_domain_settings = init_get_user_domain_settings(user, default_domain_settings)
                         inter = InterfaceAuthUser(process_config, system_settings, g.user_domain_settings, user=user)
                         #Fills g.user itself (user source info, profile...)
@@ -318,6 +327,13 @@ def register_after_request(base_blueprint: Blueprint) -> None:
                         create_api_base_response(body, err.ERROR_VALIDATION_ERROR)
                     ))
         return response
+
+    @base_blueprint.teardown_request
+    def clear_user_log_context(_: BaseException | None) -> None:
+        """
+        The worker thread serves other users next: forget the user of this request in the logs
+        """
+        clear_log_context()
 
 def register_route(flask_api: Api, name: str, sogo_state: int) -> None:
     """

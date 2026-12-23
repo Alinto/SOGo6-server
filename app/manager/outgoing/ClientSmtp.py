@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import smtplib
+from logging import DEBUG
 from email.message import Message
 from socket import timeout as sock_timeout, gaierror
 from ssl import SSLError
 import base64
-from logging import WARNING
 
 from app.manager.outgoing.ClientOutgoing import ClientOutgoing
 from app.utils.exceptions import BugException, RequestException
-from app.utils.logger.logger import logger_mail_outgoing
+from app.utils.logger.logger import log_protocol, logger_mail_outgoing
 from app.utils import errors as err
 from app.utils import constants as cs
 from app.utils.tls import create_ssl_context
@@ -43,6 +43,19 @@ class ClientSmtp(ClientOutgoing):
         self.timeout = timeout
         self.connection: smtplib.SMTP | smtplib.SMTP_SSL | None = None
 
+    @staticmethod
+    def _enable_protocol_log(connection: smtplib.SMTP) -> None:
+        """
+        If logger_mail_outgoing is at DEBUG for this request (level or user trace), write the SMTP exchange of this
+        connection to it (smtplib writes to stderr otherwise). Off during AUTH, see login.
+        The greeting and STARTTLS, done when the connection is created, are not written
+        """
+        if not logger_mail_outgoing.isEnabledFor(DEBUG):
+            return
+        setattr(connection, "_print_debug",
+                lambda *args: log_protocol(logger_mail_outgoing, " ".join(str(arg) for arg in args)))
+        connection.set_debuglevel(1)
+
     def connect(self) -> None:
         """
         Open connection with the SMTP server according to the encryption setting.
@@ -60,8 +73,7 @@ class ClientSmtp(ClientOutgoing):
                 raise BugException(f"Unknown encryption given: {self.encryption}")
 
             if self.connection:
-                if logger_mail_outgoing.level < WARNING:
-                    self.connection.set_debuglevel(1) #Add smtplib log only if the logger is below warning
+                self._enable_protocol_log(self.connection)
                 self.connection.ehlo()
                 logger_mail_outgoing.info(self.connection.esmtp_features)
 
@@ -94,6 +106,10 @@ class ClientSmtp(ClientOutgoing):
             raise BugException("Cannot login: not connected to SMTP server", err.ERROR_SMTP_FAILED)
 
         logger_mail_outgoing.info("Logging in as %s using auth_mech=%s", username, self.auth_mech)
+
+        #No protocol log during AUTH: it holds the password (base64)
+        debug_level = getattr(self.connection, "debuglevel", 0)
+        self.connection.set_debuglevel(0)
 
         try:
             if self.auth_mech == "none":
@@ -132,6 +148,9 @@ class ClientSmtp(ClientOutgoing):
         except smtplib.SMTPException as e:
             logger_mail_outgoing.error("SMTP login error for %s: %s", username, e)
             raise RequestException(str(e), err.ERROR_SMTP_FAILED) from e
+        finally:
+            #Protocol log back on (it was off during AUTH, which holds the password)
+            self.connection.set_debuglevel(debug_level)
 
     def send_mail(self, message: Message, to_addrs: list[str] | None = None) -> None:
         """Send a mail using an email.message.Message object.
