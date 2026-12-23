@@ -28,7 +28,7 @@ def test_create_defaults():
     result = schema.load({"name": "Work"})
     assert result["name"] == "Work"
     assert result["color"] == "#3B82F6"
-    assert result["timezone"] == "UTC"
+    assert "timezone" not in result
     assert result["description"] is None
 
 

@@ -437,13 +437,28 @@ def test_import_contact_skips_a_failing_entry_without_aborting():
 
 
 def test_import_list_upserts_into_existing_book():
+    # A key a document gives its contacts (the ones of the book exported) is never taken: the uid finds the member
     module = _build_module()
     source = _import_source()
+    in_book = {"m1": CardContact(uid="m1", key="book-m1"), "m2": CardContact(uid="m2", key="book-m2")}
+    source.get_contact_by_uid.side_effect = in_book.get
     module._get_writable_addressbook = lambda *a, **k: source
-    members = [CardContact(uid="m1", key="key-m1"), CardContact(uid="m2", key="key-m2")]
+    members = [CardContact(uid="m1", key="doc-m1"), CardContact(uid="m2", key="doc-m2")]
     result = module.import_list(_user(), "ab-k", [CardList(name="Team", uid="l1", member_contacts=members)])
     assert (result.lists_inserted, result.skipped) == (1, 0)
-    assert source.insert_list.call_args.args[0].members == ["key-m1", "key-m2"]
+    assert source.insert_list.call_args.args[0].members == ["book-m1", "book-m2"]
+
+
+def test_import_list_finds_its_members_in_the_book():
+    # The members are the contacts of the document, without key: the ones of the book with their uid
+    module = _build_module()
+    source = _import_source()
+    in_book = {"m1": CardContact(uid="m1", key="book-m1")}
+    source.get_contact_by_uid.side_effect = in_book.get
+    module._get_writable_addressbook = lambda *a, **k: source
+    members = [CardContact(uid="m1"), CardContact(uid="not-in-book")]
+    module.import_list(_user(), "ab-k", [CardList(name="Team", uid="l1", member_contacts=members)])
+    assert source.insert_list.call_args.args[0].members == ["book-m1"]
 
 
 def test_import_list_updates_when_uid_already_exists():

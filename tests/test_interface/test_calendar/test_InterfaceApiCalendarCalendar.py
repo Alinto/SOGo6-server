@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.api.v1.calendar.schemas.calendar import CalendarCreateSchema
 from app.auth.User import User
 from app.interface.calendar.InterfaceApiCalendarCalendar import InterfaceApiCalendarCalendar
 from app.module.calendar.CalendarConst import MAX_FREEBUSY_ATTENDEES
@@ -48,6 +49,13 @@ def _created_calendar(inter) -> CalCalendar:
 def test_create_calendar_defaults_to_user_timezone():
     inter = _build_interface(user_tz="Europe/Paris")
     inter.create_calendar({"name": "Work"})
+    assert _created_calendar(inter).timezone == "Europe/Paris"
+
+
+def test_create_calendar_loaded_without_timezone_takes_user_timezone():
+    # The body as the API schema loads a request without timezone
+    inter = _build_interface(user_tz="Europe/Paris")
+    inter.create_calendar(CalendarCreateSchema().load({"name": "Work"}))
     assert _created_calendar(inter).timezone == "Europe/Paris"
 
 

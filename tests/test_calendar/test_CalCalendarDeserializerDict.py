@@ -31,6 +31,32 @@ def test_deserialize_with_update_merges_mutable_and_coerces_default_type():
     assert origin.name == "Old"  # origin not mutated
 
 
+def test_deserialize_with_update_merges_sync_config():
+    origin = CalCalendar(
+        key="k", user_uid="u", name="C",
+        sync_config={"url": "https://example.org/a.ics", "sync_interval_minutes": 60, "sync_status": "success"},
+    )
+    merged = _deserializer.deserialize_with_update(origin, {"sync_config": {"sync_interval_minutes": 30}})
+    assert merged.sync_config == {
+        "url": "https://example.org/a.ics", "sync_interval_minutes": 30, "sync_status": "success",
+    }
+    assert origin.sync_config["sync_interval_minutes"] == 60
+
+
+def test_deserialize_with_update_another_url_resets_the_sync_state():
+    origin = CalCalendar(
+        key="k", user_uid="u", name="C",
+        sync_config={
+            "url": "https://example.org/a.ics", "sync_interval_minutes": 60, "sync_status": "failed",
+            "last_sync": "2026-12-22T10:00:00+00:00", "sync_error": "HTTP 404",
+        },
+    )
+    merged = _deserializer.deserialize_with_update(origin, {"sync_config": {"url": "https://example.org/b.ics"}})
+    assert merged.sync_config == {
+        "url": "https://example.org/b.ics", "sync_interval_minutes": 60, "sync_status": "pending",
+    }
+
+
 def test_deserialize_with_update_ignores_immutable_fields():
     origin = CalCalendar(key="k", user_uid="u", name="C")
     merged = _deserializer.deserialize_with_update(origin, {"key": "other", "user_uid": "intruder"})

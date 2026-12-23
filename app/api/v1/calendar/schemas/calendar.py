@@ -22,8 +22,9 @@ class CalendarCreateSchema(Schema):
                                 metadata={"example": "#3B82F6"})
     description = fields.String(load_default=None, allow_none=True,
                                 metadata={"example": "Professional calendar"})
-    timezone    = fields.String(load_default="UTC", validate=validate.Length(max=64),
-                                metadata={"example": "Europe/Paris"})
+    timezone    = fields.String(validate=validate.Length(max=64),
+                                metadata={"example": "Europe/Paris",
+                                          "description": "IANA time zone; the time zone of the user when omitted."})
     include_in_freebusy        = fields.Boolean(load_default=True,
                                 metadata={"description": "When false, this calendar's events are excluded from the owner's free/busy."})
     default_event_duration_min = fields.Integer(load_default=None, allow_none=True,

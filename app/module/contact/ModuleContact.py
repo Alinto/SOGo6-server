@@ -787,12 +787,20 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
     ) -> ContactImportResult:
         """Import distribution lists into an existing address book, upserting by uid (create + edit rights).
 
-        A list's members must already exist in the book (its member_contacts were linked by the document
-        deserializer); a member with no resolvable key is dropped.
+        A list's members must already exist in the book: its member_contacts, linked by the document deserializer
+        to the contacts of the document, are found in the book by their uid, never by a key the document gives (the
+        one of the book it was exported from); a member the book does not hold is dropped.
         """
         source: ContactSource = self._get_writable_addressbook(
             user, key, RIGHT_CREATE, RIGHT_EDIT, user_sources=user_sources,
         )
+        for card_list in lists:
+            in_book: list[CardContact] = []
+            for member in card_list.member_contacts:
+                found: CardContact | None = source.get_contact_by_uid(member.uid) if member.uid else None
+                if found is not None:
+                    in_book.append(found)
+            card_list.member_contacts = in_book
         result: ContactImportResult = ContactImportResult()
         self._upsert_lists(source, lists, result)
         return result
