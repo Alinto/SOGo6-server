@@ -43,19 +43,24 @@ class TestEncryptDecryptIntegration:
             decrypted = decrypt_password(encrypted, aes_key)
             assert decrypted == password, f"Failed for password: {password}"
 
+    def test_empty_password(self, aes_key):
+        assert encrypt_password("", aes_key) == ""
+        assert decrypt_password("", aes_key) == ""
+
     def test_decrypt_with_another_key_fails(self, aes_key):
         encrypted = encrypt_password("secret", aes_key)
         other_key = base64.b64encode(os.urandom(32)).decode('utf-8')
-        try:
-            decrypted = decrypt_password(encrypted, other_key)
-        except ValueError:  # bad padding: the usual outcome
-            return
-        assert decrypted != "secret"  # padding valid by chance: garbage
+        with pytest.raises(crypto_utils.RequestException):
+            decrypt_password(encrypted, other_key)
 
-    @pytest.mark.parametrize("function", [encrypt_password, decrypt_password])
-    def test_empty_key_raises(self, function):
-        with pytest.raises(ValueError, match="SOGO_AES_ENC_KEY is not set"):
-            function("c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0", "")
+    @pytest.mark.parametrize("value", ["not encrypted", "c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0", "v1:0:####"])
+    def test_decrypt_an_invalid_value_fails(self, aes_key, value):
+        with pytest.raises(crypto_utils.RequestException):
+            decrypt_password(value, aes_key)
+
+    def test_empty_key_raises(self):
+        with pytest.raises(crypto_utils.RequestException, match="SOGO_AES_ENC_KEY is not set"):
+            encrypt_password("secret", "")
 
 
 class TestEncryptBytes:
@@ -100,6 +105,8 @@ class TestEncryptBytes:
         with pytest.raises(crypto_utils.RequestException):
             crypto_utils.decrypt_bytes(token, b"aad", "another-key-0123456789")
 
-    def test_gcm_key_differs_from_cbc_key(self, aes_key):
-        """The GCM key is derived with HKDF, never the raw master key used by encrypt_password."""
-        assert crypto_utils._get_bytes_encryption_key(aes_key) != crypto_utils.get_encryption_key(aes_key)  # pylint: disable=protected-access
+    def test_one_key_per_usage(self, aes_key):
+        """A value encrypted for a usage can't be read as another one"""
+        token = crypto_utils.encrypt_bytes(b"data", b"aad", aes_key, crypto_utils.HKDF_INFO_SETTINGS)
+        with pytest.raises(crypto_utils.RequestException):
+            crypto_utils.decrypt_bytes(token, b"aad", aes_key, crypto_utils.HKDF_INFO_PASSWORDS)
