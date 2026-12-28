@@ -72,3 +72,30 @@ def test_change_key_does_not_echo_the_key(client, admin_headers, key_module):
     assert resp.status_code == 400
     assert "short-secret" not in resp.get_data(as_text=True)
     key_module.change_key.assert_not_called()
+
+
+LOST = {"settings": [{"domain": None, "setting": "USER_SOURCE.ldap1.US_LDAP_BIND_DN_PWD"}],
+        "external_accounts": [{"uid": "jdoe", "account_id": "a1", "server": "mail_server"}],
+        "mail_keys": [{"uid": "jdoe", "protocol": "pgp", "email": "jdoe@example.org", "fingerprint": "ab12"}]}
+
+
+@pytest.mark.parametrize("body, confirm", [({}, False), ({"confirm": False}, False), ({"confirm": True}, True)])
+def test_reset(client, admin_headers, key_module, body, confirm):
+    key_module.reset.return_value = {"is_reset": confirm, **LOST}
+    resp = client.post(f"{URL}/reset", json=body, headers=admin_headers)
+    assert resp.status_code == 200
+    assert resp.get_json()["data"] == {"is_reset": confirm, **LOST}
+    key_module.reset.assert_called_once_with(confirm)
+    key_module.close.assert_called_once()
+
+
+def test_reset_refused(client, admin_headers, key_module):
+    key_module.reset.side_effect = RequestException(error=err.ERROR_ENCRYPTION_KEY_UNCHANGED)
+    resp = client.post(f"{URL}/reset", json={"confirm": True}, headers=admin_headers)
+    assert resp.status_code == 409
+    key_module.close.assert_called_once()
+
+
+def test_reset_needs_an_admin(client, key_module):
+    assert client.post(f"{URL}/reset", json={"confirm": True}).status_code == 401
+    key_module.reset.assert_not_called()

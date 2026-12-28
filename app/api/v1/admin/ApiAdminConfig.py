@@ -258,6 +258,23 @@ class ApiAdminConfigEncryptionKey(MethodView):
         interface_api : InterfaceApiAdminConfig = g.inter
         return interface_api.change_encryption_key(new_data["old_key"], g.admin.uid)
 
+@blp.route("/encryption-key/reset")
+class ApiAdminConfigEncryptionKeyReset(MethodView):
+    """
+    Action, remove the data encrypted with a lost SOGO_AES_ENC_KEY
+    """
+    @blp.arguments(sch.AdminConfigEncryptionKeyResetPostSchema, example=sch.AdminConfigEncryptionKeyResetPostSchema.example(), error_status_code=400)
+    @blp.response(200, sch.AdminConfigEncryptionKeyResetRetSchema, example=sch.AdminConfigEncryptionKeyResetRetSchema.example())
+    def post(self, new_data: dict) -> ResponseReturnValue:
+        """
+        Action, only if the old key is lost: remove the data that the current SOGO_AES_ENC_KEY can't decrypt.
+
+        This can't be undone. Without confirm, nothing is changed and the response lists what would be lost.
+        Restart SOGo and its agent on every server afterwards. If it is interrupted, call it again.
+        """
+        interface_api : InterfaceApiAdminConfig = g.inter
+        return interface_api.reset_encryption_key(new_data["confirm"], g.admin.uid)
+
 # @blp.route("/rulesList")
 # class ApiAdminConfigRule(MethodView):
 #     """

@@ -156,6 +156,78 @@ class AdminConfigEncryptionKeyRetSchema(ApiBaseResponse):
         return {"data": {"converted": 42, "unreadable": 0}, "error_code": "S000000", "error_msg": "No Error"}
 
 
+class AdminConfigEncryptionKeyResetPostSchema(Schema):
+    """
+    Schema of the body expected to reset the encryption key
+    """
+    confirm = fields.Boolean(load_default=False, metadata={
+        "description": "true: remove the unreadable data, this can't be undone. false: only list what would be lost"})
+
+    @classmethod
+    def example(cls) -> dict:
+        """
+        :return: Example data
+        :rtype: dict
+        """
+        return {"confirm": False}
+
+
+class AdminConfigLostSetting(Schema):
+    """
+    Secret setting to enter again
+    """
+    domain = fields.String(allow_none=True, metadata={"description": "Domain of the setting, null for the system and default domain settings"})
+    setting = fields.String()
+
+
+class AdminConfigLostExternalAccount(Schema):
+    """
+    Password of an external account, to be entered again by the user
+    """
+    uid = fields.String()
+    account_id = fields.String()
+    server = fields.String(metadata={"description": "mail_server or mail_outgoing"})
+
+
+class AdminConfigLostMailKey(Schema):
+    """
+    Mail key to be imported again by the user
+    """
+    uid = fields.String()
+    protocol = fields.String()
+    email = fields.String()
+    fingerprint = fields.String()
+
+
+class AdminConfigEncryptionKeyResetData(Schema):
+    """
+    Result of the reset of the encryption key
+    """
+    is_reset = fields.Boolean(metadata={"description": "false if the reset was not confirmed: nothing was changed"})
+    settings = fields.List(fields.Nested(AdminConfigLostSetting))
+    external_accounts = fields.List(fields.Nested(AdminConfigLostExternalAccount))
+    mail_keys = fields.List(fields.Nested(AdminConfigLostMailKey))
+
+
+class AdminConfigEncryptionKeyResetRetSchema(ApiBaseResponse):
+    """
+    Response of the reset of the encryption key
+    """
+    data = fields.Nested(AdminConfigEncryptionKeyResetData, allow_none=True)
+
+    @classmethod
+    def example(cls) -> dict:
+        """
+        :return: Example data
+        :rtype: dict
+        """
+        return {"data": {"is_reset": False,
+                         "settings": [{"domain": None, "setting": "USER_SOURCE.ldap1.US_LDAP_BIND_DN_PWD"}],
+                         "external_accounts": [{"uid": "jdoe", "account_id": "a1b2c3", "server": "mail_server"}],
+                         "mail_keys": [{"uid": "jdoe", "protocol": "smime", "email": "jdoe@example.org", "fingerprint": "ab12cd34"}]},
+                "error_code": "S000000", "error_msg": "No Error"}
+
+
 class AdminConfigDebugPatchSchema(Schema):
     """
     Schema of the body expected for patching the debug settings

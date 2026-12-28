@@ -32,9 +32,10 @@ def _get_secret_names(get_schemas: GetSchemas) -> tuple[tuple[str, bool, tuple[s
                  for schema in get_schemas() if schema.is_secret)
 
 
-def _transform_secrets(settings: dict, get_schemas: GetSchemas, transform: Callable[[str, str, str], str]) -> dict:
+def _transform_secrets(settings: dict, get_schemas: GetSchemas, transform: Callable[[str, str, str, str | None], str]) -> dict:
     """
-    Return the settings with transform(value, subparent, name) applied to each secret.
+    Return the settings with transform(value, subparent, name, uid) applied to each secret. The uid is the one
+    of the block for the duplicable settings (e.g. the user sources), else None.
     The given settings are not modified, only the changed levels are copied.
     """
     result = settings
@@ -47,7 +48,7 @@ def _transform_secrets(settings: dict, get_schemas: GetSchemas, transform: Calla
         for uid, block in blocks.items():
             if not isinstance(block, dict):
                 continue
-            changes = {name: transform(block[name], subparent, name) for name in names
+            changes = {name: transform(block[name], subparent, name, uid) for name in names
                        if isinstance(block.get(name), str) and block[name]}
             if changes:
                 new_blocks[uid] = {**block, **changes}
@@ -79,7 +80,7 @@ def encrypt_secrets(settings: dict, get_schemas: GetSchemas, aes_key: str) -> di
     :return: the settings to store
     :rtype: dict
     """
-    def _encrypt(value: str, subparent: str, name: str) -> str:
+    def _encrypt(value: str, subparent: str, name: str, _uid: str | None) -> str:
         if value.startswith(ENCRYPTED_PREFIX):
             return value
         return ENCRYPTED_PREFIX + encrypt_bytes(value.encode("utf-8"), _get_aad(subparent, name), aes_key, HKDF_INFO_SETTINGS)
@@ -89,22 +90,25 @@ def encrypt_secrets(settings: dict, get_schemas: GetSchemas, aes_key: str) -> di
 
 def reencrypt_secrets(settings: dict, get_schemas: GetSchemas, reencrypt: Callable[[str, bytes, str], str]) -> dict:
     """
-    Return a copy of the settings with reencrypt(value, associated data, description) applied to the secrets.
+    Return a copy of the settings with reencrypt(value, associated data, path of the setting) applied to the secrets.
     A secret stored in plain is kept as is.
 
     :param settings: settings read from the database, full or partial (diff of a domain)
     :type settings: dict
     :param get_schemas: function returning the schemas of these settings
     :type get_schemas: GetSchemas
-    :param reencrypt: function changing the key of a value, made by encrypt_bytes with HKDF_INFO_SETTINGS
+    :param reencrypt: function changing the key of a value, made by encrypt_bytes with HKDF_INFO_SETTINGS.
+                      It returns an empty string to empty the setting
     :type reencrypt: Callable[[str, bytes, str], str]
     :return: the settings to store
     :rtype: dict
     """
-    def _reencrypt(value: str, subparent: str, name: str) -> str:
+    def _reencrypt(value: str, subparent: str, name: str, uid: str | None) -> str:
         if not value.startswith(ENCRYPTED_PREFIX):
             return value
-        return ENCRYPTED_PREFIX + reencrypt(value[len(ENCRYPTED_PREFIX):], _get_aad(subparent, name), f"{subparent}.{name}")
+        path = ".".join(part for part in (subparent, uid, name) if part)
+        new_value = reencrypt(value[len(ENCRYPTED_PREFIX):], _get_aad(subparent, name), path)
+        return ENCRYPTED_PREFIX + new_value if new_value else ""
 
     return _transform_secrets(settings, get_schemas, _reencrypt)
 
@@ -125,7 +129,7 @@ def decrypt_secrets(settings: dict, get_schemas: GetSchemas, aes_key: str, keep_
     :return: the settings to use
     :rtype: dict
     """
-    def _decrypt(value: str, subparent: str, name: str) -> str:
+    def _decrypt(value: str, subparent: str, name: str, _uid: str | None) -> str:
         if not value.startswith(ENCRYPTED_PREFIX):
             return value
         try:

@@ -67,6 +67,16 @@ class FakeDatabase:
         rows[0].update(zip(column_tuple, deepcopy(values_list)))
         return 1
 
+    def delete_row_in_table(self, table_name, condition, expected_row=0):
+        rows = list(self._find(table_name, condition))
+        assert len(rows) == expected_row
+        if self.fail_after == 0:
+            return 0 #The clients log the error and return 0
+        if self.fail_after:
+            self.fail_after -= 1
+        self.rows[table_name].remove(rows[0])
+        return 1
+
 
 def _mail_key(owner, key_hash):
     aad = get_private_data_aad(owner, key_hash, "pgp")
@@ -190,3 +200,75 @@ def test_change_key_keeps_unreadable_values(database):
     assert _module(NEW).change_key(OLD) == {"converted": 13, "unreadable": 1}
     assert database.rows[tbl.TABLE_USER.name][0]["external_accounts"]["acc"]["mail_server"]["password"] == unreadable
     assert _module(NEW).is_key_valid() is True
+
+
+SECRET_PATH = "USER_SOURCE.ldap1.US_LDAP_BIND_DN_PWD"
+
+
+def _assert_reset(database):
+    emptied = {"USER_SOURCE": {"ldap1": {"US_LDAP_BIND_DN_PWD": "", "US_LDAP_BIND_DN": "cn=admin"}}}
+    assert database.rows[tbl.TABLE_SETTINGS.name][0]["settings_domain_default"] == emptied
+    assert database.rows[tbl.TABLE_DOMAIN.name][0]["domain_settings"] == emptied
+    for row in database.rows[tbl.TABLE_USER.name][:5]:
+        assert row["external_accounts"] == {"acc": {"mail_server": {"password": ""}, "mail_outgoing": {"password": ""}}}
+    #The contact key, without private part, is kept
+    assert [row["hash"] for row in database.rows[tbl.TABLE_MAIL_KEYS.name]] == ["h3"]
+    assert _module(NEW).is_key_valid() is True
+
+
+def test_reset(database):
+    #More keys than a batch: none is skipped when the others are deleted
+    database.rows[tbl.TABLE_MAIL_KEYS.name] += [_mail_key("user3", f"k{i}") for i in range(5)]
+    ret = _module(NEW).reset(confirm=True)
+    assert ret["is_reset"] is True
+    assert ret["settings"] == [{"domain": None, "setting": SECRET_PATH}, {"domain": "a.org", "setting": SECRET_PATH}]
+    assert len(ret["external_accounts"]) == 10
+    assert ret["external_accounts"][0] == {"uid": "user0", "account_id": "acc", "server": "mail_server"}
+    assert [key["uid"] for key in ret["mail_keys"]] == ["user1", "user2"] + ["user3"] * 5
+    _assert_reset(database)
+
+
+def test_reset_not_confirmed(database):
+    before = deepcopy(database.rows)
+    ret = _module(NEW).reset(confirm=False)
+    assert ret["is_reset"] is False
+    assert [len(ret[kind]) for kind in ("settings", "external_accounts", "mail_keys")] == [2, 10, 2]
+    assert database.rows == before
+
+
+@pytest.mark.parametrize("fail_after", range(10))
+def test_reset_interrupted_then_run_again(database, fail_after):
+    database.fail_after = fail_after
+    with pytest.raises(RequestException):
+        _module(NEW).reset(confirm=True)
+    assert _module(NEW).is_key_valid() is False
+    database.fail_after = None
+    _module(NEW).reset(confirm=True)
+    _assert_reset(database)
+
+
+def test_reset_keeps_what_the_current_key_can_read(database):
+    """E.g. a change of key was interrupted, then the old key was lost"""
+    database.fail_after = 4 #settings, domain, 2 users
+    with pytest.raises(RequestException):
+        _module(NEW).change_key(OLD)
+    database.fail_after = None
+    ret = _module(NEW).reset(confirm=True)
+    assert ret["settings"] == []
+    assert {account["uid"] for account in ret["external_accounts"]} == {"user2", "user3", "user4"}
+    assert decrypt_secrets(database.rows[tbl.TABLE_DOMAIN.name][0]["domain_settings"], get_all_domain_schemas, NEW) == SETTINGS
+    password = database.rows[tbl.TABLE_USER.name][0]["external_accounts"]["acc"]["mail_server"]["password"]
+    assert decrypt_password(password, NEW) == "imap0"
+
+
+@pytest.mark.parametrize("key, configured, error", [(OLD, True, err.ERROR_ENCRYPTION_KEY_UNCHANGED),
+                                                    (NEW, False, err.ERROR_SOGO_INIT),
+                                                    ("short", True, err.ERROR_CONFIG_ERROR)])
+def test_reset_refused(database, key, configured, error):
+    if not configured:
+        database.rows[tbl.TABLE_SETTINGS.name] = []
+    before = deepcopy(database.rows)
+    with pytest.raises(RequestException) as exc:
+        _module(key).reset(confirm=True)
+    assert exc.value.error is error
+    assert database.rows == before

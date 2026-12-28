@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from app.config.db import tables as tbl
 from app.config.settings.SettingsSecrets import reencrypt_secrets
@@ -21,12 +21,16 @@ if TYPE_CHECKING:
 #Number of rows read at once
 BATCH_SIZE = 500
 
+#(value, associated data, usage of the key, kind of data, description) -> new value, empty to remove it
+Convert = Callable[[str, bytes, bytes, str, dict[str, Any]], str]
+
 
 class ModuleEncryptionKey:
     """
-    Check that SOGO_AES_ENC_KEY is the key of the encrypted data, and change the key of these data.
+    Check that SOGO_AES_ENC_KEY is the key of the encrypted data, change the key of these data, or remove them if the
+    key is lost.
 
-    Anything stored with encrypt_bytes must be handled in change_key, or it is lost when the key changes.
+    Anything stored with encrypt_bytes must be handled in _convert_all, or it is lost when the key changes.
     """
 
     def __init__(self, process_settings: ProcessSetting) -> None:
@@ -39,6 +43,8 @@ class ModuleEncryptionKey:
         self._old_key: str = ""
         self._converted = 0
         self._unreadable = 0
+        self._lost: dict[str, list[dict[str, Any]]] = {}
+        self._is_read_only = False
 
     def close(self) -> None:
         """
@@ -102,28 +108,79 @@ class ModuleEncryptionKey:
         self._old_key = old_key
         self._converted = 0
         self._unreadable = 0
-        self._change_settings(tbl.TABLE_SETTINGS, tbl.COL_SETTINGS_UNIQUE, [tbl.COL_SETTINGS_SYSTEM, tbl.COL_SETTINGS_DOMAIN_DEFAULT])
-        self._change_settings(tbl.TABLE_DOMAIN, tbl.COL_DOMAIN_NAME, [tbl.COL_DOMAIN_SETTINGS])
-        self._change_external_accounts()
-        self._change_mail_keys()
+        self._convert_all(self._reencrypt)
         self._store_key_check()
         logger.warning("SOGO_AES_ENC_KEY changed: %s values converted, %s unreadable. SOGo must be restarted",
                        self._converted, self._unreadable)
         return {"converted": self._converted, "unreadable": self._unreadable}
 
-    def _reencrypt(self, value: str, aad: bytes, info: bytes, description: str) -> str:
+    def reset(self, confirm: bool) -> dict[str, Any]:
+        """
+        The key is lost: remove the data that the current SOGO_AES_ENC_KEY can't decrypt, so SOGo can start again.
+        This can't be undone.
+
+        * a secret setting is emptied. It is not removed: a domain would then use the secret of the default domain
+        * the password of an external account is emptied
+        * a mail key is deleted with its public part, or the other users would still encrypt mails for it
+
+        The key check is updated last: if this is interrupted, SOGo stays blocked and this must be run again.
+
+        :param confirm: False: only return what would be lost, nothing is changed
+        :type confirm: bool
+        :raises RequestException: SOGo is not configured, SOGO_AES_ENC_KEY is the key of the data or a query failed
+        :return: is_reset (False if not confirmed), and what is lost: settings, external_accounts and mail_keys
+        :rtype: dict[str, Any]
+        """
+        _, key_check = self._get_key_check()
+        if not key_check:
+            raise RequestException(error=err.ERROR_SOGO_INIT)
+        if is_key_check_valid(key_check, self._key):
+            raise RequestException(error=err.ERROR_ENCRYPTION_KEY_UNCHANGED)
+
+        self._lost = {"settings": [], "external_accounts": [], "mail_keys": []}
+        self._is_read_only = not confirm
+        self._convert_all(self._clear)
+        if confirm:
+            self._store_key_check()
+            logger.warning("SOGO_AES_ENC_KEY reset: %s settings, %s passwords of external accounts and %s mail keys lost. "
+                           "SOGo must be restarted", *(len(lost) for lost in self._lost.values()))
+        return {"is_reset": confirm, **self._lost}
+
+    def _convert_all(self, convert: Convert) -> None:
+        """
+        Apply convert to every encrypted value. A value converted to an empty string is removed
+        """
+        self._convert_settings(convert, tbl.TABLE_SETTINGS, tbl.COL_SETTINGS_UNIQUE,
+                               [tbl.COL_SETTINGS_SYSTEM, tbl.COL_SETTINGS_DOMAIN_DEFAULT])
+        self._convert_settings(convert, tbl.TABLE_DOMAIN, tbl.COL_DOMAIN_NAME, [tbl.COL_DOMAIN_SETTINGS])
+        self._convert_external_accounts(convert)
+        self._convert_mail_keys(convert)
+
+    def _reencrypt(self, value: str, aad: bytes, info: bytes, kind: str, item: dict[str, Any]) -> str:
         """
         Change the key of one value. An unreadable value is logged and returned as is
         """
         try:
             new_value = reencrypt_bytes(value, aad, self._old_key, self._key, info)
         except RequestException:
-            logger.error("Change of SOGO_AES_ENC_KEY: cannot decrypt %s", description)
+            logger.error("Change of SOGO_AES_ENC_KEY: cannot decrypt %s %s", kind, item)
             self._unreadable += 1
             return value
         if new_value != value:
             self._converted += 1
         return new_value
+
+    def _clear(self, value: str, aad: bytes, info: bytes, kind: str, item: dict[str, Any]) -> str:
+        """
+        Return the value if the current key can decrypt it, else an empty string
+        """
+        try:
+            return reencrypt_bytes(value, aad, self._key, self._key, info)
+        except RequestException:
+            self._lost[kind].append(item)
+            if not self._is_read_only:
+                logger.warning("Reset of SOGO_AES_ENC_KEY: %s lost %s", kind, item)
+            return ""
 
     def _iterate_rows(self, table: Table, key_column: Column, columns: list[Column]) -> Iterator[tuple[Any, ...]]:
         """
@@ -146,26 +203,30 @@ class ModuleEncryptionKey:
 
         :raises RequestException: the row was not updated
         """
+        if self._is_read_only:
+            return
         updated = self._db.update_in_table(table.name, tuple(column.name for column in columns), values,
                                            EqualCondition(key_column.name, key))
         if updated != 1:
             logger.error("Cannot store the encrypted values of %s in %s, rows updated: %s", key, table.name, updated)
             raise RequestException(f"Cannot update the table {table.name}", err.ERROR_DB_QUERY_FAILED)
 
-    def _change_settings(self, table: Table, key_column: Column, columns: list[Column]) -> None:
+    def _convert_settings(self, convert: Convert, table: Table, key_column: Column, columns: list[Column]) -> None:
         """
         Secrets of the settings
         """
         for key, *stored in self._iterate_rows(table, key_column, columns):
-            def _reencrypt(value: str, aad: bytes, name: str, key: Any = key) -> str:
-                return self._reencrypt(value, aad, HKDF_INFO_SETTINGS, f"{name} ({table.name}, {key})")
+            domain = key if table is tbl.TABLE_DOMAIN else None
 
-            changed = [reencrypt_secrets(value or {}, SCHEMAS_BY_COLUMN[column.name], _reencrypt)
+            def _convert(value: str, aad: bytes, path: str, domain: str | None = domain) -> str:
+                return convert(value, aad, HKDF_INFO_SETTINGS, "settings", {"domain": domain, "setting": path})
+
+            changed = [reencrypt_secrets(value or {}, SCHEMAS_BY_COLUMN[column.name], _convert)
                        for column, value in zip(columns, stored)]
             if changed != stored:
                 self._update_row(table, key_column, key, columns, changed)
 
-    def _change_external_accounts(self) -> None:
+    def _convert_external_accounts(self, convert: Convert) -> None:
         """
         Passwords of the external accounts of the users
         """
@@ -176,19 +237,31 @@ class ModuleEncryptionKey:
                 for part in ("mail_server", "mail_outgoing"):
                     server = account.get(part) or {}
                     if password := server.get("password"):
-                        server["password"] = self._reencrypt(password, AAD_EXTERNAL_ACCOUNT, HKDF_INFO_PASSWORDS,
-                                                             f"the {part} password of the external account {account_id} of {uid}")
+                        server["password"] = convert(password, AAD_EXTERNAL_ACCOUNT, HKDF_INFO_PASSWORDS, "external_accounts",
+                                                     {"uid": uid, "account_id": account_id, "server": part})
                         has_changed = has_changed or server["password"] != password
             if has_changed:
                 self._update_row(tbl.TABLE_USER, tbl.COL_USER_UID, uid, columns, [accounts])
 
-    def _change_mail_keys(self) -> None:
+    def _convert_mail_keys(self, convert: Convert) -> None:
         """
         Private keys used to sign and decrypt mails
         """
-        for key_hash, owner, protocol, private_data in self._iterate_rows(
-                tbl.TABLE_MAIL_KEYS, tbl.COL_HASH, [tbl.COL_MK_OWNER, tbl.COL_MK_PROTOCOL, tbl.COL_MK_PRIVATE_DATA]):
-            changed = self._reencrypt(private_data, get_private_data_aad(owner, key_hash, protocol), HKDF_INFO_MAIL_KEYS,
-                                      f"the mail key {key_hash} of {owner}")
-            if changed != private_data:
+        to_delete = []
+        for key_hash, owner, protocol, email, fingerprint, private_data in self._iterate_rows(
+                tbl.TABLE_MAIL_KEYS, tbl.COL_HASH, [tbl.COL_MK_OWNER, tbl.COL_MK_PROTOCOL, tbl.COL_MK_EMAIL,
+                                                    tbl.COL_MK_FINGERPRINT, tbl.COL_MK_PRIVATE_DATA]):
+            changed = convert(private_data, get_private_data_aad(owner, key_hash, protocol), HKDF_INFO_MAIL_KEYS, "mail_keys",
+                              {"uid": owner, "protocol": protocol, "email": email, "fingerprint": fingerprint})
+            if not changed:
+                to_delete.append(key_hash)
+            elif changed != private_data:
                 self._update_row(tbl.TABLE_MAIL_KEYS, tbl.COL_HASH, key_hash, [tbl.COL_MK_PRIVATE_DATA], [changed])
+        if self._is_read_only:
+            return
+        #Once all the rows are read: a deleted row would shift the next batches
+        for key_hash in to_delete:
+            deleted = self._db.delete_row_in_table(tbl.TABLE_MAIL_KEYS.name, EqualCondition(tbl.COL_HASH.name, key_hash), expected_row=1)
+            if deleted != 1:
+                logger.error("Cannot delete the mail key %s, rows deleted: %s", key_hash, deleted)
+                raise RequestException(f"Cannot delete from the table {tbl.TABLE_MAIL_KEYS.name}", err.ERROR_DB_QUERY_FAILED)

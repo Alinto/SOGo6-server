@@ -274,3 +274,27 @@ class InterfaceApiAdminConfig:
         logger_audit.info("event=encryption_key_changed admin=%s converted=%s unreadable=%s", admin_uid,
                           ret["converted"], ret["unreadable"])
         return create_api_base_response(ret)
+
+    def reset_encryption_key(self, confirm: bool, admin_uid: str) -> tuple[dict, int]:
+        """
+        The key is lost: remove the data that the current SOGO_AES_ENC_KEY can't decrypt
+
+        :param confirm: False: only return what would be lost
+        :type confirm: bool
+        :param admin_uid: uid of the admin doing the reset
+        :type admin_uid: str
+        :return: Tuple containing API response dict and HTTP status code
+        :rtype: tuple[dict, int]
+        """
+        module = ModuleEncryptionKey(self._process_setting)
+        try:
+            ret = module.reset(confirm)
+        except RequestException as ex:
+            logger_audit.warning("event=encryption_key_reset_refused admin=%s error=%s", admin_uid, ex.err())
+            return create_api_base_response(error=ex.error)
+        finally:
+            module.close()
+        if confirm:
+            logger_audit.warning("event=encryption_key_reset admin=%s settings=%s external_accounts=%s mail_keys=%s", admin_uid,
+                                 len(ret["settings"]), len(ret["external_accounts"]), len(ret["mail_keys"]))
+        return create_api_base_response(ret)

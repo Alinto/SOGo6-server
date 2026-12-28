@@ -173,7 +173,8 @@ def is_encryption_key_valid() -> bool:
         key_module.close()
     if not is_valid:
         logger.error("SOGO_AES_ENC_KEY is not the key of the encrypted data. Put the previous key back, or give it to "
-                     "the admin API (/config/encryption-key) to change the key. Until then only the admin API is available")
+                     "the admin API (/config/encryption-key) to change the key. If it is lost, use /config/encryption-key/reset. "
+                     "Until then only the admin API is available")
     return is_valid
 
 
