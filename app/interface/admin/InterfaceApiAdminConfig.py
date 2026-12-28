@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from marshmallow.exceptions import ValidationError
 
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
+from app.module.admin.ModuleEncryptionKey import ModuleEncryptionKey
 from app.utils.api.ApiBaseResponse import create_api_base_response
 from app.utils.exceptions import RequestException, BugException
 from app.config.settings.DebugSettings import describe_debug_change
@@ -25,6 +26,7 @@ class InterfaceApiAdminConfig:
         :param process_settings: the process settings
         :type process_settings: ProcessSetting
         """
+        self._process_setting = process_setting
         self.module = ModuleAdminConfig(process_settings=process_setting, keep_unreadable_secrets=True)
 
     def get_dynamic_setting_structure(self) -> tuple[dict, int]:
@@ -250,3 +252,25 @@ class InterfaceApiAdminConfig:
             return create_api_base_response(ex.messages, err.ERROR_VALIDATION_ERROR)
         return create_api_base_response(ret_values)
 
+    def change_encryption_key(self, old_key: str, admin_uid: str) -> tuple[dict, int]:
+        """
+        Encrypt again with the current SOGO_AES_ENC_KEY the data encrypted with the old key
+
+        :param old_key: previous value of SOGO_AES_ENC_KEY
+        :type old_key: str
+        :param admin_uid: uid of the admin doing the change
+        :type admin_uid: str
+        :return: Tuple containing API response dict and HTTP status code
+        :rtype: tuple[dict, int]
+        """
+        module = ModuleEncryptionKey(self._process_setting)
+        try:
+            ret = module.change_key(old_key)
+        except RequestException as ex:
+            logger_audit.warning("event=encryption_key_change_refused admin=%s error=%s", admin_uid, ex.err())
+            return create_api_base_response(error=ex.error)
+        finally:
+            module.close()
+        logger_audit.info("event=encryption_key_changed admin=%s converted=%s unreadable=%s", admin_uid,
+                          ret["converted"], ret["unreadable"])
+        return create_api_base_response(ret)

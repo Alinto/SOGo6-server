@@ -239,14 +239,15 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
                 return create_api_base_response(error=err.ERROR_AUTHENTICATED_ROUTE)
             return None
 
-    if sogo_state == cs.SOGO_NOT_INIT:
+    if sogo_state in (cs.SOGO_NOT_INIT, cs.SOGO_BAD_KEY):
         if kind == cs.API_BASIC:
             @base_blueprint.before_request
             def block_sogo() -> ResponseReturnValue:
                 """
-                Reject requests for basic api id sogo is not init
+                Reject requests for basic api if sogo is not init or can't read its encrypted data
                 """
-                return create_api_base_response(error=err.ERROR_SOGO_INIT)
+                return create_api_base_response(
+                    error=err.ERROR_SOGO_INIT if sogo_state == cs.SOGO_NOT_INIT else err.ERROR_ENCRYPTION_KEY_CHANGED)
         elif kind == cs.API_ADMIN:
             @base_blueprint.before_request
             def add_process() -> None:

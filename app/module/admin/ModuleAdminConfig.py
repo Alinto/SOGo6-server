@@ -22,6 +22,7 @@ from app.utils.db.Condition import EqualCondition, NotEqualCondition, TrueCondit
 from app.utils.db.Table import Column
 from app.utils.exceptions import AggravatedException, BugException, RequestException
 from app.utils.logger.logger import logger
+from app.utils.maths.crypto_utils import create_key_check
 from app.utils.maths.sogo_hash import get_unique_token, HASH_SIZE_DOMAIN
 from app.utils import errors as err
 
@@ -583,6 +584,7 @@ class ModuleAdminConfig:
             values_by_column[column.name] = self._encrypt_column(column, values)
             values_tuple = [1,
                             __version__,
+                            create_key_check(self._aes_key),
                             values_by_column[tbl.COL_SETTINGS_SYSTEM.name],
                             values_by_column[tbl.COL_SETTINGS_DOMAIN_DEFAULT.name],
                             values_by_column[tbl.COL_SETTINGS_USER_DEFAULT.name],

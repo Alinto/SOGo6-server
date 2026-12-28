@@ -87,6 +87,28 @@ def encrypt_secrets(settings: dict, get_schemas: GetSchemas, aes_key: str) -> di
     return _transform_secrets(settings, get_schemas, _encrypt)
 
 
+def reencrypt_secrets(settings: dict, get_schemas: GetSchemas, reencrypt: Callable[[str, bytes, str], str]) -> dict:
+    """
+    Return a copy of the settings with reencrypt(value, associated data, description) applied to the secrets.
+    A secret stored in plain is kept as is.
+
+    :param settings: settings read from the database, full or partial (diff of a domain)
+    :type settings: dict
+    :param get_schemas: function returning the schemas of these settings
+    :type get_schemas: GetSchemas
+    :param reencrypt: function changing the key of a value, made by encrypt_bytes with HKDF_INFO_SETTINGS
+    :type reencrypt: Callable[[str, bytes, str], str]
+    :return: the settings to store
+    :rtype: dict
+    """
+    def _reencrypt(value: str, subparent: str, name: str) -> str:
+        if not value.startswith(ENCRYPTED_PREFIX):
+            return value
+        return ENCRYPTED_PREFIX + reencrypt(value[len(ENCRYPTED_PREFIX):], _get_aad(subparent, name), f"{subparent}.{name}")
+
+    return _transform_secrets(settings, get_schemas, _reencrypt)
+
+
 def decrypt_secrets(settings: dict, get_schemas: GetSchemas, aes_key: str, keep_unreadable: bool = False) -> dict:
     """
     Return a copy of the settings with their secrets in plain. A secret stored in plain is kept as is.

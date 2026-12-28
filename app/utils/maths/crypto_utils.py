@@ -22,8 +22,11 @@ BYTES_ENC_KID = "0" #Id of the master key, to allow a future rotation without br
 HKDF_INFO_MAIL_KEYS = b"sogo6-mail-keys"
 HKDF_INFO_SETTINGS = b"sogo6-settings"
 HKDF_INFO_PASSWORDS = b"sogo6-passwords"
+_HKDF_INFO_KEY_CHECK = b"sogo6-key-check"
 
-_AAD_EXTERNAL_ACCOUNT = b"external_account"
+AAD_EXTERNAL_ACCOUNT = b"external_account"
+_AAD_KEY_CHECK = b"key_check"
+_KEY_CHECK_VALUE = b"sogo6"
 
 
 @lru_cache(maxsize=16)
@@ -74,6 +77,20 @@ def encrypt_bytes(data: bytes, aad: bytes, aes_key: str, info: bytes = HKDF_INFO
     return f"{BYTES_ENC_VERSION}:{BYTES_ENC_KID}:{base64.b64encode(nonce + encrypted).decode('ascii')}"
 
 
+def _decrypt(token: str, aad: bytes, aes_key: str, info: bytes) -> bytes:
+    """
+    Decrypt a value made by encrypt_bytes, see decrypt_bytes
+
+    :raises ValueError: format unknown
+    :raises InvalidTag: data altered, wrong key or wrong associated data
+    """
+    version, kid, b64_data = token.split(":", 2)
+    if version != BYTES_ENC_VERSION:
+        raise ValueError(f"Unknown format version '{version}'")
+    raw = base64.b64decode(b64_data, validate=True)
+    return AESGCM(_get_bytes_encryption_key(aes_key, kid, info)).decrypt(raw[:12], raw[12:], aad)
+
+
 def decrypt_bytes(token: str, aad: bytes, aes_key: str, info: bytes = HKDF_INFO_MAIL_KEYS) -> bytes:
     """
     Decrypt a value made by encrypt_bytes.
@@ -91,14 +108,41 @@ def decrypt_bytes(token: str, aad: bytes, aes_key: str, info: bytes = HKDF_INFO_
     :rtype: bytes
     """
     try:
-        version, kid, b64_data = token.split(":", 2)
-        if version != BYTES_ENC_VERSION:
-            raise ValueError(f"Unknown format version '{version}'")
-        raw = base64.b64decode(b64_data, validate=True)
-        return AESGCM(_get_bytes_encryption_key(aes_key, kid, info)).decrypt(raw[:12], raw[12:], aad)
+        return _decrypt(token, aad, aes_key, info)
     except (ValueError, InvalidTag) as e:
         logger.error("Failed to decrypt bytes: %s", type(e).__name__)
         raise RequestException(error=ERROR_INVALID_ENCRYPTED_DATA) from e
+
+
+def reencrypt_bytes(token: str, aad: bytes, old_key: str, new_key: str, info: bytes) -> str:
+    """
+    Encrypt with new_key a value encrypted with old_key. A value already encrypted with new_key is returned
+    as is, so an interrupted key change can be run again.
+
+    :param token: value returned by encrypt_bytes
+    :type token: str
+    :param aad: same associated data as the ones given to encrypt_bytes
+    :type aad: bytes
+    :param old_key: previous SOGO_AES_ENC_KEY
+    :type old_key: str
+    :param new_key: new SOGO_AES_ENC_KEY
+    :type new_key: str
+    :param info: same usage as the one given to encrypt_bytes
+    :type info: bytes
+    :raises RequestException: none of the keys can decrypt the value
+    :return: the value encrypted with new_key
+    :rtype: str
+    """
+    try:
+        _decrypt(token, aad, new_key, info)
+        return token
+    except (ValueError, InvalidTag):
+        pass
+    try:
+        data = _decrypt(token, aad, old_key, info)
+    except (ValueError, InvalidTag) as e:
+        raise RequestException(error=ERROR_INVALID_ENCRYPTED_DATA) from e
+    return encrypt_bytes(data, aad, new_key, info)
 
 
 def encrypt_password(password: str, aes_key: str) -> str:
@@ -115,7 +159,7 @@ def encrypt_password(password: str, aes_key: str) -> str:
     """
     if not password:
         return ""
-    return encrypt_bytes(password.encode("utf-8"), _AAD_EXTERNAL_ACCOUNT, aes_key, HKDF_INFO_PASSWORDS)
+    return encrypt_bytes(password.encode("utf-8"), AAD_EXTERNAL_ACCOUNT, aes_key, HKDF_INFO_PASSWORDS)
 
 
 def decrypt_password(encrypted_password: str, aes_key: str, account_id: str | None = None) -> str:
@@ -135,7 +179,38 @@ def decrypt_password(encrypted_password: str, aes_key: str, account_id: str | No
     if not encrypted_password:
         return ""
     try:
-        return decrypt_bytes(encrypted_password, _AAD_EXTERNAL_ACCOUNT, aes_key, HKDF_INFO_PASSWORDS).decode("utf-8")
+        return decrypt_bytes(encrypted_password, AAD_EXTERNAL_ACCOUNT, aes_key, HKDF_INFO_PASSWORDS).decode("utf-8")
     except RequestException:
         logger.error("Cannot decrypt the password of the external account %s", account_id or "")
         raise
+
+
+def create_key_check(aes_key: str) -> str:
+    """
+    Return a constant encrypted with the key, stored to know later if the key has changed
+
+    :param aes_key: SOGO_AES_ENC_KEY of the process settings
+    :type aes_key: str
+    :raises RequestException: SOGO_AES_ENC_KEY is not set or too short
+    :return: the encrypted constant, see encrypt_bytes
+    :rtype: str
+    """
+    return encrypt_bytes(_KEY_CHECK_VALUE, _AAD_KEY_CHECK, aes_key, _HKDF_INFO_KEY_CHECK)
+
+
+def is_key_check_valid(key_check: str, aes_key: str) -> bool:
+    """
+    Tell if a value of create_key_check was made with this key
+
+    :param key_check: value returned by create_key_check
+    :type key_check: str
+    :param aes_key: key to check
+    :type aes_key: str
+    :raises RequestException: the key is not set or too short
+    :return: True if it is the same key
+    :rtype: bool
+    """
+    try:
+        return _decrypt(key_check, _AAD_KEY_CHECK, aes_key, _HKDF_INFO_KEY_CHECK) == _KEY_CHECK_VALUE
+    except (ValueError, InvalidTag):
+        return False

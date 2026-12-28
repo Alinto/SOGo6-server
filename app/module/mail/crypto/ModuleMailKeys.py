@@ -76,7 +76,7 @@ def crypto_error_to_request(exc: CryptoError) -> RequestException:
     return RequestException(f"{error.m}: {exc}", error=error)
 
 
-def _aad(owner: str, key_hash: str, protocol: str) -> bytes:
+def get_private_data_aad(owner: str, key_hash: str, protocol: str) -> bytes:
     """Associated data binding an encrypted private key to its row."""
     return f"{owner}\x00{key_hash}\x00{protocol}".encode("utf-8")
 
@@ -165,7 +165,7 @@ class ModuleMailKeys:
          expires_at, _created_at) = row[:12]
         private_data = None
         if with_private and len(row) > 12 and row[12]:
-            private_data = decrypt_bytes(row[12], _aad(owner, key_hash, protocol), self._aes_key)
+            private_data = decrypt_bytes(row[12], get_private_data_aad(owner, key_hash, protocol), self._aes_key)
         metadata = metadata or {}
         not_before = metadata.get("not_before")
         return KeyMaterial(
@@ -198,7 +198,7 @@ class ModuleMailKeys:
         key_hash = secrets.token_hex(KEY_HASH_SIZE // 2)
         private_data = None
         if material.private_data is not None:
-            private_data = encrypt_bytes(material.private_data, _aad(self.user.uid, key_hash, material.protocol), self._aes_key)
+            private_data = encrypt_bytes(material.private_data, get_private_data_aad(self.user.uid, key_hash, material.protocol), self._aes_key)
         metadata = {**material.metadata, "emails": material.emails, "can_encrypt": material.can_encrypt}
         if private_data is not None:
             metadata["protection"] = "server"

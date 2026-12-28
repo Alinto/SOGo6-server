@@ -1,5 +1,5 @@
 # pylint: disable=too-many-lines  # mostly swagger examples of the settings
-from marshmallow import Schema, fields
+from marshmallow import Schema, fields, validate
 
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
 
@@ -115,6 +115,45 @@ class AdminConfigDebugGetRetSchema(ApiBaseResponse):
                 }
             }
         }
+
+
+class AdminConfigEncryptionKeyPostSchema(Schema):
+    """
+    Schema of the body expected to change the encryption key
+    """
+    old_key = fields.String(required=True, load_only=True, validate=validate.Length(min=16),
+                            metadata={"description": "Previous value of SOGO_AES_ENC_KEY. The new one is read from the configuration."})
+
+    @classmethod
+    def example(cls) -> dict:
+        """
+        :return: Example data
+        :rtype: dict
+        """
+        return {"old_key": "the-previous-value-of-the-key"}
+
+
+class AdminConfigEncryptionKeyData(Schema):
+    """
+    Result of the change of the encryption key
+    """
+    converted = fields.Integer(metadata={"description": "Number of values encrypted with the new key"})
+    unreadable = fields.Integer(metadata={"description": "Number of values that none of the keys can decrypt, left as they are. See the logs."})
+
+
+class AdminConfigEncryptionKeyRetSchema(ApiBaseResponse):
+    """
+    Response of the change of the encryption key
+    """
+    data = fields.Nested(AdminConfigEncryptionKeyData, allow_none=True)
+
+    @classmethod
+    def example(cls) -> dict:
+        """
+        :return: Example data
+        :rtype: dict
+        """
+        return {"data": {"converted": 42, "unreadable": 0}, "error_code": "S000000", "error_msg": "No Error"}
 
 
 class AdminConfigDebugPatchSchema(Schema):

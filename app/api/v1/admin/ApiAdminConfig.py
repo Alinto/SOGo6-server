@@ -241,6 +241,23 @@ class ApiAdminConfigDomainUserDefault(MethodView):
         interface_api : InterfaceApiAdminConfig = g.inter
         return interface_api.update_domain_user_default_settings(domain_name, new_data["settings"])
 
+@blp.route("/encryption-key")
+class ApiAdminConfigEncryptionKey(MethodView):
+    """
+    Action, change the key encrypting the secrets stored in the database (SOGO_AES_ENC_KEY)
+    """
+    @blp.arguments(sch.AdminConfigEncryptionKeyPostSchema, example=sch.AdminConfigEncryptionKeyPostSchema.example(), error_status_code=400)
+    @blp.response(200, sch.AdminConfigEncryptionKeyRetSchema, example=sch.AdminConfigEncryptionKeyRetSchema.example())
+    def post(self, new_data: dict) -> ResponseReturnValue:
+        """
+        Action, encrypt again with the current SOGO_AES_ENC_KEY the data encrypted with the old key.
+
+        Stop SOGo and its agent on every server, set the new SOGO_AES_ENC_KEY, start one server, call this
+        endpoint with the old key, then restart everything. If it is interrupted, call it again.
+        """
+        interface_api : InterfaceApiAdminConfig = g.inter
+        return interface_api.change_encryption_key(new_data["old_key"], g.admin.uid)
+
 # @blp.route("/rulesList")
 # class ApiAdminConfigRule(MethodView):
 #     """

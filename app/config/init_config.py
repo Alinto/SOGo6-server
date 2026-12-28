@@ -15,11 +15,13 @@ from app.agent.jobs.JobPersistency import JobPersistency
 from app.manager.agent.ClientAgent import ClientAgent
 from app.module.ModuleInitSogo import ModuleInitSogo
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
+from app.module.admin.ModuleEncryptionKey import ModuleEncryptionKey
 from app.utils.exceptions import AggravatedException, BugException, RequestException
 from app.config.settings.DebugSettings import apply_debug_settings
 from app.utils.logger.logger import logger, set_log_context, clear_log_context
 from app.utils.dict import merge_patch
 from app.utils import constants as cs
+from app.utils import errors as err
 
 from .settings.ProcessSetting import process_config
 
@@ -154,6 +156,39 @@ def _init_user_default_settings(config_module: ModuleAdminConfig) -> None:
     except (AggravatedException, BugException) as e:
         logger.error("Default user settings could not be written: %s", e)
 
+def is_encryption_key_valid() -> bool:
+    """
+    Tell if SOGO_AES_ENC_KEY is the key of the encrypted data, log an error if it is not
+
+    :raises AggravatedException: SOGO_AES_ENC_KEY is not set or too short
+    :return: False if the key has changed
+    :rtype: bool
+    """
+    key_module = ModuleEncryptionKey(process_config)
+    try:
+        is_valid = key_module.is_key_valid()
+    except RequestException as e:
+        raise AggravatedException(f"SOGO_AES_ENC_KEY can't be checked: {e}", e.error) from e
+    finally:
+        key_module.close()
+    if not is_valid:
+        logger.error("SOGO_AES_ENC_KEY is not the key of the encrypted data. Put the previous key back, or give it to "
+                     "the admin API (/config/encryption-key) to change the key. Until then only the admin API is available")
+    return is_valid
+
+
+def get_sogo_state() -> int:
+    """
+    Return the state of SOGo once its database and its cache are reachable
+
+    :return: SOGO_NOT_INIT without configuration, SOGO_BAD_KEY if SOGO_AES_ENC_KEY has changed, else SOGO_OK
+    :rtype: int
+    """
+    if not check_basic_config():
+        return cs.SOGO_NOT_INIT
+    return cs.SOGO_OK if is_encryption_key_valid() else cs.SOGO_BAD_KEY
+
+
 def init_once() -> None:
     """
     This method is called once by gunicorn (or others WSGI App Server).
@@ -188,16 +223,13 @@ def init_worker() -> tuple[int, ClientRedis, ClientAgent]:
             agent, persistency, JobCanceller(agent, persistency), cache_client,
             agent.get_large_store(),
     )
-    sogo_state = cs.SOGO_NOT_INIT
-    #No errors, check if SOGo already has a configuration
-    if check_basic_config():
-        sogo_state = cs.SOGO_OK
-    return sogo_state, cache_client, agent_client
+    return get_sogo_state(), cache_client, agent_client
 
 def init_infra() -> tuple[ClientRedis, JobPersistency]:
     """
     Check shared infrastructure (DB, Redis) and build the resources used by the agent
-    worker and beat. Raises ``AggravatedException`` if any component is unreachable.
+    worker and beat. Raises ``AggravatedException`` if any component is unreachable, or if
+    SOGO_AES_ENC_KEY has changed (jobs would fail to read the encrypted data).
 
     The database is only checked: the server creates and updates it (``init_once``),
     so this waits until the server is done.
@@ -207,6 +239,8 @@ def init_infra() -> tuple[ClientRedis, JobPersistency]:
     cache_client = init_module.get_cache()
     if init_module.errors:
         raise AggravatedException(f"Sogo cannot be initiated because: {init_module.errors}")
+    if not is_encryption_key_valid():
+        raise AggravatedException(err.ERROR_ENCRYPTION_KEY_CHANGED.m, err.ERROR_ENCRYPTION_KEY_CHANGED)
     persistency = JobPersistency(
         cache_client, ttl_seconds=process_config.SOGO_P_AGENT_JOB_STATE_TTL_SECONDS,
     )
@@ -226,12 +260,7 @@ def init_sogo() -> tuple[int, ClientRedis, ClientAgent]:
         agent.get_large_store(),
     )
 
-    sogo_state = cs.SOGO_NOT_INIT
-    #No errors, check if SOGo already has a configuration
-    if check_basic_config():
-        sogo_state = cs.SOGO_OK
-
-    return sogo_state, cache_client, agent_client
+    return get_sogo_state(), cache_client, agent_client
 
 def init_get_request_settings(keep_unreadable_secrets: bool = False) -> tuple[dict, dict, dict]:
     """

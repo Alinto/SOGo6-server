@@ -6,6 +6,7 @@ SOGO_UNDEFINED = -1 #Sogo has not run its init method yet
 SOGO_NOT_OK    = 0 #Sogo can't run properly. Problems with database, redis or agent
 SOGO_NOT_INIT  = 1 #Sogo can run but has no system or defaul_domain settings (first installation)
 SOGO_OK        = 2 #Sogo can run properly
+SOGO_BAD_KEY   = 3 #SOGO_AES_ENC_KEY is not the key of the encrypted data: only the admin api is available, to change the key
 
 #App conf
 ALLOW_AUTH_BASIC = "ALLOW_AUTH_BASIC"

@@ -1,0 +1,185 @@
+from __future__ import annotations
+from typing import TYPE_CHECKING, Any, Iterator
+
+from app.config.db import tables as tbl
+from app.config.settings.SettingsSecrets import reencrypt_secrets
+from app.module.admin.ModuleAdminConfig import SCHEMAS_BY_COLUMN
+from app.module.common_module import get_sogo6_database
+from app.module.mail.crypto.ModuleMailKeys import get_private_data_aad
+from app.utils import errors as err
+from app.utils.db.Condition import EqualCondition, IsNotNullCondition
+from app.utils.exceptions import RequestException
+from app.utils.logger.logger import logger
+from app.utils.maths.crypto_utils import (AAD_EXTERNAL_ACCOUNT, HKDF_INFO_MAIL_KEYS, HKDF_INFO_PASSWORDS, HKDF_INFO_SETTINGS,
+                                          create_key_check, is_key_check_valid, reencrypt_bytes)
+
+if TYPE_CHECKING:
+    from app.config.settings.ProcessSetting import ProcessSetting
+    from app.manager.db.ClientSQL import ClientSQL
+    from app.utils.db.Table import Column, Table
+
+#Number of rows read at once
+BATCH_SIZE = 500
+
+
+class ModuleEncryptionKey:
+    """
+    Check that SOGO_AES_ENC_KEY is the key of the encrypted data, and change the key of these data.
+
+    Anything stored with encrypt_bytes must be handled in change_key, or it is lost when the key changes.
+    """
+
+    def __init__(self, process_settings: ProcessSetting) -> None:
+        """
+        :param process_settings: the process settings
+        :type process_settings: ProcessSetting
+        """
+        self._db: ClientSQL = get_sogo6_database(process_settings)
+        self._key: str = process_settings.SOGO_AES_ENC_KEY
+        self._old_key: str = ""
+        self._converted = 0
+        self._unreadable = 0
+
+    def close(self) -> None:
+        """
+        Close the connection to the database
+        """
+        self._db.close()
+
+    def _get_key_check(self) -> tuple[bool, str | None]:
+        """
+        Return if SOGo has settings, and the stored key check
+        """
+        self._db.connect_if_needed()
+        rows = list(self._db.select_from_table(tbl.TABLE_SETTINGS, [tbl.COL_SETTINGS_KEY_CHECK],
+                                               EqualCondition(tbl.COL_SETTINGS_UNIQUE.name, 1)))
+        return bool(rows), rows[0][0] if rows else None
+
+    def _store_key_check(self) -> None:
+        """
+        Store the key check of the current key
+        """
+        self._db.update_in_table(tbl.TABLE_SETTINGS.name, (tbl.COL_SETTINGS_KEY_CHECK.name,), [create_key_check(self._key)],
+                                 EqualCondition(tbl.COL_SETTINGS_UNIQUE.name, 1))
+
+    def is_key_valid(self) -> bool:
+        """
+        Tell if SOGO_AES_ENC_KEY is the key of the encrypted data
+
+        :raises RequestException: SOGO_AES_ENC_KEY is not set or too short
+        :return: False if the key has changed. True if SOGo is not configured yet: nothing is encrypted
+        :rtype: bool
+        """
+        is_configured, key_check = self._get_key_check()
+        if not is_configured:
+            return True
+        if not key_check:
+            #Settings stored before the key check existed
+            self._store_key_check()
+            return True
+        return is_key_check_valid(key_check, self._key)
+
+    def change_key(self, old_key: str) -> dict[str, int]:
+        """
+        Encrypt again with SOGO_AES_ENC_KEY all the data encrypted with the old key.
+
+        Each row is saved on its own. The key check is updated last: if this is interrupted, SOGo stays blocked
+        and this must be run again, the values already converted are skipped.
+
+        :param old_key: previous value of SOGO_AES_ENC_KEY
+        :type old_key: str
+        :raises RequestException: SOGo is not configured, the key has not changed or the old key is wrong
+        :return: number of values converted, and of values that none of the keys can read (left as they are)
+        :rtype: dict[str, int]
+        """
+        _, key_check = self._get_key_check()
+        if not key_check:
+            raise RequestException(error=err.ERROR_SOGO_INIT)
+        if is_key_check_valid(key_check, self._key):
+            raise RequestException(error=err.ERROR_ENCRYPTION_KEY_UNCHANGED)
+        if not is_key_check_valid(key_check, old_key):
+            raise RequestException(error=err.ERROR_ENCRYPTION_KEY_WRONG_OLD)
+
+        self._old_key = old_key
+        self._converted = 0
+        self._unreadable = 0
+        self._change_settings(tbl.TABLE_SETTINGS, tbl.COL_SETTINGS_UNIQUE, [tbl.COL_SETTINGS_SYSTEM, tbl.COL_SETTINGS_DOMAIN_DEFAULT])
+        self._change_settings(tbl.TABLE_DOMAIN, tbl.COL_DOMAIN_NAME, [tbl.COL_DOMAIN_SETTINGS])
+        self._change_external_accounts()
+        self._change_mail_keys()
+        self._store_key_check()
+        logger.warning("SOGO_AES_ENC_KEY changed: %s values converted, %s unreadable. SOGo must be restarted",
+                       self._converted, self._unreadable)
+        return {"converted": self._converted, "unreadable": self._unreadable}
+
+    def _reencrypt(self, value: str, aad: bytes, info: bytes, description: str) -> str:
+        """
+        Change the key of one value. An unreadable value is logged and returned as is
+        """
+        try:
+            new_value = reencrypt_bytes(value, aad, self._old_key, self._key, info)
+        except RequestException:
+            logger.error("Change of SOGO_AES_ENC_KEY: cannot decrypt %s", description)
+            self._unreadable += 1
+            return value
+        if new_value != value:
+            self._converted += 1
+        return new_value
+
+    def _iterate_rows(self, table: Table, key_column: Column, columns: list[Column]) -> Iterator[tuple[Any, ...]]:
+        """
+        Yield (key, values...) for the rows where the last column is not NULL. Rows are read by batch and in a
+        stable order, so they can be updated meanwhile
+        """
+        offset = 0
+        while True:
+            rows = list(self._db.select_from_table(table, [key_column, *columns], IsNotNullCondition(columns[-1].name),
+                                                   offset=offset, limit=BATCH_SIZE, sort_by=key_column.name))
+            yield from rows
+            if len(rows) < BATCH_SIZE:
+                return
+            offset += BATCH_SIZE
+
+    def _update_row(self, table: Table, key_column: Column, key: Any, columns: list[Column], values: list[Any]) -> None:
+        self._db.update_in_table(table.name, tuple(column.name for column in columns), values, EqualCondition(key_column.name, key))
+
+    def _change_settings(self, table: Table, key_column: Column, columns: list[Column]) -> None:
+        """
+        Secrets of the settings
+        """
+        for key, *stored in self._iterate_rows(table, key_column, columns):
+            def _reencrypt(value: str, aad: bytes, name: str, key: Any = key) -> str:
+                return self._reencrypt(value, aad, HKDF_INFO_SETTINGS, f"{name} ({table.name}, {key})")
+
+            changed = [reencrypt_secrets(value or {}, SCHEMAS_BY_COLUMN[column.name], _reencrypt)
+                       for column, value in zip(columns, stored)]
+            if changed != stored:
+                self._update_row(table, key_column, key, columns, changed)
+
+    def _change_external_accounts(self) -> None:
+        """
+        Passwords of the external accounts of the users
+        """
+        columns = [tbl.COL_USER_EXTERNAL_ACCOUNTS]
+        for uid, accounts in self._iterate_rows(tbl.TABLE_USER, tbl.COL_USER_UID, columns):
+            has_changed = False
+            for account_id, account in (accounts or {}).items():
+                for part in ("mail_server", "mail_outgoing"):
+                    server = account.get(part) or {}
+                    if password := server.get("password"):
+                        server["password"] = self._reencrypt(password, AAD_EXTERNAL_ACCOUNT, HKDF_INFO_PASSWORDS,
+                                                             f"the {part} password of the external account {account_id} of {uid}")
+                        has_changed = has_changed or server["password"] != password
+            if has_changed:
+                self._update_row(tbl.TABLE_USER, tbl.COL_USER_UID, uid, columns, [accounts])
+
+    def _change_mail_keys(self) -> None:
+        """
+        Private keys used to sign and decrypt mails
+        """
+        for key_hash, owner, protocol, private_data in self._iterate_rows(
+                tbl.TABLE_MAIL_KEYS, tbl.COL_HASH, [tbl.COL_MK_OWNER, tbl.COL_MK_PROTOCOL, tbl.COL_MK_PRIVATE_DATA]):
+            changed = self._reencrypt(private_data, get_private_data_aad(owner, key_hash, protocol), HKDF_INFO_MAIL_KEYS,
+                                      f"the mail key {key_hash} of {owner}")
+            if changed != private_data:
+                self._update_row(tbl.TABLE_MAIL_KEYS, tbl.COL_HASH, key_hash, [tbl.COL_MK_PRIVATE_DATA], [changed])
