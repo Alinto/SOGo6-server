@@ -25,7 +25,7 @@ from app.utils.api.ApiBaseResponse import create_api_base_response, ApiBaseRespo
 from app.utils import constants as cs
 from app.config.settings.DebugSettings import apply_debug_settings
 from app.utils.logger.logger import logger, logger_api, set_log_context, clear_log_context
-from app.utils.exceptions import AggravatedException
+from app.utils.exceptions import AggravatedException, UnreadableSecretException
 
 #Apis
 from app.api import all_apis
@@ -262,9 +262,20 @@ def register_before_request(base_blueprint: Blueprint, kind: str, sogo_state: in
             """
             Get and set the config in the global flask
             """
+            try:
+                return _load_config_and_user()
+            except UnreadableSecretException as ex:
+                #Already logged
+                return create_api_base_response(error=ex.error)
+
+        def _load_config_and_user() -> ResponseReturnValue | None:
+            """
+            Set the settings and fill the user in the global flask
+            """
             if 'process_settings' not in g:
                 g.process_settings = process_config
-            system_settings, default_domain_settings, debug_settings = init_get_request_settings()
+            system_settings, default_domain_settings, debug_settings = init_get_request_settings(
+                keep_unreadable_secrets=kind == cs.API_ADMIN)
             apply_debug_settings(debug_settings)
             if 'system_settings' not in g:
                 g.system_settings = system_settings

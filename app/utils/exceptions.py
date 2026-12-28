@@ -52,3 +52,12 @@ class BugException(SogoException):
     Meaning: SOGo miss some robustness 
     Remediation: An admin should report those on github 
     """
+
+
+class UnreadableSecretException(RequestException):
+    """
+    A secret setting stored in the database can't be decrypted
+
+    Example: SOGO_AES_ENC_KEY has changed
+    Remediation: An admin should put the previous key back, or set the secret again with the admin API
+    """

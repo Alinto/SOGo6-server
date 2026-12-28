@@ -122,13 +122,8 @@ def test_get_outgoing_conf_default_smtp(monkeypatch):
     assert conf["args"]["auth_mech"] == "plain"
 
 
-def test_get_outgoing_conf_default_smtp_master_enabled(monkeypatch):
+def test_get_outgoing_conf_default_smtp_master_enabled():
     """Test _get_outgoing_conf uses master credentials when is_system=True and master is enabled."""
-    monkeypatch.setattr(
-        "app.module.mail.ModuleMailOutgoing.decrypt_password",
-        lambda p, key: f"decrypted:{p}" if key == FAKE_PROCESS_SETTING.SOGO_AES_ENC_KEY else None
-    )
-
     mock_user = MagicMock()
     mock_user.login_mail_outgoing = "user@example.com"
     mock_user.password = "userpassword"
@@ -137,7 +132,7 @@ def test_get_outgoing_conf_default_smtp_master_enabled(monkeypatch):
     mock_settings.SOGO_D_MAIL_OUTGOING_TYPE = "smtp"
     mock_settings.SOGO_D_SMTP_MASTER_ENABLED = True
     mock_settings.SOGO_D_SMTP_MASTER_LOGIN = "master@example.com"
-    mock_settings.SOGO_D_SMTP_MASTER_PWD = "encryptedpwd"
+    mock_settings.SOGO_D_SMTP_MASTER_PWD = "masterpwd"  # already decrypted by ModuleAdminConfig
     mock_settings.SOGO_D_SMTP_SERVER = "smtp.example.com"
     mock_settings.SOGO_D_SMTP_PORT = 587
     mock_settings.SOGO_D_SMTP_ENCRYPTION = "starttls"
@@ -147,7 +142,7 @@ def test_get_outgoing_conf_default_smtp_master_enabled(monkeypatch):
     conf = module._get_outgoing_conf(ACCOUNT_ID_DEFAULT, is_system=True)
 
     assert conf["username"] == "master@example.com"
-    assert conf["password"] == "decrypted:encryptedpwd"
+    assert conf["password"] == "masterpwd"
     # authname must carry the real user login so the server can impersonate
     assert conf["authname"] == "user@example.com"
 

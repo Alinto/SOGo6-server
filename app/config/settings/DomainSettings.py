@@ -305,7 +305,7 @@ class UserSourceSettings(SogoSchema):
                    "US_LDAP_BASE_DN", "US_LDAP_ID",
                    "US_DB_TYPE", "US_DB_NAME", "US_DB_TABLE", "US_DB_USER", "US_DB_PASS", "US_DB_HOST"}
 
-    is_secret = {"US_LDAP_BIND_DN_PWD",}
+    is_secret = {"US_LDAP_BIND_DN_PWD", "US_DB_PASS", "US_SIM_KEY_VALUE"}
     is_needed_by_ui = {"US_DB_PWD_POLICY", "US_DB_PWD_LEN_MIN",
                     "US_DB_PWD_LEN_MAX", "US_DB_PWD_UPPERCASE_MIN",
                     "US_DB_PWD_LOWERCASE_MIN", "US_DB_PWD_DIGITS_MIN",

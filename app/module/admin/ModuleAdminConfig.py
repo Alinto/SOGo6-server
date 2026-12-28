@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 
 from app import __version__
@@ -14,6 +14,7 @@ from app.config.settings.DebugSettings import get_all_debug_schemas, prepare_deb
 from app.config.settings.DomainSettings import UserSourceSettings, get_all_domain_schemas
 from app.config.settings.UserSettings import get_all_user_settings_schema
 from app.config.settings.DynamicFormSettings import create_dynamic_dict_for_settings
+from app.config.settings.SettingsSecrets import decrypt_secrets, encrypt_secrets
 from app.config.settings.SogoSchema import check_data_for_sogo_schemas
 from app.module.common_module import get_sogo6_database
 from app.utils.dict import merge_patch, set_origin_from_settings
@@ -29,6 +30,15 @@ if TYPE_CHECKING:
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.db.ClientSQL import ClientSQL
     from app.utils.api.paginate_sort_filter import CollectionPaginateArgs
+    from app.config.settings.SettingsSecrets import GetSchemas
+
+
+# Columns whose settings can have secrets, with the function returning their schemas
+SCHEMAS_BY_COLUMN: dict[str, GetSchemas] = {
+    tbl.COL_SETTINGS_SYSTEM.name: get_all_system_schemas,
+    tbl.COL_SETTINGS_DOMAIN_DEFAULT.name: get_all_domain_schemas,
+    tbl.COL_DOMAIN_SETTINGS.name: get_all_domain_schemas,
+}
 
 
 def _compute_diff(merged: dict, defaults: dict) -> dict:
@@ -185,15 +195,42 @@ def _warn_user_source_connection_overrides(domain_name: str, domain_settings: di
 class ModuleAdminConfig:
     """
     Module to handle systems, domains and rules settings
+
+    The secret settings are encrypted in the database. They are decrypted as soon as they are read and
+    encrypted only when they are written: everything else here works on plain values.
     """
-    def __init__(self, process_settings: ProcessSetting):
+    def __init__(self, process_settings: ProcessSetting, keep_unreadable_secrets: bool = False):
         """
         Initialize the admin config module
 
         :param process_settings: Process settings containing database configuration
         :type process_settings: ProcessSetting
+        :param keep_unreadable_secrets: What to do with a secret that can't be decrypted (SOGO_AES_ENC_KEY has changed).
+                                        False: raise UnreadableSecretException. True: leave it encrypted, for the
+                                        admin API and the startup, so an admin can still set it again
+        :type keep_unreadable_secrets: bool
         """
         self.sogo_db_manager: ClientSQL = get_sogo6_database(process_settings)
+        self._aes_key: str = process_settings.SOGO_AES_ENC_KEY
+        self._keep_unreadable_secrets = keep_unreadable_secrets
+
+    def _decrypt_column(self, column: Column, value: Any) -> Any:
+        """
+        Return the value read from a column, with its secrets in plain if it holds settings
+        """
+        get_schemas = SCHEMAS_BY_COLUMN.get(column.name)
+        if get_schemas is None or not value:
+            return value
+        return decrypt_secrets(value, get_schemas, self._aes_key, self._keep_unreadable_secrets)
+
+    def _encrypt_column(self, column: Column, value: Any) -> Any:
+        """
+        Return the value to write in a column, with its secrets encrypted if it holds settings
+        """
+        get_schemas = SCHEMAS_BY_COLUMN.get(column.name)
+        if get_schemas is None or not value:
+            return value
+        return encrypt_secrets(value, get_schemas, self._aes_key)
 
     def get_dynamic_form_settings(self) -> dict:
         """
@@ -256,9 +293,7 @@ class ModuleAdminConfig:
             logger.warning("Table %s is empty, which is normal if this is the first time you use SOGo", tbl.TABLE_SETTINGS.name)
             return tuple({} for _ in columns)
 
-        ret = result[0]
-
-        return ret
+        return tuple(self._decrypt_column(column, value) for column, value in zip(columns, result[0]))
 
 
     def get_version(self) -> str | None:
@@ -388,7 +423,7 @@ class ModuleAdminConfig:
         ret = []
         column_names = [c.name for c in columns]
         for record in result:
-            record_dict = dict(zip(column_names, record))
+            record_dict = dict(zip(column_names, (self._decrypt_column(c, value) for c, value in zip(columns, record))))
             # if "settings" in record_dict:
             #     record_dict["settings"] = json.loads(record_dict["settings"])  # si nécessaire
             ret.append(record_dict)
@@ -416,7 +451,7 @@ class ModuleAdminConfig:
         if len(result) == 0:
             return {}
 
-        return result[0][0] if result[0][0] else {}
+        return self._decrypt_column(tbl.COL_DOMAIN_SETTINGS, result[0][0]) or {}
 
     def get_one_domain_setting(self, domain_id:str) -> dict:
         """
@@ -458,7 +493,7 @@ class ModuleAdminConfig:
         domain_specific_settings: dict = {}
         for idx, col in enumerate(tbl.TABLE_DOMAIN.columns):
             if col.name == tbl.COL_DOMAIN_SETTINGS.name:
-                domain_specific_settings = result[0][idx]
+                domain_specific_settings = self._decrypt_column(col, result[0][idx])
             elif col.name == tbl.COL_DOMAIN_USER_DEFAULTS.name:
                 #Exposed by its own resource, see get_one_domain_user_default_settings
                 continue
@@ -545,7 +580,7 @@ class ModuleAdminConfig:
                                                  tbl.COL_SETTINGS_DEBUG.name: {}}
             if column.name not in values_by_column:
                 raise BugException(f"Trying to insert an unknown column in {tbl.TABLE_SETTINGS.name}: {column.name}", err.ERROR_BUG_UNKNWON_COLUMN)
-            values_by_column[column.name] = values
+            values_by_column[column.name] = self._encrypt_column(column, values)
             values_tuple = [1,
                             __version__,
                             values_by_column[tbl.COL_SETTINGS_SYSTEM.name],
@@ -558,7 +593,7 @@ class ModuleAdminConfig:
         if size == 1:
             #Merge the new data and check it
             #The column may be NULL (e.g. settings_user_default on a database created before this column)
-            current_settings: dict = result[0][0] or {}
+            current_settings: dict = self._decrypt_column(column, result[0][0]) or {}
             merge_patch(new_param, current_settings)
             if prepare is not None:
                 prepare(current_settings, deepcopy(new_param))
@@ -569,7 +604,7 @@ class ModuleAdminConfig:
             cond_update = EqualCondition(param_name=tbl.COL_SETTINGS_UNIQUE.name, param_value=1)
             ret = self.sogo_db_manager.update_in_table(table_name=tbl.TABLE_SETTINGS.name,
                                                column_tuple=(column.name,),
-                                               values_list=[values],
+                                               values_list=[self._encrypt_column(column, values)],
                                                condition=cond_update)
         if ret != 1:
             #Only one row is supposed to be updated
@@ -675,7 +710,8 @@ class ModuleAdminConfig:
 
         value_hash = get_unique_token(HASH_SIZE_DOMAIN)
 
-        insert_values = [[value_hash, domain_name, domain_description, domain_info, diff, origins, {}]]
+        insert_values = [[value_hash, domain_name, domain_description, domain_info,
+                          self._encrypt_column(tbl.COL_DOMAIN_SETTINGS, diff), origins, {}]]
         colums = (tbl.COL_HASH.name, tbl.COL_DOMAIN_NAME.name, tbl.COL_DOMAIN_DESCRIPTION.name, tbl.COL_DOMAIN_INFO.name,
                   tbl.COL_DOMAIN_SETTINGS.name, tbl.COL_DOMAIN_ORIGIN.name, tbl.COL_DOMAIN_USER_DEFAULTS.name)
 
@@ -753,7 +789,8 @@ class ModuleAdminConfig:
         new_diff = _compute_diff(merged_settings, values_default)
         origins = set_origin_from_settings(domain_id, new_diff, values_default)
 
-        update_values = [stored_data["domain_description"], stored_data["domain_info"], new_diff, origins]
+        update_values = [stored_data["domain_description"], stored_data["domain_info"],
+                         self._encrypt_column(tbl.COL_DOMAIN_SETTINGS, new_diff), origins]
         colums = (tbl.COL_DOMAIN_DESCRIPTION.name, tbl.COL_DOMAIN_INFO.name, tbl.COL_DOMAIN_SETTINGS.name, tbl.COL_DOMAIN_ORIGIN.name)
 
         #Update in column

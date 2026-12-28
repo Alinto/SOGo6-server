@@ -55,7 +55,8 @@ def check_basic_config() -> bool:
     :return: True if SOGo has a valid config
     :rtype: bool
     """
-    config_module = ModuleAdminConfig(process_config)
+    #An unreadable secret must not prevent the start: the admin API is needed to set it again
+    config_module = ModuleAdminConfig(process_config, keep_unreadable_secrets=True)
     system_settings = config_module.get_system_settings()
     default_domain_settings = config_module.get_default_domain_settings()
     if system_settings and default_domain_settings:
@@ -88,13 +89,13 @@ def check_basic_config() -> bool:
     try:
         config_module.update_system_settings(system_data["settings"])
         logger.info("System settings written from %s", system_path)
-    except (ValidationError, AggravatedException, BugException) as e:
+    except (ValidationError, AggravatedException, BugException, RequestException) as e:
         errors.append(f"System settings invalid or could not be written: {e}")
 
     try:
         config_module.update_domain_default_settings(domain_data["settings"], allow_new_user_sources=True)
         logger.info("Default domain settings written from %s", domain_path)
-    except (ValidationError, AggravatedException, BugException) as e:
+    except (ValidationError, AggravatedException, BugException, RequestException) as e:
         errors.append(f"Default domain settings invalid or could not be written: {e}")
 
     if errors:
@@ -232,14 +233,17 @@ def init_sogo() -> tuple[int, ClientRedis, ClientAgent]:
 
     return sogo_state, cache_client, agent_client
 
-def init_get_request_settings() -> tuple[dict, dict, dict]:
+def init_get_request_settings(keep_unreadable_secrets: bool = False) -> tuple[dict, dict, dict]:
     """
     Return the system, default domain and debug settings, read in one query on every request
 
+    :param keep_unreadable_secrets: leave a secret that can't be decrypted encrypted instead of raising (admin API)
+    :type keep_unreadable_secrets: bool
+    :raises UnreadableSecretException: a secret can't be decrypted
     :return: (system_settings, default_domain_settings, debug_settings)
     :rtype: tuple[dict, dict, dict]
     """
-    config_module = ModuleAdminConfig(process_config)
+    config_module = ModuleAdminConfig(process_config, keep_unreadable_secrets=keep_unreadable_secrets)
     return config_module.get_request_settings()
 
 

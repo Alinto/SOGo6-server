@@ -138,6 +138,7 @@ def _make_module(monkeypatch, fake_db=None):
 
     mock_process_settings = MagicMock()
     mock_process_settings.SOGO_P_DB_TYPE = "MySQL"
+    mock_process_settings.SOGO_AES_ENC_KEY = "0123456789abcdef0123456789abcdef"
     mock_process_settings.get_db_settings.return_value = {}
 
     with patch("app.module.admin.ModuleAdminConfig.get_sogo6_database", return_value=fake_db):

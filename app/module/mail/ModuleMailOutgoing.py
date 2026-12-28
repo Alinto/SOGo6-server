@@ -65,7 +65,7 @@ class ModuleMailOutgoing:
                 # Use master credentials if enabled
                 if is_system and self.mail_settings.SOGO_D_SMTP_MASTER_ENABLED:
                     conf["username"] = self.mail_settings.SOGO_D_SMTP_MASTER_LOGIN
-                    conf["password"] = decrypt_password(self.mail_settings.SOGO_D_SMTP_MASTER_PWD, self.process_setting.SOGO_AES_ENC_KEY)
+                    conf["password"] = self.mail_settings.SOGO_D_SMTP_MASTER_PWD
                     conf["authname"] = self.user.login_mail_outgoing
                 else:
                     conf["authname"] = ""

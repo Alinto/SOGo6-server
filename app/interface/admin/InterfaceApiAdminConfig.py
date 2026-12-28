@@ -25,7 +25,7 @@ class InterfaceApiAdminConfig:
         :param process_settings: the process settings
         :type process_settings: ProcessSetting
         """
-        self.module = ModuleAdminConfig(process_settings=process_setting)
+        self.module = ModuleAdminConfig(process_settings=process_setting, keep_unreadable_secrets=True)
 
     def get_dynamic_setting_structure(self) -> tuple[dict, int]:
         """
@@ -56,6 +56,8 @@ class InterfaceApiAdminConfig:
             _, ret_values = self.module.update_system_settings(new_param)
         except ValidationError as ex:
             return create_api_base_response(ex.messages, err.ERROR_VALIDATION_ERROR)
+        except RequestException as ex:
+            return create_api_base_response(str(ex), ex.error)
         return create_api_base_response(ret_values)
 
     def get_all_setting_debug(self) -> tuple[dict, int]:

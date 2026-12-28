@@ -137,7 +137,7 @@ def patch_module_on_interface(monkeypatch, fake_module):
     """Patch ModuleAdminConfig in InterfaceApiAdminConfig module."""
     monkeypatch.setattr(
         "app.interface.admin.InterfaceApiAdminConfig.ModuleAdminConfig",
-        lambda process_settings: fake_module
+        lambda process_settings, **_: fake_module
     )
 
 

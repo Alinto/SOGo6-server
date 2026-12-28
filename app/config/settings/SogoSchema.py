@@ -17,7 +17,8 @@ class SogoSchema(Schema):
     :param is_required: If a setting has a dependency and is required, set it here as we can't put "required=True" in the field.
     :type data: set[str]
 
-    :param is_secret: List the settings that are sceret or password. Indicates the UI to not show them.
+    :param is_secret: List the settings that are secret or password. Indicates the UI to not show them.
+                      Their values (strings) are encrypted in the database, see SettingsSecrets.
     :type data: set[str]
 
     :param is_duplicable: Notify if this schema can have several blocks or is unique
