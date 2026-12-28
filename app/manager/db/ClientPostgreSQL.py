@@ -577,7 +577,7 @@ class ClientPostgreSQL(ClientSQL):
     def select_from_table(self, table: Table, columns: list[Column], condition: Condition,  # pylint: disable=too-many-branches,too-many-locals
                           offset: int = 0, limit: int = 0,
                           sort_by: str | None = None, order: Order = Order.ASC,
-                          rank_by: FullTextCondition | None = None) -> Generator[tuple[Any, ...]]:
+                          rank_by: FullTextCondition | None = None, strict: bool = False) -> Generator[tuple[Any, ...]]:
         """
         Select values from a table under conditions
 
@@ -598,6 +598,9 @@ class ClientPostgreSQL(ClientSQL):
         :type sort_by: str | None
         :param order: Sort direction (ASC or DESC), defaults to Order.ASC
         :type order: Order
+        :param strict: Raise if the query fails, instead of logging the error and returning no row
+        :type strict: bool
+        :raises RequestException: strict only, the query failed
         :yield: A generator, each item is a tuple with the values corresponding to the column_tuple param
         :rtype: Generator[tuple[Any, ...]]
         """
@@ -653,8 +656,12 @@ class ClientPostgreSQL(ClientSQL):
                     yield record
             except Error as e:
                 logger_sql.error("Error when selecting table %s", e)
+                if strict:
+                    raise RequestException(f"Cannot read the table {table.name}", err.ERROR_DB_QUERY_FAILED) from e
             finally:
                 self.db_conn.commit()
+        elif strict:
+            raise RequestException(f"Cannot read the table {table.name}", err.ERROR_DB_QUERY_FAILED)
 
     def select_from_several_table(
         self,

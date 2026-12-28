@@ -52,21 +52,20 @@ class ModuleEncryptionKey:
         """
         self._db.connect_if_needed()
         rows = list(self._db.select_from_table(tbl.TABLE_SETTINGS, [tbl.COL_SETTINGS_KEY_CHECK],
-                                               EqualCondition(tbl.COL_SETTINGS_UNIQUE.name, 1)))
+                                               EqualCondition(tbl.COL_SETTINGS_UNIQUE.name, 1), strict=True))
         return bool(rows), rows[0][0] if rows else None
 
     def _store_key_check(self) -> None:
         """
         Store the key check of the current key
         """
-        self._db.update_in_table(tbl.TABLE_SETTINGS.name, (tbl.COL_SETTINGS_KEY_CHECK.name,), [create_key_check(self._key)],
-                                 EqualCondition(tbl.COL_SETTINGS_UNIQUE.name, 1))
+        self._update_row(tbl.TABLE_SETTINGS, tbl.COL_SETTINGS_UNIQUE, 1, [tbl.COL_SETTINGS_KEY_CHECK], [create_key_check(self._key)])
 
     def is_key_valid(self) -> bool:
         """
         Tell if SOGO_AES_ENC_KEY is the key of the encrypted data
 
-        :raises RequestException: SOGO_AES_ENC_KEY is not set or too short
+        :raises RequestException: SOGO_AES_ENC_KEY is not set or too short, or the database can't be read
         :return: False if the key has changed. True if SOGo is not configured yet: nothing is encrypted
         :rtype: bool
         """
@@ -88,7 +87,7 @@ class ModuleEncryptionKey:
 
         :param old_key: previous value of SOGO_AES_ENC_KEY
         :type old_key: str
-        :raises RequestException: SOGo is not configured, the key has not changed or the old key is wrong
+        :raises RequestException: SOGo is not configured, the key has not changed, the old key is wrong or a query failed
         :return: number of values converted, and of values that none of the keys can read (left as they are)
         :rtype: dict[str, int]
         """
@@ -134,14 +133,24 @@ class ModuleEncryptionKey:
         offset = 0
         while True:
             rows = list(self._db.select_from_table(table, [key_column, *columns], IsNotNullCondition(columns[-1].name),
-                                                   offset=offset, limit=BATCH_SIZE, sort_by=key_column.name))
+                                                   offset=offset, limit=BATCH_SIZE, sort_by=key_column.name, strict=True))
             yield from rows
             if len(rows) < BATCH_SIZE:
                 return
             offset += BATCH_SIZE
 
     def _update_row(self, table: Table, key_column: Column, key: Any, columns: list[Column], values: list[Any]) -> None:
-        self._db.update_in_table(table.name, tuple(column.name for column in columns), values, EqualCondition(key_column.name, key))
+        """
+        Update one row. A failure must stop the change of the key: once the key check is updated, a value
+        still encrypted with the old key is lost
+
+        :raises RequestException: the row was not updated
+        """
+        updated = self._db.update_in_table(table.name, tuple(column.name for column in columns), values,
+                                           EqualCondition(key_column.name, key))
+        if updated != 1:
+            logger.error("Cannot store the encrypted values of %s in %s, rows updated: %s", key, table.name, updated)
+            raise RequestException(f"Cannot update the table {table.name}", err.ERROR_DB_QUERY_FAILED)
 
     def _change_settings(self, table: Table, key_column: Column, columns: list[Column]) -> None:
         """

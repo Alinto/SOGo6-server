@@ -20,6 +20,7 @@ from app.manager.db.ClientMySQL import (
 )
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
+from app.utils import errors as err
 from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
 from app.utils.db.Table import Table, Column, Index
 
@@ -753,3 +754,21 @@ def test_client_connect_accepts_plain_when_tls_not_required(mocker: MockerFixtur
     client = ClientMySQL(db_user="u", db_pwd="p", db_host="h", db_port=3306, db_ssl=False, db_enc="utf8")
     client.connect()
     assert client.db_conn is plain_conn
+
+
+def test_client_select_from_table_query_failed(mock_db: MockerFixture):
+    """
+    A failed query gives no row, or raises in strict mode. Same for a missing connection
+    """
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3307, db_ssl=False, db_enc="")
+    table = Table("test_select", [Column("id", "int")])
+    assert not list(client.select_from_table(table, table.columns, TrueCondition()))
+    with pytest.raises(RequestException, match="Cannot read the table test_select"):
+        list(client.select_from_table(table, table.columns, TrueCondition(), strict=True))
+
+    client.connect()
+    mock_db.patch.object(FakeMySQLCursor, "execute", side_effect=Error("query failed"))
+    assert not list(client.select_from_table(table, table.columns, TrueCondition()))
+    with pytest.raises(RequestException, match="Cannot read the table test_select") as exc:
+        list(client.select_from_table(table, table.columns, TrueCondition(), strict=True))
+    assert exc.value.error is err.ERROR_DB_QUERY_FAILED

@@ -42,6 +42,7 @@ ERROR_SOGO_WRONG_STATE        = E("S000002", "Sogo Is In An Unknwon State And Ca
 ERROR_ENCRYPTION_KEY_CHANGED   = E("S000003", "SOGO_AES_ENC_KEY Is Not The Key Of The Encrypted Data. An Admin Must Put The Previous Key Back Or Change The Key With The Admin Api", HTTPStatus.SERVICE_UNAVAILABLE)
 ERROR_ENCRYPTION_KEY_WRONG_OLD = E("S000004", "The Old Key Is Not The Key Of The Encrypted Data", HTTPStatus.BAD_REQUEST)
 ERROR_ENCRYPTION_KEY_UNCHANGED = E("S000008", "The Data Are Already Encrypted With The Current SOGO_AES_ENC_KEY", HTTPStatus.CONFLICT)
+ERROR_DB_QUERY_FAILED          = E("S000009", "A Query On The Database Failed. See The Logs", HTTPStatus.INTERNAL_SERVER_ERROR)
 ERROR_CACHE_NOT_REACHABLE     = E("S000005", "Cache Server Is Unreachable", HTTPStatus.PRECONDITION_FAILED)
 ERROR_CACHE_AUTH_FAILED       = E("S000006", "Cache Server Authentication Failed", HTTPStatus.PRECONDITION_FAILED)
 ERROR_TABLE_SYSTEM_NOT_UNIQUE = E("S000007", "Sogo Table For System Settings Is Not Unique", HTTPStatus.PRECONDITION_FAILED)

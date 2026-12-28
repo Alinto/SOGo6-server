@@ -10,6 +10,7 @@ from app.manager.db.ClientPostgreSQL import (ClientPostgreSQL, get_ssl_params, s
                                              condition_to_query, add_column_to_query, modify_column_to_query)
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
+from app.utils import errors as err
 from app.utils.db.Condition import EqualCondition, NotEqualCondition, AndCondition, OrCondition, TrueCondition, FullTextCondition, JoinClause
 from app.utils.db.Table import Table, Column, Index
 
@@ -685,3 +686,21 @@ def test_client_connect_passes_ssl_params(mocker: MockerFixture):
     client.connect()
     assert connect.call_args.kwargs["sslmode"] == "verify-full"
     assert connect.call_args.kwargs["sslrootcert"] == "/ca.pem"
+
+
+def test_client_select_from_table_query_failed(mock_db: MockerFixture):
+    """
+    A failed query gives no row, or raises in strict mode. Same for a missing connection
+    """
+    client = ClientPostgreSQL(db_user="", db_pwd="", db_host="", db_port=5432, db_ssl=False, db_enc="")
+    table = Table("test_select", [Column("id", "int")])
+    assert not list(client.select_from_table(table, table.columns, TrueCondition()))
+    with pytest.raises(RequestException, match="Cannot read the table test_select"):
+        list(client.select_from_table(table, table.columns, TrueCondition(), strict=True))
+
+    client.connect()
+    client.db_conn.execute = mock.Mock(side_effect=OperationalError("query failed"))
+    assert not list(client.select_from_table(table, table.columns, TrueCondition()))
+    with pytest.raises(RequestException, match="Cannot read the table test_select") as exc:
+        list(client.select_from_table(table, table.columns, TrueCondition(), strict=True))
+    assert exc.value.error is err.ERROR_DB_QUERY_FAILED

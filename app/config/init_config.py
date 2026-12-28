@@ -160,7 +160,7 @@ def is_encryption_key_valid() -> bool:
     """
     Tell if SOGO_AES_ENC_KEY is the key of the encrypted data, log an error if it is not
 
-    :raises AggravatedException: SOGO_AES_ENC_KEY is not set or too short
+    :raises AggravatedException: SOGO_AES_ENC_KEY is not set or too short, or the database can't be read
     :return: False if the key has changed
     :rtype: bool
     """

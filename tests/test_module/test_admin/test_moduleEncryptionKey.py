@@ -29,6 +29,7 @@ class FakeDatabase:
     def __init__(self):
         self.rows = {table.name: [] for table in (tbl.TABLE_SETTINGS, tbl.TABLE_DOMAIN, tbl.TABLE_USER, tbl.TABLE_MAIL_KEYS)}
         self.fail_after = None
+        self.unreadable_table = None
 
     def connect_if_needed(self):
         pass
@@ -46,7 +47,10 @@ class FakeDatabase:
                 if row.get(condition.param_name) == condition.param_value:
                     yield row
 
-    def select_from_table(self, table, columns, condition, offset=0, limit=0, sort_by=None):
+    def select_from_table(self, table, columns, condition, offset=0, limit=0, sort_by=None, strict=False):
+        assert strict, "a failed query would look like an empty table"
+        if table.name == self.unreadable_table:
+            raise RequestException(error=err.ERROR_DB_QUERY_FAILED)
         rows = list(self._find(table.name, condition))
         if sort_by:
             rows.sort(key=lambda row: row[sort_by])
@@ -56,7 +60,7 @@ class FakeDatabase:
     def update_in_table(self, table_name, column_tuple, values_list, condition):
         if self.fail_after is not None:
             if self.fail_after == 0:
-                raise ConnectionError("database lost")
+                return 0 #The clients log the error and return 0
             self.fail_after -= 1
         rows = list(self._find(table_name, condition))
         assert len(rows) == 1
@@ -133,13 +137,33 @@ def test_change_key(database):
 def test_change_key_interrupted_then_run_again(database, fail_after):
     """10 updates: settings, domain, 5 users, 2 mail keys, key check. The check is the last one"""
     database.fail_after = fail_after
-    with pytest.raises(ConnectionError):
+    with pytest.raises(RequestException) as exc:
         _module(NEW).change_key(OLD)
+    assert exc.value.error is err.ERROR_DB_QUERY_FAILED
     assert _module(NEW).is_key_valid() is False
     database.fail_after = None
     assert _module(NEW).change_key(OLD)["unreadable"] == 0
     _assert_everything_readable(database, NEW)
     assert _module(NEW).is_key_valid() is True
+
+
+@pytest.mark.parametrize("table", [tbl.TABLE_DOMAIN, tbl.TABLE_USER, tbl.TABLE_MAIL_KEYS])
+def test_change_key_stops_if_a_table_cannot_be_read(database, table):
+    """Otherwise its values would be lost: the key check would tell that everything is converted"""
+    database.unreadable_table = table.name
+    with pytest.raises(RequestException):
+        _module(NEW).change_key(OLD)
+    assert database.rows[tbl.TABLE_SETTINGS.name][0]["settings_key_check"]
+    assert _module(NEW).is_key_valid() is False
+    database.unreadable_table = None
+    _module(NEW).change_key(OLD)
+    _assert_everything_readable(database, NEW)
+
+
+def test_is_key_valid_database_error(database):
+    database.unreadable_table = tbl.TABLE_SETTINGS.name
+    with pytest.raises(RequestException):
+        _module(OLD).is_key_valid()
 
 
 @pytest.mark.parametrize("key, old_key, error", [(NEW, OTHER, err.ERROR_ENCRYPTION_KEY_WRONG_OLD),

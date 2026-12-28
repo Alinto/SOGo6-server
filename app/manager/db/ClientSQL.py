@@ -113,7 +113,7 @@ class ClientSQL(metaclass=ABCMeta):
     def select_from_table(self, table: Table, columns: list[Column], condition: Condition,
                           offset: int = 0, limit: int = 0,
                           sort_by: str | None = None, order: Order = Order.ASC,
-                          rank_by: FullTextCondition | None = None) -> Generator[tuple[Any, ...]]:
+                          rank_by: FullTextCondition | None = None, strict: bool = False) -> Generator[tuple[Any, ...]]:
         """
         select values from a table
 
@@ -136,6 +136,9 @@ class ClientSQL(metaclass=ABCMeta):
         :param rank_by: When set, order by full-text relevance of this match (most relevant
             first), with sort_by kept as a secondary tiebreaker. Defaults to None.
         :type rank_by: FullTextCondition | None
+        :param strict: Raise if the query fails, instead of logging the error and returning no row
+        :type strict: bool
+        :raises RequestException: strict only, the query failed
         """
         logger.error("Method 'select_from_table' of clientSQL must be implemented by the children %s", type(self).__name__)
         raise NotImplementedError

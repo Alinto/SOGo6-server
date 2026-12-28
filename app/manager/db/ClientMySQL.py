@@ -641,7 +641,7 @@ class ClientMySQL(ClientSQL):
     def select_from_table(self, table: Table, columns: list[Column], condition: Condition,
                           offset: int = 0, limit: int = 0,
                           sort_by: str | None = None, order: Order = Order.ASC,
-                          rank_by: FullTextCondition | None = None) -> Generator[tuple[Any, ...], None, None]:
+                          rank_by: FullTextCondition | None = None, strict: bool = False) -> Generator[tuple[Any, ...], None, None]:
         """
         Select values from a table under conditions
 
@@ -662,6 +662,9 @@ class ClientMySQL(ClientSQL):
         :type sort_by: str | None
         :param order: Sort direction (ASC or DESC), defaults to Order.ASC
         :type order: Order
+        :param strict: Raise if the query fails, instead of logging the error and returning no row
+        :type strict: bool
+        :raises RequestException: strict only, the query failed
         :yield: A generator, each item is a tuple with the values corresponding to the column_tuple param
         :rtype: Generator[tuple[Any, ...], None, None]
         """
@@ -713,12 +716,16 @@ class ClientMySQL(ClientSQL):
                     yield _convert_row(record, converters)
             except Error as e:
                 logger_sql.error("Error when selecting table %s: %s", table.name, e)
+                if strict:
+                    raise RequestException(f"Cannot read the table {table.name}", err.ERROR_DB_QUERY_FAILED) from e
             finally:
                 if rows_fetched == 0:
                     logger_sql.info("QUERY RESULT: empty")
                 else:
                     logger_sql.info("QUERY RESULT: fetch %s rows", rows_fetched)
                 cursor.close()
+        elif strict:
+            raise RequestException(f"Cannot read the table {table.name}", err.ERROR_DB_QUERY_FAILED)
 
     def select_from_several_table(  # pylint: disable=too-many-locals
         self,
