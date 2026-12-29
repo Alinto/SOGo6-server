@@ -243,11 +243,14 @@ class CalendarSources:
         end: datetime | None = None,
         search: str | None = None,
         calendar_key: str | None = None,
+        subscribed_keys: set[str] | None = None,
         listed_shared_keys: Iterable[str] | None = None,
     ) -> list[CalEvent]:
         """Return tasks for user_uid, optionally restricted to a single calendar.
 
         When calendar_key is None, tasks from all user calendars are merged and sorted.
+        When subscribed_keys is not None, calendars whose key is not in that set are skipped
+        entirely, as in :meth:`get_all_events` (``only_subscribe`` filtering from folders.CALENDAR).
         listed_shared_keys restricts the shared calendars scanned, as in :meth:`get_all_events`.
         Raises ERROR_CALENDAR_NOT_FOUND if calendar_key is given but does not exist.
         """
@@ -255,9 +258,13 @@ class CalendarSources:
             source = self.get_by_key(user_uid, calendar_key)
             if source is None:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+            if subscribed_keys is not None and calendar_key not in subscribed_keys:
+                return []
             return source.get_all_tasks(start, end, search)
         tasks: list[CalEvent] = []
         for source in self._listing_sources(user_uid, listed_shared_keys):
+            if subscribed_keys is not None and source.calendar.key not in subscribed_keys:
+                continue
             tasks.extend(source.get_all_tasks(start, end, search))
         tasks.sort(key=lambda e: e.require_date_start)
         return tasks

@@ -5,7 +5,7 @@ from marshmallow import Schema, fields, validate
 from app.api.v1.calendar.schemas.components import (
     AttachmentCalendarSchema, AttendeeSchema, EventRelationSchema, OrganizerSchema, RecurrenceRuleSchema, ReminderSchema,
 )
-from app.api.v1.calendar.schemas.utils import DatesValidationSchema
+from app.api.v1.calendar.schemas.utils import CategoryListField, DatesValidationSchema
 from app.module.calendar.CalendarConst import MAX_EVENT_DESCRIPTION_LENGTH, MAX_EVENT_TITLE_LENGTH
 from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
@@ -19,7 +19,13 @@ _VISIBILITY_VALUES = [v.value for v in EventVisibility if v != EventVisibility.U
 
 
 class CalendarTaskQueryArgsSchema(CalendarEventQueryArgsSchema):
-    """Query parameters for listing tasks (same date range / search as events)."""
+    """Query parameters for listing tasks (same date range / search / labels as events)."""
+
+    only_subscribe = fields.Boolean(
+        load_default=True,
+        metadata={"description": "When true, only return tasks from calendars the user marked as displayed "
+                                 "(folders.CALENDAR.*.display = true), the same setting as for the events."},
+    )
 
 
 class CalendarTaskSchema(Schema):
@@ -73,7 +79,7 @@ class CalendarTaskCreateSchema(DatesValidationSchema):
                                       validate=validate.Range(min=0, max=100),
                                       metadata={"example": 0})
     completed_at = fields.String(load_default=None, allow_none=True)
-    categories = fields.List(fields.String(), load_default=list, metadata={"example": []})
+    categories = CategoryListField(item_name="A task", load_default=list, metadata={"example": ["CAL_MEETING"]})
     reminders = fields.List(fields.Nested(ReminderSchema), load_default=list, metadata={"example": []})
     organizer = fields.Nested(OrganizerSchema, load_default=None, allow_none=True, metadata={"example": None})
     attendees = fields.List(fields.Nested(AttendeeSchema), load_default=list, metadata={"example": []})
@@ -96,7 +102,7 @@ class CalendarTaskPatchSchema(DatesValidationSchema):
     priority = fields.Integer(validate=validate.Range(min=0, max=9))
     percent_complete = fields.Integer(allow_none=True, validate=validate.Range(min=0, max=100))
     completed_at = fields.String(allow_none=True)
-    categories = fields.List(fields.String())
+    categories = CategoryListField(item_name="A task")
     reminders = fields.List(fields.Nested(ReminderSchema))
     organizer = fields.Nested(OrganizerSchema, allow_none=True)
     attendees = fields.List(fields.Nested(AttendeeSchema))

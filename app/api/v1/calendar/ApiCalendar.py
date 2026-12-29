@@ -324,7 +324,7 @@ class ApiCalendarTaskList(MethodView):
     @blp.arguments(CalendarTaskQueryArgsSchema, location="query", arg_name="query_args")
     @blp.response(200, CalendarTaskListResponseSchema)
     def get(self, query_args: dict, key: str) -> ResponseReturnValue:
-        """List tasks in a calendar, with optional date range and search."""
+        """List tasks in a calendar, with optional date range, search and labels."""
         logger_api.debug("GET /calendars/%s/tasks args=%s", key, query_args)
         interface: InterfaceApiCalendarCalendar = g.inter
         return interface.get_tasks(key, query_args)

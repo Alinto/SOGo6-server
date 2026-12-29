@@ -88,6 +88,14 @@ def test_get_tasks_passes_default_dates_when_no_args():
     assert call_args[0][2] is not None
 
 
+def test_get_tasks_passes_categories():
+    module = MagicMock()
+    module.get_all_tasks.return_value = []
+    inter = _build_interface(module)
+    inter.get_tasks(None, {"categories": ["CAL_MEETING"]})
+    assert module.get_all_tasks.call_args.kwargs["categories"] == ["CAL_MEETING"]
+
+
 # ========== create_task ==========
 
 def test_create_task_success():

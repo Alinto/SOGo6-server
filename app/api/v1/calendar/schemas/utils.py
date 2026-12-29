@@ -12,14 +12,18 @@ from app.utils.errors import ERROR_CALENDAR_END_BEFORE_START
 
 
 class CategoryListField(LabelListField):
-    """List of event labels (iCal CATEGORIES), normalized on load: see LabelListField.
+    """List of event or task labels (iCal CATEGORIES), normalized on load: see LabelListField.
 
-    A built-in label is sent as its untranslated key (CAL_MEETING), a user label as its name.
+    Events and tasks share the user's calendar labels: a built-in label is sent as its untranslated
+    key (CAL_MEETING), a user label as its name.
     """
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, item_name: str = "An event", **kwargs: Any) -> None:
+        """
+        :param item_name: Item carrying the labels, for the error message ("An event", "A task").
+        """
         super().__init__(max_length=MAX_EVENT_CATEGORY_LENGTH, max_count=MAX_EVENT_CATEGORIES,
-                         item_name="An event", **kwargs)
+                         item_name=item_name, **kwargs)
 
 
 class DatesValidationSchema(Schema):

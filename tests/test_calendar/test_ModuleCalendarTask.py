@@ -109,13 +109,16 @@ def _build_module(sources: dict):
 
     sources_mock.require_event.side_effect = _require_event
 
-    def _get_tasks(uid, start, end, search, calendar_key=None, listed_shared_keys=None):
+    def _get_tasks(uid, start, end, search, calendar_key=None, subscribed_keys=None, listed_shared_keys=None):
         if calendar_key is not None:
             source = sources.get(calendar_key)
             if source is None:
                 raise RequestException(error=err.ERROR_CALENDAR_NOT_FOUND)
+            if subscribed_keys is not None and calendar_key not in subscribed_keys:
+                return []
             return source.get_all_tasks(start, end, search)
-        return [t for s in sources.values() for t in s.get_all_tasks(start, end, search)]
+        return [t for key, s in sources.items() if subscribed_keys is None or key in subscribed_keys
+                for t in s.get_all_tasks(start, end, search)]
 
     sources_mock.get_all_tasks.side_effect = _get_tasks
     module._sources = sources_mock
@@ -342,3 +345,33 @@ def test_get_tasks_search_bypasses_date_range_limit():
     assert (end - start).days > MAX_TASK_FETCH_DAYS
     results = module.get_all_tasks(_fake_user(), start, end, "meeting", "cal-key")
     assert results is not None
+
+
+def _labelled_module():
+    tasks = [
+        _make_task(key="meeting", uid="m@example.com", categories=["CAL_MEETING"]),
+        _make_task(key="perso", uid="p@example.com", categories=["Été", "CAL_CALLS"]),
+        _make_task(key="none", uid="n@example.com"),
+    ]
+    return _build_module({"cal-a": _make_source("cal-a", tasks=tasks[:2]), "cal-b": _make_source("cal-b", tasks=tasks[2:])})
+
+
+@pytest.mark.parametrize("categories", [None, []])
+def test_get_tasks_without_categories_keeps_all(categories):
+    results = _labelled_module().get_all_tasks(_fake_user(), None, None, None, categories=categories)
+    assert {t.key for t in results} == {"meeting", "perso", "none"}
+
+
+def test_get_tasks_categories_or_ignore_case_and_accents():
+    results = _labelled_module().get_all_tasks(_fake_user(), None, None, None, categories=["cal_meeting", "ete"])
+    assert {t.key for t in results} == {"meeting", "perso"}
+
+
+def test_get_tasks_only_displayed_calendars():
+    results = _labelled_module().get_all_tasks(_fake_user(), None, None, None, subscribed_keys={"cal-b"})
+    assert {t.key for t in results} == {"none"}
+
+
+def test_get_tasks_categories_combined_with_calendar():
+    results = _labelled_module().get_all_tasks(_fake_user(), None, None, None, "cal-b", categories=["CAL_MEETING"])
+    assert results == []

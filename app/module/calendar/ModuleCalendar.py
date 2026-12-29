@@ -737,7 +737,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
 
     @staticmethod
     def filter_by_categories(events: list[CalEvent], categories: list[str] | None) -> list[CalEvent]:
-        """Keep the events having at least one of the given labels (OR).
+        """Keep the events (or tasks) having at least one of the given labels (OR).
 
         Labels compare without case, accents or surrounding spaces (a label stored by an import or
         a CalDAV client may keep them). An empty or None list keeps every event.
@@ -911,20 +911,27 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods
         end: datetime | None,
         search: str | None,
         key: str | None = None,
+        subscribed_keys: set[str] | None = None,
+        categories: list[str] | None = None,
     ) -> list[CalEvent]:
         """Return VTODO tasks within [start, end], optionally restricted to a single calendar.
 
         When key is None, tasks from the user's listed calendars are merged, as in get_all_events.
         The date-range limit is bypassed when a search query is present.
+        When subscribed_keys is not None, only tasks whose calendar is in that set are returned.
+        When categories is not empty, only tasks with at least one of these labels are returned
+        (see :meth:`filter_by_categories`).
         """
         if search is None and start is not None and end is not None:
             if (end - start) > timedelta(days=MAX_TASK_FETCH_DAYS):
                 raise RequestException(error=err.ERROR_CALENDAR_DATE_RANGE_TOO_LARGE)
         try:
             listed_shared_keys: list[str] | None = None if key else self._subscribed_shared_keys(calendar_user.user)
-            tasks: list[CalEvent] = self._sources.get_all_tasks(calendar_user.owner.uid, start, end, search, key, listed_shared_keys)
+            tasks: list[CalEvent] = self._sources.get_all_tasks(calendar_user.owner.uid, start, end, search, key,
+                                                                subscribed_keys, listed_shared_keys)
             logger_calendar.debug("returned %d tasks (calendar=%s)", len(tasks), key or "all")
-            return self._sanitize_listing(calendar_user, tasks, search)
+            # After the ACL pass: a masked task has no label left, so it can never match.
+            return self.filter_by_categories(self._sanitize_listing(calendar_user, tasks, search), categories)
         except RequestException:
             raise
         except Exception as exc:

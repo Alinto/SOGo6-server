@@ -588,7 +588,9 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
 
         :param key: Calendar key, or None to query all user calendars.
         :type key: str | None
-        :param query_args: Parsed query arguments: ``start_date_time``, ``end_date_time``, ``search`` (all optional).
+        :param query_args: Parsed query arguments: ``start_date_time``, ``end_date_time``, ``search``,
+            ``only_subscribe``, ``categories`` (all optional). With ``only_subscribe``, only the tasks of
+            the calendars checked in folders.CALENDAR are returned, as for the events.
         :type query_args: dict
         :return: API envelope with ``tasks`` list and ``total_count``, plus HTTP status code.
         :rtype: tuple[dict, int]
@@ -599,7 +601,9 @@ class InterfaceApiCalendarCalendar:  # pylint: disable=too-many-instance-attribu
             end: datetime = query_args.get("end_date_time") or add_months(now, 9)
             search: str | None = query_args.get("search")
             calendar_user: CalendarUser = self._calendar_user_for(key) if key else CalendarUser(user=self.user, owner=self.user)
-            tasks: list[CalEvent] = self.module.get_all_tasks(calendar_user, start, end, search, key)
+            subscribed_keys: set[str] | None = self._subscribed_calendar_keys() if query_args.get("only_subscribe") else None
+            tasks: list[CalEvent] = self.module.get_all_tasks(calendar_user, start, end, search, key, subscribed_keys,
+                                                              categories=query_args.get("categories"))
             task_list: list[dict[str, Any]] = [self._task_serializer.serialize(t) for t in tasks]
             return create_api_base_response({"tasks": task_list, "total_count": len(task_list)})
         except RequestException as ex:
