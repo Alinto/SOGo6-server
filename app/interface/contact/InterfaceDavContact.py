@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from app.config.settings.DomainSettings import CalendarContactSettings, CalendarContactSettingsObj
 from app.factory.share.shareContact import RIGHT_VIEW
+from app.interface.share.AnyoneChecker import AnyoneChecker
 from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.DavLayout import DavLayout
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
@@ -97,6 +98,10 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
         self._addressbook_deserializer: Deserializer[DavProps, CardAddressBook] = addressbook_deserializer
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._user_sources: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)
+        # "anyone" shares apply to the user of the request when they can see the owner (checked per owner, cached)
+        self.module.set_anyone_scope(
+            AnyoneChecker(process_setting, user_domain_settings, user, self._user_sources, "contact", cache).scope()
+        )
         self._directory_deserializer: CardContactDeserializerDict = CardContactDeserializerDict()
         self._contact_serializer: Serializer[CardContact, DavProps] = contact_serializer
         self._list_serializer: Serializer[CardList, DavProps] = list_serializer

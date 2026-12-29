@@ -103,6 +103,18 @@ def test_check_password(algo, stored):
     assert check_password(PWD + "x", stored, algo) is False
 
 
+@pytest.mark.parametrize("given, stored, algo", [
+    ("", "", "plain"),                       # empty stored password, plain algo: the old hole
+    ("", None, "plain"),                     # NULL column
+    ("", "{PLAIN}", "argon2id"),             # bare scheme prefix
+    ("", "{CLEARTEXT}", "plain"),
+    ("", hashlib.md5(b"").hexdigest(), "md5"),  # hash of the empty string
+    (PWD, "", "plain"),                      # a typed password against an empty one
+])
+def test_check_password_empty_never_matches(given, stored, algo):
+    assert check_password(given, stored, algo) is False
+
+
 def test_check_password_unknown_algo_raises():
     with pytest.raises(ValueError):
         check_password(PWD, "x", "md4")

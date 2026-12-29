@@ -70,6 +70,10 @@ class InterfaceUserProfile:
         if admin_param.get("SOGO_D_MODULE_ACCESS"):
             admin_param["SOGO_D_MODULE_ACCESS"] = [module for module in admin_param["SOGO_D_MODULE_ACCESS"]
                                                    if getattr(self.user.access, module, True)]
+        # Resources can be booked when a user source of the domain has resources: the event form shows its
+        # resource field (searched with /shared-addressbooks/resources)
+        admin_param["HAS_RESOURCES"] = any(bool(user_source.get("US_HAS_RESOURCE", False))
+                                           for user_source in self.user_domain.get("USER_SOURCE", {}).values())
         data["ui"] = admin_param
 
         return create_api_base_response(data)

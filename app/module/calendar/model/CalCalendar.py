@@ -78,6 +78,9 @@ class CalCalendar:  # pylint: disable=too-many-instance-attributes,invalid-name
     default_type: EventVisibility | None = None
     # Position of the calendar among the ones of its owner, as Apple Calendar writes it (calendar-order)
     display_order: int | None = None
+    # Internal - personal calendar of a resource (stored in the preferences column). Its "anyone" share
+    # means "anyone who finds the resource in the address book", whatever the mail domains.
+    is_resource: bool = False
 
     # RFC 5545 §3.7.3 PRODID - identifies the product that created the VCALENDAR object
     prodid: str | None = None

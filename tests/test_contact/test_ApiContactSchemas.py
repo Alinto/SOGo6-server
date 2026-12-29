@@ -5,7 +5,7 @@ from marshmallow import ValidationError
 from app.api.v1.contact.schemas.addressbook import (
     ContactSharePatchSchema, ContactShareUserSchema, SharedAddressBookSubscribeSchema,
 )
-from app.api.v1.contact.schemas.contact import ContactCreateSchema, ContactPatchSchema
+from app.api.v1.contact.schemas.contact import ContactCreateSchema, ContactPatchSchema, ResourceSearchQueryArgsSchema
 
 
 def test_patch_schema_does_not_inject_defaults_for_absent_fields():
@@ -47,3 +47,16 @@ def test_subscribe_accepts_int_and_bool(value, expected):
 def test_subscribe_is_required():
     with pytest.raises(ValidationError):
         SharedAddressBookSubscribeSchema().load({})
+
+
+# ========== resource search ==========
+
+@pytest.mark.parametrize("query", [{}, {"search": ""}, {"search": " a "}])
+def test_resource_search_requires_a_search(query):
+    """No listing of every resource: each request reads the directory, up to its size limit."""
+    with pytest.raises(ValidationError):
+        ResourceSearchQueryArgsSchema().load(query)
+
+
+def test_resource_search_accepts_two_characters():
+    assert ResourceSearchQueryArgsSchema().load({"search": "ro"}) == {"search": "ro"}

@@ -12,6 +12,7 @@ from redis import exceptions as rexc
 from app.manager.cache.ClientRedis import ClientRedis, SORT_FIELD_TO_ZSET
 from app.utils.exceptions import AggravatedException, BugException
 from app.utils import constants as cs
+from app.utils import errors as err
 
 
 # ---------------------------------------------------------------------------
@@ -989,3 +990,71 @@ class TestLogMasking:
         logged = " ".join(str(call.args) for call in mock_logger.info.call_args_list)
         assert "gAAAAA-encrypted" not in logged
         assert "visible" in logged
+
+
+class TestLocks:
+    """The lock commands run one Lua script each, all the keys at once, the token in ARGV."""
+
+    def test_lock_acquire(self):
+        client = make_client()
+        client.redis.eval = MagicMock(return_value=1)
+        assert client.lock_acquire(["lock:a", "lock:b"], "tok", 5000) is True
+        script, *args = client.redis.eval.call_args.args
+        assert "'SET', key, ARGV[1], 'PX', ARGV[2]" in script
+        assert args == [2, "lock:a", "lock:b", "tok", 5000]
+
+    def test_lock_acquire_busy(self):
+        client = make_client()
+        client.redis.eval = MagicMock(return_value=0)
+        assert client.lock_acquire(["lock:a"], "tok", 5000) is False
+
+    @pytest.mark.parametrize("keys, ttl_ms", [([], 5000), (["lock:a"], 0)])
+    def test_lock_acquire_needs_keys_and_ttl(self, keys, ttl_ms):
+        client = make_client()
+        client.redis.eval = MagicMock()
+        with pytest.raises(BugException):
+            client.lock_acquire(keys, "tok", ttl_ms)
+        client.redis.eval.assert_not_called()
+
+    @pytest.mark.parametrize("keys", [["user_session:x"], ["lock:a", "jobstate:x"], ["lock:"], ["mylock:a"]])
+    def test_lock_acquire_refuses_keys_outside_lock(self, keys):
+        """A lock must never touch a data key (a session, a job...)."""
+        client = make_client()
+        client.redis.eval = MagicMock()
+        with pytest.raises(BugException) as raised:
+            client.lock_acquire(keys, "tok", 5000)
+        assert raised.value.error == err.ERROR_CACHE_LOCK_KEY_INVALID
+        client.redis.eval.assert_not_called()
+
+    def test_lock_release(self):
+        client = make_client()
+        client.redis.eval = MagicMock(return_value=1)
+        assert client.lock_release(["lock:a", "lock:b"], "tok") == 1
+        script, *args = client.redis.eval.call_args.args
+        assert "redis.call('GET', key) == ARGV[1]" in script and "DEL" in script
+        assert args == [2, "lock:a", "lock:b", "tok"]
+
+    def test_lock_refresh(self):
+        client = make_client()
+        client.redis.eval = MagicMock(return_value=2)
+        assert client.lock_refresh(["lock:a", "lock:b"], "tok", 9000) == 2
+        script, *args = client.redis.eval.call_args.args
+        assert "PEXPIRE" in script and args == [2, "lock:a", "lock:b", "tok", 9000]
+
+    def test_no_key_no_call(self):
+        client = make_client()
+        client.redis.eval = MagicMock()
+        client.redis.pipeline = MagicMock()
+        assert client.lock_release([], "tok") == 0
+        assert client.lock_refresh([], "tok", 1000) == 0
+        assert client.exists_each([]) == []
+        client.redis.eval.assert_not_called()
+        client.redis.pipeline.assert_not_called()
+
+    def test_exists_each(self):
+        client = make_client()
+        pipe = MagicMock()
+        pipe.execute.return_value = [1, 0]
+        client.redis.pipeline = MagicMock(return_value=pipe)
+        assert client.exists_each(["a", "b"]) == [True, False]
+        assert [call.args for call in pipe.exists.call_args_list] == [("a",), ("b",)]

@@ -54,6 +54,9 @@ class FakeModuleContact:
     def __init__(self, *args, **kwargs):
         pass
 
+    def set_anyone_scope(self, scope):
+        self.anyone_scope = scope
+
     def get_all_addressbooks(self, user, user_sources=None):
         return [
             CardAddressBook(user_uid=LOGIN, name="Personal contacts", key="k1", is_default=True),

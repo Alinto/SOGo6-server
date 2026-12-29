@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 from app.config.settings.DomainSettings import CalendarContactSettings, CalendarContactSettingsObj
 from app.interface.clientconfig.InterfaceClientConfig import InterfaceClientConfig
+from app.interface.share.AnyoneChecker import AnyoneChecker
 from app.manager.clientconfig.model.ClientConfig import ClientConfig
 from app.manager.clientconfig.model.ClientConfigAddressBook import ClientConfigAddressBook
 from app.manager.clientconfig.model.ClientConfigDav import ClientConfigDav
@@ -196,6 +197,14 @@ class InterfaceApiClientConfig(InterfaceClientConfig):
         """Return the address books given an account of their own by Contacts of macOS: the ones of the user and the
         ones it subscribed to, then the directories listed whole (US_AUTO_SEARCH), each on the alias of its name in the
         DAV paths."""
+        user_sources: ModuleUserSource = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
+        contact_module: ModuleContact = ModuleContact(self._process_setting, cache=sogo_cache(), agent=sogo_agent())
+        # "anyone" shares apply to the user of the request when they can see the owner (checked per owner, cached)
+        contact_module.set_anyone_scope(
+            AnyoneChecker(
+                self._process_setting, self._user_domain_settings, self.user, user_sources, "contact", sogo_cache()
+            ).scope()
+        )
         names: list[tuple[str, str]] = [
             (
                 DavLayout.addressbook_name(
@@ -207,11 +216,8 @@ class InterfaceApiClientConfig(InterfaceClientConfig):
                 ),
                 book.name,
             )
-            for book in ModuleContact(
-                self._process_setting, cache=sogo_cache(), agent=sogo_agent()
-            ).get_all_addressbooks(self.user)
+            for book in contact_module.get_all_addressbooks(self.user)
         ]
-        user_sources: ModuleUserSource = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
         names += [
             (source["key"], source["name"])
             for source in user_sources.list_user_sources()

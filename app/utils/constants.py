@@ -1,4 +1,6 @@
 
+from app.utils import redis_keys as rk  # every Redis key is declared there
+
 #SOGO_STATE
 SOGO_UNDEFINED = -1 #Sogo has not run its init method yet
 SOGO_NOT_OK    = 0 #Sogo can't run properly. Problems with database, redis or agent
@@ -41,34 +43,35 @@ USER_CLASS_RES   = "ressource" #Ressource, location, room, things...
 USER_CLASS_ANY   = "anyone"    #Anyone (and anything) that can be authenticated
 USER_CLASS_ANON  = "anonymous"
 ANYONE_TO_USER = "<default>" #SOGo convention: the pseudo to_user marking a share granted to "anyone" (any authenticated user).
+LDAP_CALENDAR_RESOURCE_CLASS = "calendarresource" #LDAP objectClass (lowercased) marking a resource, when US_HAS_RESOURCE is set
 # Sorted set used to index user sessions by last activity timestamp.
 # Each member is a ``user_session:<uuid>`` key and its score is the
 # Unix timestamp of the last activity.
-ZSET_USER_SESSIONS_ACTIVITY = "user_sessions:activity"
+ZSET_USER_SESSIONS_ACTIVITY = rk.ZSET_USER_SESSIONS_ACTIVITY
 # Sorted set used to index user sessions by uid (lexicographic score).
 # Each member is a ``user_session:<uuid>`` key and its score is derived
 # from the uid string so that sessions can be sorted / filtered by uid.
-ZSET_USER_SESSIONS_UID = "user_sessions:uid"
+ZSET_USER_SESSIONS_UID = rk.ZSET_USER_SESSIONS_UID
 # Sorted set used to index user sessions by domain (lexicographic score).
 # Each member is a ``user_session:<uuid>`` key and its score is derived
 # from the domain string so that sessions can be sorted / filtered by domain.
-ZSET_USER_SESSIONS_DOMAIN = "user_sessions:domain"
+ZSET_USER_SESSIONS_DOMAIN = rk.ZSET_USER_SESSIONS_DOMAIN
 # SSO state: ``sso_state:<kind>:<callback url>:<state>`` keeps what the callback needs (redirect_uri, nonce...)
 # between the redirection to the identity provider and its callback. Single use (GETDEL).
-SSO_STATE_KEY_PREFIX = "sso_state:"
+SSO_STATE_KEY_PREFIX = rk.SSO_STATE
 SSO_STATE_TTL = 300 #Time given to the user to log in on the identity provider, in seconds
 SSO_STATE_UI_REDIRECT = "ui_redirect" #Key of the UI url in the SSO state data
 # SSO token check: ``sso_token_check:<kind>:<sha256 of the access token>`` is set once the access token is checked valid
 # on the identity provider, it is not checked again until its TTL expires (SOGO_D_OPENID_TOKEN_CHECK_INTERVAL)
-SSO_TOKEN_CHECK_KEY_PREFIX = "sso_token_check:"
-# SSO refresh lock: ``sso_refresh_lock:<user session id>`` is held by the request refreshing the access token of this session,
+SSO_TOKEN_CHECK_KEY_PREFIX = rk.SSO_TOKEN_CHECK
+# SSO refresh lock: ``lock:sso_refresh:<user session id>`` is held by the request refreshing the access token of this session,
 # the concurrent requests of the same session wait for it instead of refreshing too
-SSO_REFRESH_LOCK_KEY_PREFIX = "sso_refresh_lock:"
+SSO_REFRESH_LOCK_KEY_PREFIX = rk.LOCK_SSO_REFRESH
 SSO_REFRESH_LOCK_TTL = 30 #Max time to refresh, in seconds: discovery + token request, each with a timeout of 10s
 
 #Failed password logins (SOGO_D_LOGIN_CHECK_*): sorted set of the failure times of a login, and the block of a login
-LOGIN_FAIL_KEY_PREFIX = "login_fail:"
-LOGIN_BLOCK_KEY_PREFIX = "login_block:"
+LOGIN_FAIL_KEY_PREFIX = rk.LOGIN_FAIL
+LOGIN_BLOCK_KEY_PREFIX = rk.LOGIN_BLOCK
 SSO_REFRESH_LOCK_WAIT = 5 #Max time a concurrent request waits for the refresh, in seconds. Then it uses the current token if not expired
 SSO_REFRESH_MARGIN = 60 #The access token is refreshed when it expires in less than this, in seconds
 SSO_METADATA_TTL = 3600 #The metadata of the identity provider (openid discovery, jwks) is kept in memory for this time, in seconds
@@ -128,13 +131,13 @@ MFA_KIND       = "mfa"
 MFA_STAGE_CLAIM = "stage"
 MFA_STAGE_VERIFY = "verify"      #The user has a method and must give a code
 MFA_STAGE_ENROLL = "enroll"      #MFA is enforced and the user has no method: must set one up
-MFA_SESSION_PREFIX = "mfa:session:"
-MFA_ENROLL_PREFIX  = "mfa:enroll:"
-MFA_TOTP_USED_PREFIX = "mfa:totp_used:"
-MFA_RL_USER_PREFIX = "mfa:rl:user:"
-MFA_RL_USER_DAY_PREFIX = "mfa:rl:user_day:"
+MFA_SESSION_PREFIX = rk.MFA_SESSION
+MFA_ENROLL_PREFIX  = rk.MFA_ENROLL
+MFA_TOTP_USED_PREFIX = rk.MFA_TOTP_USED
+MFA_RL_USER_PREFIX = rk.MFA_RL_USER
+MFA_RL_USER_DAY_PREFIX = rk.MFA_RL_USER_DAY
 MFA_RL_DAY_WINDOW = 86400       #Window of the daily per user counter (the max is a domain setting)
-MFA_RL_IP_PREFIX   = "mfa:rl:ip:"
+MFA_RL_IP_PREFIX   = rk.MFA_RL_IP
 
 # HTTP LIMITS
 # Hard cap on the HTTP request body size, wired into Flask's MAX_CONTENT_LENGTH at startup.

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from app.auth.User import User
     from app.config.settings.DomainSettings import UserSourceSettingsObj
     from app.config.settings.ProcessSetting import ProcessSetting
+    from app.factory.share.anyone_scope import AnyoneScope
     from app.factory.share.RepositoryAcl import AclEntry
     from app.manager.agent.ClientAgent import ClientAgent
     from app.manager.cache.ClientRedis import ClientRedis
@@ -59,6 +60,16 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
             },
         )
 
+    def set_anyone_scope(self, scope: AnyoneScope | None) -> None:
+        """
+        Give the scope of the user of the request: the "anyone" shares of the owners they can see in the
+        address book apply to them (see Share.set_anyone_scope). Without it, "anyone" grants nothing.
+
+        :param scope: The scope of the user of the request
+        :type scope: AnyoneScope | None
+        """
+        self._acl.set_anyone_scope(scope)
+
     def __del__(self) -> None:
         if hasattr(self, "_db"):
             self._db.close()
@@ -86,9 +97,9 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         """See AddressBookProcessor.get_all_addressbooks."""
         return self._addressbooks.get_all_addressbooks(user=user, user_sources=user_sources)
 
-    def get_shared_addressbooks(self, user: User) -> list[CardAddressBook]:
+    def get_shared_addressbooks(self, user: User, owner_uid: str | None = None) -> list[CardAddressBook]:
         """See AddressBookProcessor.get_shared_addressbooks."""
-        return self._addressbooks.get_shared_addressbooks(user=user)
+        return self._addressbooks.get_shared_addressbooks(user=user, owner_uid=owner_uid)
 
     def require_subscribable(self, user: User, key: str) -> CardAddressBook:
         """See AddressBookProcessor.require_subscribable."""

@@ -1,4 +1,7 @@
-"""Unit tests for RepositoryCalendar: preferences mapping (JSON column <-> model fields), writes of the ctag."""
+"""Unit tests for RepositoryCalendar: preferences mapping (JSON column <-> model fields), writes of the ctag,
+default calendars."""
+from unittest.mock import MagicMock
+
 from app.config.db import tables as tbl
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
@@ -115,3 +118,16 @@ def test_update_leaves_the_ctag():
     RepositoryCalendar(db).update(_cal(id=1, ctag=0))
     [(columns, _, _)] = db.updates
     assert "ctag" not in columns
+
+
+# ========== find_default_calendars ==========
+
+def test_find_default_calendars_one_query_per_chunk():
+    db = MagicMock()
+    db.select_from_table.side_effect = [
+        [_row(key="ka", user_uid="room-a", is_default=True), _row(key="kb", user_uid="room-b", is_default=True)],
+        [],
+    ]
+    found = RepositoryCalendar(db).find_default_calendars(["room-a", "room-b", "room-c"], chunk=2)
+    assert {uid: cal.key for uid, cal in found.items()} == {"room-a": "ka", "room-b": "kb"}
+    assert db.select_from_table.call_count == 2

@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from app.auth.User import User
 from app.config.init_config import init_get_request_settings, init_get_user_domain_settings
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
+from app.interface.share.AnyoneChecker import AnyoneChecker
+from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.CalendarConst import (REMINDER_EMAIL_DEFAULT_TITLE,
                                                REMINDER_EMAIL_DEFAULT_WINDOW_MINUTES,
                                                REMINDER_EMAIL_LAST_RUN_KEY,
@@ -48,8 +50,19 @@ class InterfaceAgentCalendar:
 
     def __init__(self, process_setting: ProcessSetting, user_uid: str | None) -> None:
         self._process_setting: ProcessSetting = process_setting
-        self.user: User | None = self._load_user(process_setting, user_uid) if user_uid else None
+        self.user: User | None = None
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=sogo_cache())
+        if user_uid:
+            user, user_domain_settings = self._load_user_with_settings(
+                process_setting=process_setting,
+                user_uid=user_uid,
+                default_domain_settings=init_get_request_settings()[1],
+            )
+            self.user = user
+            # The broker carries the uid only: no unit, so a unit rule (US_UNIT_FIELD) grants nothing here
+            self.module.set_anyone_scope(AnyoneChecker(
+                process_setting, user_domain_settings, user, ModuleUserSource.init_from_domain_settings(user_domain_settings),
+                "calendar", sogo_cache(), cache_results=False).scope())
 
     def export_calendar(
         self, calendar_key: str,
@@ -202,15 +215,6 @@ class InterfaceAgentCalendar:
         if self.user is None:
             raise BugException("InterfaceAgentCalendar was built without a user (system mode)")
         return self.user
-
-    @staticmethod
-    def _load_user(process_setting: ProcessSetting, user_uid: str) -> User:
-        """Rehydrate a User from its uid. Same shape as the Flask before_request gives."""
-        _, default_domain_settings, _ = init_get_request_settings()
-        user, _ = InterfaceAgentCalendar._load_user_with_settings(
-            process_setting=process_setting, user_uid=user_uid, default_domain_settings=default_domain_settings
-        )
-        return user
 
     @staticmethod
     def _load_user_with_settings(

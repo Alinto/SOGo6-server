@@ -16,6 +16,7 @@ from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceTyp
 from app.module.calendar.model.enums.CalendarSyncStatus import CalendarSyncStatus
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.sync.SyncEngine import SyncEngine
+from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
 _UTC = timezone.utc
@@ -58,7 +59,7 @@ def _make_meta(uid, sequence=0, recurrence_id=None, key=None, db_id=1):
 def _build_engine():
     sources = MagicMock()
     cache = MagicMock()
-    cache.set.return_value = True
+    cache.lock_acquire.return_value = True
     engine = SyncEngine(sources=sources, cache=cache)
     return engine, sources, cache
 
@@ -204,18 +205,16 @@ def test_sync_updates_status_on_failure(mock_fetcher):
 
 def test_sync_rejects_concurrent():
     engine, _, cache = _build_engine()
-    cache.set.return_value = False
-    with pytest.raises(RequestException):
+    cache.lock_acquire.return_value = False
+    with pytest.raises(RequestException) as raised:
         engine.sync(_make_calendar())
+    assert raised.value.error == err.ERROR_CALENDAR_SYNC_RUNNING
+    cache.lock_release.assert_not_called()
 
 
 @patch("app.module.calendar.sync.SyncEngine.IcsFetcher")
 def test_sync_releases_lock(mock_fetcher):
     engine, sources, cache = _build_engine()
-    # Make cache.get return the same token that was stored by cache.set
-    def get_stored_token(key, expected_type):
-        return cache.set.call_args[0][1]  # second positional arg = token value
-    cache.get.side_effect = get_stored_token
     mock_fetcher.fetch.return_value = ""
     mock_source = MagicMock()
     mock_source.get_sync_metadata.return_value = []
@@ -224,7 +223,9 @@ def test_sync_releases_lock(mock_fetcher):
     engine._deserializer.deserialize.return_value.events =[]
 
     engine.sync(_make_calendar())
-    cache.delete.assert_called_once_with("sync_lock:ext-cal-key")
+    keys, token, _ttl_ms = cache.lock_acquire.call_args.args
+    assert keys == ["lock:sync:ext-cal-key"]
+    cache.lock_release.assert_called_once_with(keys, token)
 
 
 # ========== edge cases ==========

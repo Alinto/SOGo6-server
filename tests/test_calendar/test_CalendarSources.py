@@ -17,6 +17,7 @@ from app.module.calendar.model.enums.ReminderMethod import ReminderMethod
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.model.enums.ShowAs import ShowAs
 from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction, ScopeResult
+from app.module.calendar.repository.RepositoryEvent import RepositoryEvent
 from app.module.calendar.source.CalendarSources import CalendarSources
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
@@ -24,6 +25,7 @@ from app.utils.exceptions import RequestException
 
 def _build_sources():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     sources._db = MagicMock()
     sources._repo_calendar = MagicMock()
     return sources
@@ -94,6 +96,7 @@ def test_get_all_masters_by_uid_of_the_other_local_calendars():
 def test_apply_action_insert_carries_attendee_reminders_on_split():
     """A split sub-series propagated to an attendee carries that attendee's own reminders."""
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     reminder = CalReminder(method=ReminderMethod.POPUP, minutes_before=15)
     origin = _event(9, reminders=[reminder])
     att_source = MagicMock()
@@ -118,6 +121,7 @@ def test_apply_action_insert_carries_attendee_show_as_on_split():
 def test_apply_action_insert_strips_reminders_for_plain_event():
     """A non-split insert never inherits the organizer's reminders."""
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_source = MagicMock()
     att_source.calendar.key = "att-cal"
     new_evt = _event(9, reminders=[CalReminder(method=ReminderMethod.POPUP, minutes_before=15)])
@@ -144,6 +148,7 @@ def _organized_event(attendees=("alice@x",), organizer="boss@x", **kwargs):
 
 def test_propagate_update_applies_organizer_content_to_attendee_copy():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_copy = _event(9)
     att_copy.title = "Old"
     att_source = MagicMock()
@@ -170,6 +175,7 @@ def test_propagate_update_keeps_show_as_of_attendee():
 
 def test_propagate_delete_master_removes_attendee_copy():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_source = MagicMock()
     sources._resolve_attendee_source = MagicMock(return_value=att_source)
     ev = _organized_event()
@@ -180,6 +186,7 @@ def test_propagate_delete_master_removes_attendee_copy():
 
 def test_propagate_delete_occurrence_removes_attendee_occurrence():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     att_occ = _event(9)
     att_source = MagicMock()
     att_source.get_event_by_recurrence_id.return_value = att_occ
@@ -194,6 +201,7 @@ def test_propagate_delete_occurrence_removes_attendee_occurrence():
 
 def test_propagate_skips_organizer_and_external_attendees():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     local = MagicMock()
     sources._resolve_attendee_source = MagicMock(side_effect=lambda email: local if email == "alice@x" else None)
     ev = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
@@ -213,6 +221,7 @@ def test_propagate_skips_the_organizer_listed_in_another_case():
 
 def test_propagate_no_attendees_is_noop():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     sources._resolve_attendee_source = MagicMock()
     ev = _event(9, organizer=CalOrganizer(email="boss@x"), attendees=[])
     sources.propagate(ScopeResult(result=ev, touched=[(ev, EventAction.DELETE)]), owner_uid="boss@x")
@@ -223,6 +232,7 @@ def test_propagate_no_attendees_is_noop():
 
 def test_sync_attendee_list_adds_copy_for_new_attendee():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     new_src = MagicMock()
     new_src.calendar.key = "bob-cal"
     new_src.get_master_event_by_uid.return_value = None
@@ -248,6 +258,7 @@ def test_sync_attendee_list_copy_without_object_name():
 
 def test_sync_attendee_list_removes_copy_for_dropped_attendee():
     sources = object.__new__(CalendarSources)
+    sources._owner_uid_by_email = {}
     drop_src = MagicMock()
     sources._resolve_attendee_source = MagicMock(return_value=drop_src)
     original = _organized_event(attendees=("boss@x", "alice@x", "bob@x"), organizer="boss@x")
@@ -332,6 +343,30 @@ def test_require_event_raises_when_absent():
     sources.get_all = MagicMock(return_value=[src])
     with pytest.raises(RequestException) as exc:
         sources.require_event("u", "missing")
+    assert exc.value.error == err.ERROR_CALENDAR_EVENT_NOT_FOUND
+
+
+def test_require_event_of_a_calendar_reached_through_anyone(monkeypatch):
+    """get_all holds the named shares only: the event of a calendar reached through "anyone" is found by its key, its
+    calendar reached as get_by_key reaches it."""
+    sources = _build_sources()
+    event = _event(9)
+    reached = MagicMock(calendar=_cal())
+    reached.get_event.side_effect = lambda key: event if key == "k" else None
+    sources.get_all = MagicMock(return_value=[])
+    sources.get_by_key = MagicMock(side_effect=lambda user_uid, key: reached if key == "cal-key" else None)
+    monkeypatch.setattr(RepositoryEvent, "find_calendar_key", lambda self, key: "cal-key" if key == "k" else None)
+    assert sources.require_event("u", "k") == (reached, event)
+    sources.get_by_key.assert_called_once_with(user_uid="u", key="cal-key")
+
+
+def test_require_event_of_a_calendar_anyone_does_not_reach(monkeypatch):
+    sources = _build_sources()
+    sources.get_all = MagicMock(return_value=[])
+    sources.get_by_key = MagicMock(return_value=None)
+    monkeypatch.setattr(RepositoryEvent, "find_calendar_key", lambda self, key: "cal-key")
+    with pytest.raises(RequestException) as exc:
+        sources.require_event("u", "k")
     assert exc.value.error == err.ERROR_CALENDAR_EVENT_NOT_FOUND
 
 
@@ -762,7 +797,6 @@ def _build_sources_with_shared():
     sources._repo_calendar.get_default_calendar_for_user.return_value = None
     sources._acl = MagicMock()
     sources._acl.get_keys_shared_with.return_value = ["shared"]
-    sources._acl.get_keys_shared_with_anyone_in_domain.return_value = []
     sources.get = lambda calendar: by_key[calendar.key]
     return sources, by_key
 
@@ -920,3 +954,59 @@ def test_propagate_moves_only_the_slots_of_the_copies():
     sources.propagate(scope, owner_uid="boss@x")
     holder.move_detached_slots.assert_called_once()
     holder.realign_detached_occurrences.assert_not_called()
+
+
+# ========== _resolve_attendee_source - resource calendars ==========
+
+def _owned_source(owner, is_resource=False):
+    source = MagicMock()
+    source.calendar = CalCalendar(key=f"{owner}-cal", user_uid=owner, name=owner,
+                                  source_type=CalendarSourceType.LOCAL, is_resource=is_resource)
+    # No copy of the event yet: propagate inserts it
+    source.get_master_event_by_uid.return_value = None
+    return source
+
+
+def _sources_with_default(by_uid):
+    sources = _build_sources()
+    sources.get_default = MagicMock(side_effect=by_uid.get)
+    sources.get_all_owned = MagicMock(return_value=[])
+    return sources
+
+
+def test_resource_not_booked_gets_no_copy():
+    """A resource whose uid is its address, not booked by the request (the user cannot see it), is
+    treated as an external attendee: its calendar holds the bookings, never written without the checks."""
+    sources = _sources_with_default({"room@x": _owned_source("room@x", is_resource=True)})
+    assert sources._resolve_attendee_source("Room@x") is None
+
+
+def test_resource_booked_by_the_request_gets_its_copy():
+    room = _owned_source("room1", is_resource=True)
+    sources = _sources_with_default({"room1": room})
+    sources.register_attendee_owners({"room@x": "room1"})
+    assert sources._resolve_attendee_source("ROOM@x") is room
+
+
+def test_administrator_reaches_any_resource_calendar():
+    room = _owned_source("room@x", is_resource=True)
+    sources = _sources_with_default({"room@x": room})
+    assert sources._resolve_attendee_source("room@x", any_resource=True) is room
+
+
+def test_local_user_calendar_is_returned_unregistered():
+    alice = _owned_source("alice@x")
+    sources = _sources_with_default({"alice@x": alice})
+    assert sources._resolve_attendee_source("alice@x") is alice
+
+
+def test_propagation_skips_a_resource_not_booked():
+    """End to end in propagate: the user invites the address of a resource they cannot see (uid = address).
+    Nothing is written in the resource calendar, the local attendee still gets the copy."""
+    room = _owned_source("room@x", is_resource=True)
+    alice = _owned_source("alice@x")
+    sources = _sources_with_default({"room@x": room, "alice@x": alice})
+    event = _organized_event(attendees=("alice@x", "room@x"))
+    sources.propagate(ScopeResult(result=event, touched=[(event, EventAction.INSERT)]), owner_uid="boss@x")
+    room.insert_event.assert_not_called()
+    alice.insert_event.assert_called_once()

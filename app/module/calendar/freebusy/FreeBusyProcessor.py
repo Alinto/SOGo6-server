@@ -13,6 +13,7 @@ from app.utils.logger.logger import logger_calendar
 
 if TYPE_CHECKING:
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
+    from app.module.calendar.model.CalResource import CalResource
 
 
 class FreeBusyProcessor:
@@ -29,6 +30,7 @@ class FreeBusyProcessor:
         prefs: FreeBusyPrefs,
         calendar_key: str | None = None,
         addresses: frozenset[str] = frozenset(),
+        resource: CalResource | None = None,
     ) -> list[CalFreeBusyPeriod]:
         """Return merged free/busy periods for target_uid in [start, end], of the calendar_key calendar only if given.
 
@@ -37,6 +39,9 @@ class FreeBusyProcessor:
         FreeBusyEngine.compute). Without them, only its own calendars count, its answers left out.
 
         prefs must be provided by the caller (loaded from user settings).
+        When target_uid is a resource (resource given), its busy periods follow its maximum
+        simultaneous bookings instead (FreeBusyEngine.compute_resource): always free with no limit,
+        busy once the limit is reached.
 
         IMPORTANT - timezone: the off-hours computation (when prefs.busy_off_hours is True)
         uses prefs.timezone, which must be the target user's IANA timezone (SOGO_U_TIMEZONE).
@@ -47,6 +52,13 @@ class FreeBusyProcessor:
         if (end - start) > timedelta(days=MAX_FREEBUSY_DAYS):
             raise RequestException(error=err.ERROR_CALENDAR_FREEBUSY_DATE_RANGE_TOO_LARGE)
         try:
+            if resource is not None:
+                if resource.max_bookings == 0:
+                    return []
+                resource_events: list[CalEvent] = self._sources.get_freebusy_events(resource.uid, start, end)
+                return FreeBusyEngine().compute_resource(
+                    resource_events, start, end, resource.max_bookings, resource.email_key
+                )
             events: list[CalEvent] = self._sources.get_freebusy_events(
                 target_uid, start, end, calendar_key, addresses=addresses
             )

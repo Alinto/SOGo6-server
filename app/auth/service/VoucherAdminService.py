@@ -16,6 +16,7 @@ from app.service import sogo_cache
 from app.utils.dynamic_import import import_and_get_class
 from app.utils.exceptions import RequestException, BugException
 from app.utils import constants as cs
+from app.utils import redis_keys as rk
 from app.utils.maths.sogo_hash import get_unique_token
 from app.utils.logger.logger import logger_auth
 
@@ -58,7 +59,7 @@ class VoucherAdminService:
         }
 
         cache = sogo_cache()
-        cache.hashset(f"admin_session:{admin_session_id}", admin_session, 30 * 60)
+        cache.hashset(f"{rk.ADMIN_SESSION}{admin_session_id}", admin_session, 30 * 60)
 
         # Generate the voucher
         voucher_payload = {
@@ -125,7 +126,7 @@ class VoucherAdminService:
         except ValueError as e:
             raise RequestException("Session key from voucher is not valid") from e
 
-        return payload[cs.USER_UID], f"admin_session:{session_id}"
+        return payload[cs.USER_UID], f"{rk.ADMIN_SESSION}{session_id}"
 
     def generate_admin_from_voucher(self, voucher_data: Any) -> Admin:
         """

@@ -4608,10 +4608,10 @@ CODE=$(req "$BASE/calendars" -H "$H_AUTH")
 DEFAULT_CAL_KEY=$(body | jq -r '[.data.calendars[] | select(.is_default)][0].key')
 CODE=$(req -X DELETE "$BASE/calendars/$DEFAULT_CAL_KEY" -H "$H_AUTH")
 check_code "DELETE /calendars of the default calendar" "$CODE" "403"
-check_equal "error_code" "$(extract '.error_code')" "S000645"
+check_equal "error_code" "$(extract '.error_code')" "S000652"
 CODE=$(req -X PATCH "$BASE/calendars/$DEFAULT_CAL_KEY" -H "$H_JSON" -H "$H_AUTH" -d '{"name": "Not the default"}')
 check_code "PATCH /calendars renaming the default calendar" "$CODE" "403"
-check_equal "error_code" "$(extract '.error_code')" "S000646"
+check_equal "error_code" "$(extract '.error_code')" "S000653"
 PERSONAL_BOOK="${CONTACTS_PATH}personal/"
 CODE=$(dav DELETE "$PERSONAL_BOOK")
 check_code "DELETE of the default address book" "$CODE" "403"

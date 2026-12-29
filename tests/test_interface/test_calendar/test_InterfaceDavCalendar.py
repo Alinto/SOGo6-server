@@ -121,6 +121,9 @@ class FakeModuleCalendar:
         # The answers of the user recorded, by key of the event
         self.answers = []
 
+    def set_anyone_scope(self, scope):
+        self.anyone_scope = scope
+
     def get_all_owned_calendars(self, user):
         self.users.append(user)
         return self.calendars
@@ -354,7 +357,7 @@ def _built(monkeypatch, interface_class=InterfaceDavCalendar):
     return interface_class(
         process_setting=None,
         user=USER,
-        user_domain_settings={"MAIL_SETTINGS": {}, "CALENDAR_CONTACT_SETTINGS": {}},
+        user_domain_settings={"MAIL_SETTINGS": {}, "CALENDAR_CONTACT_SETTINGS": {}, "USER_SOURCE": {}},
         cache=None,
         calendar_serializer=FakeCalendarSerializer(),
         calendar_deserializer=FakeCalendarDeserializer(),

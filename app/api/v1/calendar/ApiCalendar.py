@@ -610,7 +610,10 @@ class ApiSharedCalendarUserList(MethodView):
     @blp.arguments(SharedCalendarQueryArgsSchema, location="query", arg_name="query_args")
     @collection_paginate(blp, can_sort=False, can_filter=False)
     def get(self, query_args: dict, collection_param: CollectionPaginateArgs) -> CustomPaginateResponse:
-        """List the users sharing at least one calendar with the user (directly or with anyone in their domain).
+        """List the users sharing at least one calendar with the user by name.
+
+        The users sharing with "anyone" only are not listed: find the person in the address book, then list
+        their folders with GET on the owner (below).
 
         Each user carries ``mail`` and ``username``: the owner's complete name from the user source.
 
@@ -637,7 +640,10 @@ class ApiSharedCalendarSubscribe(MethodView):
 
     @blp.response(200, SharedCalendarListResponseSchema)
     def get(self, key: str) -> ResponseReturnValue:
-        """List the calendars the user ``key`` (owner's mail) shares with the user, and whether they subscribed.
+        """List the calendars the user ``key`` (owner's uid as the directory gives it, matched exactly) shares with the user, and whether they subscribed.
+
+        Shared by name, or with "anyone" when the user finds the owner in the address book and the owner's domain
+        allows sharing with anyone (SOGO_D_FOLDER_DISABLE_SHARING, SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH).
 
         Each calendar carries ``username``: the owner's complete name from the user source.
         Calendars are ordered by ``name``; the list is not paginated.

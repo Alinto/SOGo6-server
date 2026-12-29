@@ -59,6 +59,9 @@ class FakeModule:
         self.exports = 0
         self.failure = None
 
+    def set_anyone_scope(self, scope):
+        self.anyone_scope = scope
+
     def get_all_addressbooks(self, user):
         return list(self.books)
 

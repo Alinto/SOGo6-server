@@ -1,6 +1,8 @@
 from marshmallow import Schema, fields, validates_schema, ValidationError
 
 from app.utils.api.ApiBaseResponse import ApiBaseResponse
+from app.utils import redis_keys as rk
+from app.utils.maths.sogo_hash import is_uuid
 
 
 class AdminUserActiveSchema(ApiBaseResponse):
@@ -69,13 +71,20 @@ class AdminUserRevokeSchema(ApiBaseResponse):
         }
 
 
+def _is_session_key(key: str) -> None:
+    """Only the key of a user session can be revoked: any other Redis key (lock, job, MFA...) is refused."""
+    if not (key.startswith(rk.USER_SESSION) and is_uuid(key[len(rk.USER_SESSION):])):
+        raise ValidationError(f"Not a user session key ({rk.USER_SESSION}<id>): {key}")
+
+
 class AdminUserRevokeBodySchema(Schema):
     """
     Schema for POST /users/revoke request body.
     Exactly one of ``uid`` or ``redis_key`` must be provided.
     """
     uid = fields.List(fields.String(), load_default=None, metadata={"description": "List of UIDs to revoke"})
-    redis_key = fields.List(fields.String(), load_default=None, metadata={"description": "List of Redis keys to revoke"})
+    redis_key = fields.List(fields.String(validate=_is_session_key), load_default=None,
+                            metadata={"description": "List of Redis keys of user sessions to revoke (user_session:<id>)"})
 
     @validates_schema
     def validate_exclusive_fields(self, data: dict, **kwargs: object) -> None:

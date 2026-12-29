@@ -508,3 +508,30 @@ def test_build_proposal_current_time_written_once():
     assert [line for line in lines if line.startswith("X-MS-OLK-ORIGINALSTART")] == [
         "X-MS-OLK-ORIGINALSTART:20260601T090000Z"
     ]
+
+
+# ========== Resources get no iMIP message ==========
+
+def test_build_request_excludes_resources_but_keeps_them_in_the_payload():
+    event = _make_event(organizer=_organizer(),
+                        attendees=[_attendee("bob@example.com"), _attendee("room1@example.com")])
+    [msg] = ImipBuilder(FakeStorage(), FakeSources(event)).build_request(
+        _fake_user("alice@example.com"), event.key, CalendarContactSettingsObj(), exclude_emails={"ROOM1@example.com"}
+    )
+    assert msg.to_emails == ["bob@example.com"]
+    assert "room1@example.com" in msg.ical_content.replace("\r\n ", "")  # unfold the 75-octet lines
+
+
+def test_build_request_only_resources_sends_nothing():
+    event = _make_event(organizer=_organizer(), attendees=[_attendee("room1@example.com")])
+    assert ImipBuilder(FakeStorage(), FakeSources(event)).build_request(
+        _fake_user("alice@example.com"), event.key, CalendarContactSettingsObj(), exclude_emails={"room1@example.com"}
+    ) == []
+
+
+def test_build_cancel_excludes_resources():
+    event = _make_event(organizer=_organizer(),
+                        attendees=[_attendee("bob@example.com"), _attendee("room1@example.com")])
+    assert ImipBuilder.build_cancel(event, exclude_emails={"room1@example.com"}).to_emails == ["bob@example.com"]
+    only_room = _make_event(organizer=_organizer(), attendees=[_attendee("room1@example.com")])
+    assert ImipBuilder.build_cancel(only_room, exclude_emails={"room1@example.com"}) is None

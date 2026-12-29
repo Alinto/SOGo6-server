@@ -88,7 +88,7 @@ def test_erase_right_alone_grants_erase_only():
 def test_share_resolved_through_user_or_anyone():
     share = _share_with_rights({RIGHT_VIEW: True})
     ContactAclEngine(share=share).check_permission(_book("alice@x.org"), _user("bob@x.org"), RIGHT_VIEW)
-    share.get_user_or_anyone.assert_called_once_with("bob@x.org", "alice@x.org", "book-1")
+    share.get_user_or_anyone.assert_called_once_with("bob@x.org", "book-1")
 
 
 # ========== shares of an address book ==========
@@ -140,12 +140,13 @@ def test_remove_all_shares_returns_the_users_shared_with_not_anyone():
 
 def test_discovery_reads_the_share():
     share = _no_share()
-    share.get_keys_shared_with.return_value = [MagicMock(key="k1")]
-    share.get_keys_shared_with_anyone_in_domain.return_value = [MagicMock(key="k2")]
+    share.get_shared_with.return_value = [MagicMock(key="k1")]
+    share.get_shared_by.return_value = [MagicMock(key="k2")]
     engine = ContactAclEngine(share=share)
     assert engine.get_keys_shared_with("bob") == ["k1"]
-    assert engine.get_keys_shared_with_anyone_in_domain("x.org") == ["k2"]
-    assert engine.is_shared_with("bob", "alice", "k1") is False
+    assert engine.get_keys_shared_with("bob", owner_uid="alice") == ["k2"]
+    share.get_shared_by.assert_called_once_with("alice", "bob")
+    assert engine.is_shared_with("bob", "k1") is False
 
 
 def test_get_rights_owner_has_every_right():
@@ -163,7 +164,7 @@ def test_has_view_right_reads_the_share_of_the_uid():
     share = _no_share()
     share.has_right.return_value = True
     assert ContactAclEngine(share=share).has_view_right(_book("alice"), "bob") is True
-    share.has_right.assert_called_once_with("bob", "alice", "book-1", RIGHT_VIEW)
+    share.has_right.assert_called_once_with("bob", "book-1", RIGHT_VIEW)
 
 
 def test_has_view_right_of_the_owner():

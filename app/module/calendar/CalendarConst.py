@@ -1,5 +1,7 @@
 from datetime import timedelta
 
+from app.utils import redis_keys as rk  # every Redis key is declared there
+
 # Name given to the personal calendar provisioned for a user at first login.
 DEFAULT_CALENDAR_NAME: str = "Personal calendar"
 
@@ -68,6 +70,17 @@ MAX_ICS_REDIRECTS: int = 3
 # TTL in seconds for the Redis sync lock (safety net for stuck syncs).
 SYNC_LOCK_TTL_SECONDS: int = 300
 
+# Redis key prefix of the sync lock of a calendar: lock:sync:<calendar key>
+SYNC_LOCK_KEY_PREFIX: str = rk.LOCK_SYNC
+
+# Booking lock of a resource: lock:resource:<resource email>, held from the check of its bookings until the
+# event is copied in its calendar, so two requests cannot both take the last slot.
+RESOURCE_LOCK_KEY_PREFIX: str = rk.LOCK_RESOURCE
+# TTL in seconds of a booking lock (expires by itself if the request dies)
+RESOURCE_LOCK_TTL_SECONDS: int = 30
+# Seconds a booking waits for a resource being booked by another request before failing
+RESOURCE_LOCK_WAIT_SECONDS: int = 5
+
 # Maximum number of years over which an unbounded recurrence is expanded.
 # Hard bound used by RruleEngine.get_max_date when neither UNTIL nor COUNT caps the series.
 MAX_RRULE_EXPANSION_YEARS: int = 10
@@ -100,7 +113,7 @@ SHARE_TOKEN_LENGTH: int = 64
 PUBLIC_SUBSCRIPTION_REFRESH: timedelta = timedelta(hours=12)
 
 # Redis key holding the last time the periodic email-reminder sweep ran (its dedup watermark).
-REMINDER_EMAIL_LAST_RUN_KEY: str = "calendar:reminder:email:last_run"
+REMINDER_EMAIL_LAST_RUN_KEY: str = rk.REMINDER_EMAIL_LAST_RUN
 # Window looked back on the very first run, when no watermark exists yet (matches the cron tick).
 REMINDER_EMAIL_DEFAULT_WINDOW_MINUTES: int = 1
 # TTL of the watermark key - far longer than the cron interval so it never lapses between ticks.
@@ -169,3 +182,15 @@ SCHEDULE_AGENT_DO_NOT_CREATE_EVENT: bool = False
 
 #: Calendar fields a sharee sets for themself only (folders.CALENDAR.SUBS.{key}), never on the calendar row.
 PERSONAL_CALENDAR_FIELDS: tuple[str, ...] = ("name", "color")
+
+# Resources (rooms, things): booking check and default share of a resource's personal calendar.
+# A recurring event is checked against the resource's bookings over this many days from its start
+# (SOGo 5 checks one year too): a series without end cannot be checked forever.
+RESOURCE_BOOKING_HORIZON_DAYS: int = 365
+# Share level given to "anyone" (<default>) on a resource's personal calendar when it is created,
+# unless the user source sets US_RESOURCE_DEFAULT_ACL. Seeing the calendar is what allows booking.
+RESOURCE_DEFAULT_ACL_LEVEL: str = "view-date-time"
+
+# Longest range of the administrator's read of a calendar (history of a resource...): one request
+# never returns years of rows.
+ADMIN_EVENTS_MAX_DAYS: int = 366

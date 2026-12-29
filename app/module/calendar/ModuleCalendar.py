@@ -38,9 +38,14 @@ from app.module.calendar.subscription.PublicSubscriptionProcessor import PublicS
 from app.module.calendar.sync.ExternalCalendarProcessor import ExternalCalendarProcessor
 from app.module.calendar.reminder.ReminderProcessor import ReminderProcessor
 from app.module.calendar.freebusy.FreeBusyProcessor import FreeBusyProcessor
+from app.module.calendar.booking.ResourceProcessor import ResourceProcessor
+from app.module.calendar.admin.CalendarAdminProcessor import CalendarAdminProcessor
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.config.settings.DomainSettings import CalendarContactSettingsObj
+    from app.factory.share.anyone_scope import AnyoneScope
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.agent.ClientAgent import ClientAgent
     from app.manager.cache.ClientRedis import ClientRedis
@@ -49,6 +54,7 @@ if TYPE_CHECKING:
     from app.module.calendar.imip.ImipMessage import ImipMessage
     from app.module.calendar.model.CalEventFile import CalEventFile
     from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
+    from app.module.calendar.model.CalResource import CalResource
     from app.module.calendar.source.CalendarSource import CalendarSource
 
 
@@ -78,9 +84,28 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         if hasattr(self, "_db"):
             self._db.close()
 
-    def create_personal_calendar(self, user_uid: str, name: str = DEFAULT_CALENDAR_NAME, tz: str = "UTC") -> CalCalendar:
+    def set_anyone_scope(self, scope: AnyoneScope | None) -> None:
+        """
+        Give the scope of the user of the request: the "anyone" shares of the owners they can see in the
+        address book apply to them (see Share.set_anyone_scope). Without it, "anyone" grants nothing.
+
+        :param scope: The scope of the user of the request
+        :type scope: AnyoneScope | None
+        """
+        self._acl.set_anyone_scope(scope)
+
+    def create_personal_calendar(
+        self, user_uid: str, name: str = DEFAULT_CALENDAR_NAME, tz: str = "UTC", is_resource: bool = False
+    ) -> CalCalendar:
         """See CalendarProcessor.create_personal_calendar."""
-        return self._calendars.create_personal_calendar(user_uid=user_uid, name=name, tz=tz)
+        return self._calendars.create_personal_calendar(user_uid=user_uid, name=name, tz=tz, is_resource=is_resource)
+
+    #
+    # Resources
+    #
+    def ensure_resource_calendar(self, resource: CalResource) -> tuple[CalCalendar, bool]:
+        """See ResourceProcessor.ensure_resource_calendar."""
+        return self._bookings.ensure_resource_calendar(resource=resource)
 
     #
     # Calendars
@@ -103,9 +128,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         """See CalendarProcessor.get_all_owned_calendars."""
         return self._calendars.get_all_owned_calendars(user=user)
 
-    def get_shared_calendars(self, user: User) -> list[CalCalendar]:
+    def get_shared_calendars(self, user: User, owner_uid: str | None = None) -> list[CalCalendar]:
         """See CalendarProcessor.get_shared_calendars."""
-        return self._calendars.get_shared_calendars(user=user)
+        return self._calendars.get_shared_calendars(user=user, owner_uid=owner_uid)
 
     def require_subscribable(self, user: User, key: str) -> CalCalendar:
         """See CalendarProcessor.require_subscribable."""
@@ -157,13 +182,18 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
     #
     # Events - CRUD
     #
-    def create_event(self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer) -> CalEvent:
+    def create_event(  # pylint: disable=too-many-arguments
+        self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer,
+        resources: list[CalResource] | None = None, force: bool = False,
+    ) -> CalEvent:
         """See EventProcessor.create_event."""
         return self._events.create_event(
             calendar_user=calendar_user,
             calendar_key=calendar_key,
             event=event,
             organizer=organizer,
+            resources=resources,
+            force=force,
         )
 
     def get_event(
@@ -177,9 +207,10 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         """See EventProcessor.get_event_permissions."""
         return self._events.get_event_permissions(calendar_user=calendar_user, event_key=event_key)
 
-    def update_event(
+    def update_event(  # pylint: disable=too-many-arguments
         self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer,
         keep_attendee_changes: bool = False, keep_occurrence_times: bool = False,
+        resources: list[CalResource] | None = None, force: bool = False,
     ) -> CalEvent:
         """See EventProcessor.update_event."""
         return self._events.update_event(
@@ -189,11 +220,15 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             organizer=organizer,
             keep_attendee_changes=keep_attendee_changes,
             keep_occurrence_times=keep_occurrence_times,
+            resources=resources,
+            force=force,
         )
 
-    def delete_event(self, calendar_user: CalendarUser, event_key: str) -> CalEvent | None:
+    def delete_event(
+        self, calendar_user: CalendarUser, event_key: str, resources: list[CalResource] | None = None
+    ) -> CalEvent | None:
         """See EventProcessor.delete_event."""
-        return self._events.delete_event(calendar_user=calendar_user, event_key=event_key)
+        return self._events.delete_event(calendar_user=calendar_user, event_key=event_key, resources=resources)
 
     def get_all_events(
         self,
@@ -267,9 +302,9 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             recurrence_id=recurrence_id,
         )
 
-    def answer_proposal(
+    def answer_proposal(  # pylint: disable=too-many-arguments
         self, calendar_user: CalendarUser, event_key: str, attendee_email: str, accept: bool,
-        recurrence_id: datetime | None = None,
+        recurrence_id: datetime | None = None, resources: list[CalResource] | None = None,
     ) -> CalEvent:
         """See EventProcessor.answer_proposal."""
         return self._events.answer_proposal(
@@ -278,6 +313,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             attendee_email=attendee_email,
             accept=accept,
             recurrence_id=recurrence_id,
+            resources=resources,
         )
 
     @staticmethod
@@ -326,22 +362,31 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
     # iMIP - thin wrappers delegating to ImipProcessor
     #
     def build_imip_requests(
-        self, calendar_user: CalendarUser, event_key: str, domain_settings: CalendarContactSettingsObj
+        self,
+        calendar_user: CalendarUser,
+        event_key: str,
+        domain_settings: CalendarContactSettingsObj,
+        exclude_emails: Iterable[str] | None = None,
     ) -> list[ImipMessage]:
-        """Build the iMIP REQUEST of an event for each attendee the server schedules, read on the calendars and the
-        storage of the module (see ImipBuilder.build_request)."""
-        return self._imip_builder.build_request(calendar_user, event_key, domain_settings)
+        """Build the iMIP REQUEST of an event for each attendee the server schedules, but the exclude_emails ones (the
+        resources), read on the calendars and the storage of the module (see ImipBuilder.build_request)."""
+        return self._imip_builder.build_request(
+            calendar_user, event_key, domain_settings, exclude_emails=exclude_emails
+        )
 
     @staticmethod
-    def build_imip_cancel(event: CalEvent) -> ImipMessage | None:
-        """Build the iMIP CANCEL of an event to the attendees the server schedules (see ImipBuilder.build_cancel)."""
-        return ImipBuilder.build_cancel(event)
+    def build_imip_cancel(event: CalEvent, exclude_emails: Iterable[str] | None = None) -> ImipMessage | None:
+        """Build the iMIP CANCEL of an event to the attendees the server schedules, but the exclude_emails ones (see
+        ImipBuilder.build_cancel)."""
+        return ImipBuilder.build_cancel(event, exclude_emails=exclude_emails)
 
     @staticmethod
-    def build_imip_removal_cancels(components: list[tuple[CalEvent, CalEvent]]) -> list[ImipMessage]:
+    def build_imip_removal_cancels(
+        components: list[tuple[CalEvent, CalEvent]], exclude_emails: Iterable[str] | None = None
+    ) -> list[ImipMessage]:
         """Build the iMIP CANCEL of the attendees the organizer took off components, given as (stored, written)
-        pairs (see ImipBuilder.build_removal_cancels)."""
-        return ImipBuilder.build_removal_cancels(components)
+        pairs, but the exclude_emails ones (see ImipBuilder.build_removal_cancels)."""
+        return ImipBuilder.build_removal_cancels(components, exclude_emails=exclude_emails)
 
     @staticmethod
     def build_imip_reply(event: CalEvent, calendar_user: CalendarUser) -> ImipMessage | None:
@@ -535,6 +580,37 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         return self._events.clean(user_uid=user_uid, calendar_key=calendar_key)
 
     #
+    # Administration - the caller is a SOGo administrator: no ACL check, every row is shown in full
+    #
+    def admin_list_calendars(self, owner_uid: str) -> list[CalCalendar]:
+        """See CalendarAdminProcessor.list_calendars."""
+        return self._admin.list_calendars(owner_uid=owner_uid)
+
+    def admin_resource_calendar_keys(self, resource_uids: list[str]) -> dict[str, str]:
+        """See CalendarAdminProcessor.resource_calendar_keys."""
+        return self._admin.resource_calendar_keys(resource_uids=resource_uids)
+
+    def admin_list_events(
+        self, owner_uid: str, calendar_key: str, start: datetime, end: datetime, include_deleted: bool = False
+    ) -> list[tuple[CalEvent, bool]]:
+        """See CalendarAdminProcessor.list_events."""
+        return self._admin.list_events(
+            owner_uid=owner_uid, calendar_key=calendar_key, start=start, end=end, include_deleted=include_deleted
+        )
+
+    def admin_delete_event(self, owner_uid: str, calendar_key: str, event_key: str) -> CalEvent:
+        """See CalendarAdminProcessor.delete_event."""
+        return self._admin.delete_event(owner_uid=owner_uid, calendar_key=calendar_key, event_key=event_key)
+
+    def admin_clean(self, owner_uid: str, calendar_key: str | None = None) -> int:
+        """See CalendarAdminProcessor.clean."""
+        return self._admin.clean(owner_uid=owner_uid, calendar_key=calendar_key)
+
+    def admin_remove_resource(self, resource: CalResource, event_key: str) -> tuple[CalEvent, str | None]:
+        """See CalendarAdminProcessor.remove_resource."""
+        return self._admin.remove_resource(resource=resource, event_key=event_key)
+
+    #
     # FreeBusy
     #
     def get_freebusy(
@@ -545,6 +621,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
         prefs: FreeBusyPrefs,
         calendar_key: str | None = None,
         addresses: frozenset[str] = frozenset(),
+        resource: CalResource | None = None,
     ) -> list[CalFreeBusyPeriod]:
         """See FreeBusyProcessor.get_freebusy."""
         return self._freebusy.get_freebusy(
@@ -554,6 +631,7 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             prefs=prefs,
             calendar_key=calendar_key,
             addresses=addresses,
+            resource=resource,
         )
 
     # Each processor is built at its first use, on the attributes the module has then, and kept for its life
@@ -578,7 +656,18 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             cache=self._cache,
             files=self._files,
             calendars=self._calendars,
+            bookings=self._bookings,
         )
+
+    @cached_property
+    def _bookings(self) -> ResourceProcessor:
+        """Return the processor of the resources and their bookings."""
+        return ResourceProcessor(sources=self._sources, acl=self._acl, calendars=self._calendars)
+
+    @cached_property
+    def _admin(self) -> CalendarAdminProcessor:
+        """Return the processor of the administration of the calendars."""
+        return CalendarAdminProcessor(db=self._db, sources=self._sources, resources=self._bookings, events=self._events)
 
     @cached_property
     def _tasks(self) -> TaskProcessor:

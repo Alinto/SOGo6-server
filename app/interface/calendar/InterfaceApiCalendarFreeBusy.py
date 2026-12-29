@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Any
 
 from app.config.settings.UserSettings import UserCalendarGeneralSettings
+from app.interface.calendar.calendarResources import to_calendar_resource
+from app.module.auth.model.UserSourceResource import UserSourceResource
 from app.module.calendar.freebusy.FreeBusyEngine import FreeBusyPrefs
 from app.module.calendar.model.CalFreeBusyRequest import CalFreeBusyRequest
 from app.module.calendar.model.CalFreeBusyResult import CalFreeBusyResult
@@ -63,9 +65,28 @@ class InterfaceApiCalendarFreeBusy(InterfaceApiCalendarBase):
         return lower_addresses(target.mail, *target.extra_mail)
 
     def _compute_freebusy(self, target_uids: list[str], start: datetime, end: datetime) -> dict:
-        """Compute free/busy periods for each uid and return a dict keyed by uid."""
+        """Compute free/busy periods for each uid and return a dict keyed by uid.
+
+        A resource is busy according to its maximum simultaneous bookings, not to its user preferences
+        (it has none of its own: no working hours). A resource is found by its uid or by its address
+        (the event form asks for its attendees by address).
+        """
+        resources: dict[str, UserSourceResource] = {}
+        if self._user_source_module.has_resource_source():
+            resources = self._user_source_module.find_resources_by_uid(self.user, target_uids)
+            by_email: list[str] = [uid for uid in target_uids if uid not in resources and "@" in uid]
+            if by_email:
+                found: dict[str, UserSourceResource] = self._user_source_module.find_resources_by_email(
+                    self.user, by_email
+                )
+                resources.update({uid: found[uid.lower()] for uid in by_email if uid.lower() in found})
         periods_by_uid = {}
         for uid in target_uids:
+            if uid in resources:
+                periods_by_uid[uid] = self.module.get_freebusy(
+                    uid, start=start, end=end, prefs=FreeBusyPrefs(), resource=to_calendar_resource(resources[uid])
+                )
+                continue
             periods_by_uid[uid] = self.module.get_freebusy(
                 uid, start=start, end=end, prefs=self._load_freebusy_prefs(uid), addresses=self._target_addresses(uid)
             )

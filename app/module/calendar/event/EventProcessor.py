@@ -5,9 +5,13 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from app.manager.cache.CacheLock import CacheLock
-from app.module.calendar.CalendarConst import MAX_EVENT_FETCH_DAYS, CALENDAR_EVENT_LOCK_PREFIX
+from app.manager.cache.RedisLock import with_redis_lock
+from app.module.calendar.CalendarConst import (
+    MAX_EVENT_FETCH_DAYS, CALENDAR_EVENT_LOCK_PREFIX, RESOURCE_LOCK_TTL_SECONDS, RESOURCE_LOCK_WAIT_SECONDS,
+)
 from app.module.calendar.acl.CalendarAclEngine import CalendarAclEngine
 from app.module.calendar.attendance.AttendanceEngine import AttendanceEngine
+from app.module.calendar.booking.ResourceProcessor import ResourceProcessor
 from app.module.calendar.file.EventFileProcessor import EventFileProcessor
 from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
@@ -30,8 +34,18 @@ if TYPE_CHECKING:
     from app.manager.cache.ClientRedis import ClientRedis
     from app.manager.db.ClientSQL import ClientSQL
     from app.module.calendar.model.CalAttendee import CalAttendee
+    from app.module.calendar.model.CalResource import CalResource
     from app.module.calendar.source.CalendarSource import CalendarSource
     from app.module.calendar.calendar.CalendarProcessor import CalendarProcessor
+
+#: Lock held by every call booking resources, from the check of their bookings until the event is copied in
+#: their calendars: without it, two requests could both see the last slot free and both take it.
+_lock_resources = with_redis_lock(
+    keys=ResourceProcessor.lock_keys,
+    ttl=RESOURCE_LOCK_TTL_SECONDS,
+    wait=RESOURCE_LOCK_WAIT_SECONDS,
+    error=err.ERROR_CALENDAR_RESOURCE_LOCKED,
+)
 
 
 class EventProcessor:
@@ -46,6 +60,7 @@ class EventProcessor:
         cache: ClientRedis | None,
         files: EventFileProcessor,
         calendars: CalendarProcessor,
+        bookings: ResourceProcessor,
     ) -> None:
         self._db: ClientSQL = db
         self._sources: CalendarSources = sources
@@ -53,11 +68,20 @@ class EventProcessor:
         self._cache: ClientRedis | None = cache
         self._files: EventFileProcessor = files
         self._calendars: CalendarProcessor = calendars
+        self._bookings: ResourceProcessor = bookings
 
-    def create_event(self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer) -> CalEvent:
+    @_lock_resources
+    def create_event(  # pylint: disable=too-many-arguments
+        self, calendar_user: CalendarUser, calendar_key: str, event: CalEvent, organizer: CalOrganizer,
+        resources: list[CalResource] | None = None, force: bool = False,
+    ) -> CalEvent:
         """Persist a new event in the calendar and propagate it to local attendees when the owner or the acting user
         organizes it. The UID of another event or task of the calendar is refused, but for an occurrence of its series
-        not detached yet."""
+        not detached yet.
+
+        resources are the attendees found to be resources (by the interface): they are booked before
+        anything is saved (see ResourceProcessor.book_resources), force lets the organizer override a forceable
+        conflict."""
         # get_calendar must resolve as the acting user, not the owner: passing the owner would make
         # get_calendar see "owner accessing their own calendar" and grant full owner permissions,
         # bypassing the acting user's actual ACL rights (see update_event/delete_event, which
@@ -79,6 +103,11 @@ class EventProcessor:
         if not event.organizer:
             event.organizer = organizer
         event.validate()
+        if resources:
+            self._sources.register_attendee_owners({resource.email: resource.uid for resource in resources})
+            self._bookings.book_resources(
+                booker_uid=calendar_user.user.uid, event=event, resources=resources, force=force
+            )
         EventFileProcessor.init_files(source, event)
         try:
             created: CalEvent = (
@@ -153,9 +182,11 @@ class EventProcessor:
         source, _ = self._sources.require_event(calendar_user.owner.uid, event_key)
         return self._acl.get_permissions(source.calendar, calendar_user)
 
-    def update_event(  # pylint: disable=too-many-locals
+    @_lock_resources
+    def update_event(  # pylint: disable=too-many-locals,too-many-arguments
         self, calendar_user: CalendarUser, event_key: str, event_update: CalEvent, organizer: CalOrganizer,
         keep_attendee_changes: bool = False, keep_occurrence_times: bool = False,
+        resources: list[CalResource] | None = None, force: bool = False,
     ) -> CalEvent:
         """Update an event, handling recurrence scope and attendee propagation. An update changing nothing but the
         SEQUENCE writes nothing (see RecurrenceScopeEngine.process). An attendee changes only their personal
@@ -165,7 +196,9 @@ class EventProcessor:
         Outlook does, the copy takes the content they change instead of refusing it, without the organizer being told
         (see RecurrenceScopeEngine.process_attendee_edit). With keep_occurrence_times, for a writer giving the times
         of the detached occurrences it keeps, written next, a series the organizer moves moves only their slots (see
-        RecurrenceScopeEngine.process)."""
+        RecurrenceScopeEngine.process). On an organizer update, the resources still invited are booked again on the new
+        state of the event (time moved, recurrence changed, resource added), before anything is saved; resources may
+        also hold resources removed from the attendees, so their copy is found and deleted."""
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         perms: CalendarPermissions = self._acl.get_permissions(source.calendar, calendar_user)
         self.check_modify(perms, event, event_update, calendar_user)
@@ -207,6 +240,11 @@ class EventProcessor:
         # it, not when an attendee answers an invitation received by mail (RecurrenceScopeEngine checks the changes
         # a client keeps in the copy of its attendee)
         event_update.validate()
+        if resources:
+            self._sources.register_attendee_owners({resource.email: resource.uid for resource in resources})
+            self._bookings.book_resources(
+                booker_uid=calendar_user.user.uid, event=event_update, resources=resources, force=force
+            )
         try:
             scope_result: ScopeResult = (
                 self._files.process_update(
@@ -239,8 +277,13 @@ class EventProcessor:
             logger_calendar.exception("Unexpected error updating event %s", event_key)
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_UPDATE_FAILED) from exc
 
-    def delete_event(self, calendar_user: CalendarUser, event_key: str) -> CalEvent | None:
+    def delete_event(
+        self, calendar_user: CalendarUser, event_key: str, resources: list[CalResource] | None = None
+    ) -> CalEvent | None:
         """Soft-delete an event by key and propagate the deletion to attendees.
+
+        resources are the attendees found to be resources, so their copy is found and soft-deleted too:
+        the slot is freed and the row stays as booking history.
 
         If the event is a detached occurrence, only that row is deleted and its
         recurrence_id is added to the master's EXDATE.
@@ -257,6 +300,8 @@ class EventProcessor:
         # An event the user cannot see is reported as unknown, whatever erase right they hold.
         self.readable_or_raise(permissions, event, err.ERROR_CALENDAR_EVENT_NOT_FOUND)
         self._acl.check_permission(permissions, CalendarPermissionAction.DELETE, event=event)
+        if resources:
+            self._sources.register_attendee_owners({resource.email: resource.uid for resource in resources})
         try:
             cancels: bool = calendar_user.owner_organizes(event) and self._sources.reaches_copies(calendar_user, event)
             # Read before they are deleted with their series
@@ -293,6 +338,12 @@ class EventProcessor:
         calendars: dict[str, CalCalendar] = {
             source.calendar.key: source.calendar for source in sources if source.calendar.key is not None
         }
+        # get_all has the named shares only: a calendar reached through "anyone" (subscribed) is resolved here,
+        # else its events would pass unmasked.
+        for key in {item.calendar_key for item in items if item.calendar_key and item.calendar_key not in calendars}:
+            reached: CalendarSource | None = self._sources.get_by_key(calendar_user.owner.uid, key)
+            if reached is not None:
+                calendars[key] = reached.calendar
         return self._acl.sanitize_listing(calendar_user, items, calendars, drop_masked=bool(search))
 
     def get_all_events(
@@ -484,9 +535,9 @@ class EventProcessor:
             proposed_date_start=date_start,
         )
 
-    def answer_proposal(
+    def answer_proposal(  # pylint: disable=too-many-arguments
         self, calendar_user: CalendarUser, event_key: str, attendee_email: str, accept: bool,
-        recurrence_id: datetime | None = None,
+        recurrence_id: datetime | None = None, resources: list[CalResource] | None = None,
     ) -> CalEvent:
         """Answer the start an attendee proposes for an event the owner organizes (iTIP COUNTER, RFC 5546 section
         3.2.7). Accepted, the event moves to it, its duration kept, the occurrences a series excludes and its end moved
@@ -496,6 +547,8 @@ class EventProcessor:
         the one of that detached occurrence: an occurrence not detached holds none.
 
         :param accept: True to move the event to the start proposed, False to decline it.
+        :param resources: The resources invited, booked again on the start proposed when it is accepted (see
+            update_event).
         :return: The event or occurrence moved or answered.
         :raises RequestException: ERROR_CALENDAR_EVENT_NOT_FOUND for a task, which holds no time proposed;
             ERROR_CALENDAR_NOT_ORGANIZER when the owner does not organize the event;
@@ -528,6 +581,7 @@ class EventProcessor:
             event_key=target.require_key,
             event_update=AttendanceEngine.accepted_proposal(event=target, proposing=proposing),
             organizer=target.organizer or CalOrganizer(email=calendar_user.owner.mail),
+            resources=resources,
         )
 
     def clean(self, user_uid: str | None = None, calendar_key: str | None = None) -> int:

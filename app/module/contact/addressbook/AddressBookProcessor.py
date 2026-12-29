@@ -105,15 +105,16 @@ class AddressBookProcessor:
         sources: list[ContactSource] = self._sources.get_listed(user.uid, self.subscribed_shared_keys(user), user_sources)
         return [self.with_personal_name(user, source.addressbook) for source in sources]
 
-    def get_shared_addressbooks(self, user: User) -> list[CardAddressBook]:
-        """Return every address book shared with the user (direct or "anyone" share) that they can view.
+    def get_shared_addressbooks(self, user: User, owner_uid: str | None = None) -> list[CardAddressBook]:
+        """Return the address books shared with the user that they can view: the ones shared by name, or with
+        owner_uid the ones of that owner, shared by name or with "anyone" (see ContactSources.get_shared_addressbooks).
 
         Each book carries the user's own ``rights`` and ``subscribed``: whether it is in the user's
         subscriptions (folders.ADDRESSBOOKS.SUBS).
         """
         subscribed: set[str] = set(self.subscribed_shared_keys(user))
         books: list[CardAddressBook] = [
-            book for book in self._sources.get_shared_addressbooks(user.uid)
+            book for book in self._sources.get_shared_addressbooks(user_uid=user.uid, owner_uid=owner_uid)
             if self._acl.has_right(book, user, RIGHT_VIEW)
         ]
         for book in books:

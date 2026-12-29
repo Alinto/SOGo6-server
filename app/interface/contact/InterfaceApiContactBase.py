@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, TypedDict
 from app.config.settings.DomainSettings import (
     CalendarContactSettings, CalendarContactSettingsObj, UserModuleSettings, UserModuleSettingsObj,
 )
+from app.interface.share.AnyoneChecker import AnyoneChecker
 from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.contact.ModuleContact import ModuleContact
 from app.module.contact.serializer.CardAddressBookSerializerDict import CardAddressBookSerializerDict
@@ -55,6 +56,9 @@ class InterfaceApiContactBase:  # pylint: disable=too-many-instance-attributes
         self.module: ModuleContact = ModuleContact(process_setting, cache=sogo_cache(), agent=sogo_agent())
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._user_source_module: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)
+        # "anyone" shares apply to the user of the request when they can see the owner (checked per owner, cached)
+        self.module.set_anyone_scope(AnyoneChecker(process_setting, user_domain_settings, user, self._user_source_module,
+                                                   "contact", sogo_cache()).scope())
         self._share_targets: dict[str, User] = {}
         self._addressbook_serializer: CardAddressBookSerializerDict = CardAddressBookSerializerDict()
         self._addressbooks_serializer: CardAddressBooksSerializerList = CardAddressBooksSerializerList()

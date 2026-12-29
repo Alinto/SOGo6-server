@@ -551,7 +551,7 @@ Key queries:
 # key: opaque unique hash identifying this draft state entry
 # owner: uid of the user owning the draft — FK to sogo_user_profiles.uid — indexed for per-user queries
 # mail_server_uid: uid used to locate the Draft on the mail server
-# lock_state: True means a request is currently modifying the Draft; other operations must wait
+# lock_state: unused, always False (the lock of a draft is held in Redis, see TmpDraftManager); kept as older databases have it NOT NULL
 # headers: JSON blob reserved for future use (e.g. custom mail headers set by the client before sending)
 # last_updated: Unix timestamp (seconds since epoch) updated on every insert/modify of this entry
 COL_DRAFT_KEY             = Column(name="key",             data_type="str",  is_unique=True, extra_args={"max_len": 64})
@@ -585,6 +585,7 @@ Key queries:
   SELECT rights FROM sogo6_acl WHERE type = ? AND key = ? AND to_user = ?
   SELECT to_user FROM sogo6_acl WHERE type = ? AND key = ? AND owner = ?
   SELECT key FROM sogo6_acl WHERE type = ? AND to_user = ?
+  SELECT * FROM sogo6_acl WHERE type = ? AND owner = ? AND to_user IN (?, "<default>")
 """
 # resource_type: resource type (calendar or addressbook)
 # key: opaque token referencing the calendar or addressbook
@@ -608,9 +609,12 @@ IDX_ACL_KEY = Index(name="idx_acl_key", columns=(COL_ACL_KEY.name,))
 IDX_ACL_OWNER = Index(name="idx_acl_owner", columns=(COL_ACL_OWNER.name,))
 IDX_ACL_TO_USER = Index(name="idx_acl_to_user", columns=(COL_ACL_TO_USER.name,))
 IDX_ACL_TYPE_KEY = Index(name="idx_acl_type_key", columns=(COL_ACL_TYPE.name, COL_ACL_KEY.name))
+# Folders of one owner shared with a user or with "anyone" (RepositoryAcl.find_all_of_owner_for). to_user is left out:
+# an owner has few rows, and with it the key would pass the 3072 bytes of an InnoDB index (utf8mb4)
+IDX_ACL_TYPE_OWNER = Index(name="idx_acl_type_owner", columns=(COL_ACL_TYPE.name, COL_ACL_OWNER.name))
 
 TABLE_ACL = Table(name=process_config.SOGO_P_TABLE_ACL, columns=ALL_ACL_COL, primary_keys=(COL_ID.name, COL_ACL_TYPE.name, COL_ACL_KEY.name, COL_ACL_TO_USER.name),
-                  indexes=[IDX_ACL_KEY, IDX_ACL_OWNER, IDX_ACL_TO_USER, IDX_ACL_TYPE_KEY])
+                  indexes=[IDX_ACL_KEY, IDX_ACL_OWNER, IDX_ACL_TO_USER, IDX_ACL_TYPE_KEY, IDX_ACL_TYPE_OWNER])
 
 #########################
 # Table sogo6_mail_keys #

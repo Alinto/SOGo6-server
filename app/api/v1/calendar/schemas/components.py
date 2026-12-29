@@ -13,6 +13,7 @@ keys are rejected (Marshmallow default), which also matches the mail API.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from marshmallow import Schema, fields, pre_load, validate
@@ -34,6 +35,14 @@ _FREQUENCY_VALUES = [f.value for f in RecurrenceFrequency]
 _BY_DAY_PATTERN = r"^([+-]?([1-9]|[1-4][0-9]|5[0-3]))?(MO|TU|WE|TH|FR|SA|SU)(?!\n)$"
 
 
+class _CaseInsensitiveString(fields.String):
+    """String whose value is compared without case and loaded in lower case: RFC 5545 parameter values
+    (CUTYPE...) are case-insensitive, and the iCalendar path already accepts any case."""
+
+    def _deserialize(self, value: Any, attr: str | None, data: Mapping[str, Any] | None, **kwargs: Any) -> str:
+        return super()._deserialize(value, attr, data, **kwargs).lower()
+
+
 class OrganizerSchema(Schema):
     """Event organizer (RFC 5545 ORGANIZER)."""
 
@@ -53,7 +62,8 @@ class AttendeeSchema(Schema):
     role = fields.String(validate=validate.OneOf(_ROLE_VALUES))
     status = fields.String(validate=validate.OneOf(_STATUS_VALUES))
     rsvp = fields.Boolean(metadata={"description": "Whether a response is requested."})
-    cutype = fields.String(validate=validate.OneOf(_CUTYPE_VALUES))
+    cutype = _CaseInsensitiveString(validate=validate.OneOf(_CUTYPE_VALUES), metadata={
+        "description": "Calendar user type (RFC 5545 CUTYPE), any case: returned in lower case."})
     delegated_from = fields.String(allow_none=True)
     delegated_to = fields.String(allow_none=True)
     sent_by = fields.String(allow_none=True)

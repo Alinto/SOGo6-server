@@ -12,13 +12,13 @@ from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ScheduleAgent import ScheduleAgent
 from app.module.calendar.repository.RepositoryCalendar import RepositoryCalendar
+from app.module.calendar.repository.RepositoryEvent import RepositoryEvent
 from app.module.calendar.rrule.RecurrenceScopeEngine import EventAction, ScopeResult
 from app.module.calendar.source.CalendarSourceDb import CalendarSourceDb
 from app.module.calendar.source.CalendarSourceIcsMirror import CalendarSourceIcsMirror
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_calendar
-from app.utils.strings import get_domain_from_mail
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -50,6 +50,17 @@ class CalendarSources:
         self._repo_calendar = RepositoryCalendar(db)
         # Holds the shares: the calendars shared with a user are found through it
         self._acl: CalendarAclEngine = acl
+        # Calendar owner uid of attendees whose uid is not their address (resources), by lowercased address
+        self._owner_uid_by_email: dict[str, str] = {}
+
+    def register_attendee_owners(self, owner_uid_by_email: dict[str, str]) -> None:
+        """Tell propagation which calendar owner uid holds an attendee's copy, when it is not the address.
+
+        A resource's calendar is owned by its user source uid, which may differ from its address.
+        Addresses are matched without case.
+        """
+        for email, owner_uid in owner_uid_by_email.items():
+            self._owner_uid_by_email[email.lower()] = owner_uid
 
     def get(self, calendar: CalCalendar) -> CalendarSource:
         """Return the appropriate CalendarSource for the given calendar.
@@ -67,37 +78,25 @@ class CalendarSources:
         logger_calendar.error("Unknown source_type=%s for calendar key=%s", calendar.source_type, calendar.key)
         raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
 
-    def get_shared_calendars(self, user_uid: str) -> list[CalCalendar]:
-        """Return every calendar shared with user_uid, directly or via an "anyone" share.
+    def get_shared_calendars(self, user_uid: str, owner_uid: str | None = None) -> list[CalCalendar]:
+        """Return the calendars shared with user_uid.
 
-        Directly: sogo6_acl entries where to_user=user_uid. Via "anyone": sogo6_acl entries where
-        to_user="<default>", restricted to calendars whose owner shares user_uid's mail domain
-        (see CalendarAclEngine.is_shared_with). Skips entries whose key no longer resolves to a
-        calendar (deleted resource, stale ACL row). Rights are not checked here: an entry granting
-        no visibility class at all is still returned.
+        Without owner_uid: the ones shared with user_uid by name (sogo6_acl entries where to_user=user_uid),
+        not the "anyone" ones (see Share.get_shared_with). With owner_uid: the ones of owner_uid shared with
+        user_uid by name or with "anyone" when it reaches user_uid (see Share.get_shared_by).
+        Skips entries whose key no longer resolves to a calendar (deleted
+        resource, stale ACL row). Rights are not checked here: an entry granting no visibility class at
+        all is still returned.
         """
         shared: list[CalCalendar] = []
-        seen_keys: set[str | None] = set()
-        for key in self._acl.get_keys_shared_with(user_uid):
+        for key in self._acl.get_keys_shared_with(user_uid=user_uid, owner_uid=owner_uid):
             cal: CalCalendar | None = self._repo_calendar.find_by_key_only(key)
-            if cal is not None and cal.key not in seen_keys:
+            if cal is not None and cal.user_uid != user_uid:
                 shared.append(cal)
-                seen_keys.add(cal.key)
-        user_domain: str | None = get_domain_from_mail(user_uid)
-        if user_domain:
-            for key in self._acl.get_keys_shared_with_anyone_in_domain(user_domain):
-                if key in seen_keys:
-                    continue
-                cal = self._repo_calendar.find_by_key_only(key)
-                if (cal is not None and cal.key not in seen_keys
-                        and cal.user_uid != user_uid
-                        and get_domain_from_mail(cal.user_uid) == user_domain):
-                    shared.append(cal)
-                    seen_keys.add(cal.key)
         return shared
 
     def get_all(self, user_uid: str) -> list[CalendarSource]:
-        """Return a source for every calendar owned by, or shared with, user_uid.
+        """Return a source for every calendar owned by, or shared by name with, user_uid (not through "anyone").
 
         This is the access-resolution set (event lookup by key, ACL masking): it ignores
         subscriptions. Listings shown to the user go through :meth:`get_listed` instead.
@@ -190,19 +189,27 @@ class CalendarSources:
             event: CalEvent | None = source.get_event(event_key)
             if event is not None:
                 return source, event
+        # A calendar reached through "anyone" is not among the named shares of get_all: the calendar of the event is
+        # read by its key, then reached as get_by_key reaches it, the "anyone" share checked once on its owner
+        calendar_key: str | None = RepositoryEvent(self._db).find_calendar_key(event_key)
+        reached: CalendarSource | None = (
+            self.get_by_key(user_uid=user_uid, key=calendar_key) if calendar_key is not None else None
+        )
+        found: CalEvent | None = reached.get_event(event_key) if reached is not None else None
+        if reached is not None and found is not None:
+            return reached, found
         raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
 
     def get_by_key(self, user_uid: str, key: str) -> CalendarSource | None:
         """Return the source for a specific calendar, or None if not found.
 
         Resolves calendars owned by user_uid, calendars shared with user_uid directly (sogo6_acl),
-        and calendars shared with "anyone" when user_uid shares the owner's mail domain
-        (see CalendarAclEngine.is_shared_with).
+        and calendars shared with "anyone" when user_uid can see their owner (see CalendarAclEngine.is_shared_with).
         """
         cal = self._repo_calendar.find_by_key(user_uid, key)
         if cal is None:
             candidate: CalCalendar | None = self._repo_calendar.find_by_key_only(key)
-            if candidate is not None and self._acl.is_shared_with(user_uid, candidate.user_uid, key):
+            if candidate is not None and self._acl.is_shared_with(user_uid=user_uid, key=key):
                 cal = candidate
         return self.get(cal) if cal is not None else None
 
@@ -526,10 +533,22 @@ class CalendarSources:
                 return source
         return default
 
-    def _resolve_attendee_source(self, attendee_email: str) -> CalendarSource | None:
-        """Return the default writable calendar source owned by an attendee, or None if external."""
-        source: CalendarSource | None = self.get_default(attendee_email)
+    def _resolve_attendee_source(self, attendee_email: str, any_resource: bool = False) -> CalendarSource | None:
+        """Return the default writable calendar source owned by an attendee, or None if external.
+
+        A resource calendar is returned only for a resource registered by the booking of this request
+        (register_attendee_owners): its copy of the event is the booking, so it is never written without
+        the booking checks. A resource the user cannot see is not registered, it is then treated as an
+        external attendee (it gets the invitation mail, no copy). any_resource lifts this rule for the
+        administrator, who updates the bookings already made.
+        """
+        email_key: str = attendee_email.lower()
+        owner_uid: str = self._owner_uid_by_email.get(email_key, attendee_email)
+        source: CalendarSource | None = self.get_default(owner_uid)
         if source is None:
-            writable: list[CalendarSource] = [s for s in self.get_all_owned(attendee_email) if s.is_writable()]
+            writable: list[CalendarSource] = [s for s in self.get_all_owned(owner_uid) if s.is_writable()]
             source = writable[0] if writable else None
+        if source is not None and source.calendar.is_resource and not any_resource and email_key not in self._owner_uid_by_email:
+            logger_calendar.info("Attendee %s is a resource calendar not booked by this request: no copy written", attendee_email)
+            return None
         return source

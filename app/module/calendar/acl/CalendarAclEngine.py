@@ -4,7 +4,7 @@ import dataclasses
 from typing import TYPE_CHECKING
 
 from app.auth.User import User
-from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS
+from app.factory.share.shareCalendar import FULL_MODIFY_RIGHTS, ShareCalendar
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
@@ -16,7 +16,7 @@ from app.utils.exceptions import BugException, RequestException
 
 if TYPE_CHECKING:
     from app.factory.share.RepositoryAcl import AclEntry
-    from app.factory.share.shareCalendar import ShareCalendar
+    from app.factory.share.anyone_scope import AnyoneScope
     from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
 
@@ -33,6 +33,11 @@ class CalendarAclEngine:
 
     def __init__(self, share: ShareCalendar) -> None:
         self._share: ShareCalendar = share
+
+    def set_anyone_scope(self, scope: AnyoneScope | None) -> None:
+        """Give the scope of the user of the request: the "anyone" shares of the owners they can see in the address
+        book apply to them (see Share.set_anyone_scope). Without it, "anyone" grants nothing."""
+        self._share.set_anyone_scope(scope)
 
     def get_permissions(self, calendar: CalCalendar, calendar_user: CalendarUser) -> CalendarPermissions:
         """Resolve the permissions for a user on a specific calendar.
@@ -64,30 +69,44 @@ class CalendarAclEngine:
     def _resolve_shared_permissions(self, calendar: CalCalendar, calendar_user: CalendarUser) -> CalendarPermissions:
         """Look up calendar_user.user's sogo6_acl entry on this calendar, or deny if none.
 
-        Falls back to the "anyone" share ("<default>") when calendar_user.user and the calendar
-        owner share the same mail domain - see ShareCalendar.get_user_or_anyone.
+        Falls back to the "anyone" share ("<default>") when calendar_user.user can see the calendar
+        owner in the address book, user or resource - see Share.get_user_or_anyone.
         """
         if calendar.key is None:
             return CalendarPermissions.denied()
-        entry: AclEntry | None = self._share.get_user_or_anyone(
-            calendar_user.user.uid, calendar_user.owner.uid, calendar.key,
-        )
+        entry: AclEntry | None = self._share.get_user_or_anyone(calendar_user.user.uid, calendar.key)
         if entry is None:
             return CalendarPermissions.denied()
         return self._share.to_calendar_permissions(entry.rights)
 
-    def get_keys_shared_with(self, user_uid: str) -> list[str]:
-        """Return the keys of the calendars shared with a user by a share of their own."""
-        return [entry.key for entry in self._share.get_keys_shared_with(user_uid)]
+    def get_keys_shared_with(self, user_uid: str, owner_uid: str | None = None) -> list[str]:
+        """Return the keys of the calendars shared with a user: without owner_uid, the ones shared with them by name
+        (see Share.get_shared_with); with owner_uid, the ones of that owner, shared by name or with "anyone" when it
+        reaches the user (see Share.get_shared_by)."""
+        entries: list[AclEntry] = (
+            self._share.get_shared_with(user_uid)
+            if owner_uid is None
+            else self._share.get_shared_by(owner_uid, user_uid)
+        )
+        return [entry.key for entry in entries]
 
-    def get_keys_shared_with_anyone_in_domain(self, domain: str) -> list[str]:
-        """Return the keys of the calendars shared with anyone, whose owner is of the domain."""
-        return [entry.key for entry in self._share.get_keys_shared_with_anyone_in_domain(domain)]
+    def is_shared_with(self, user_uid: str, key: str) -> bool:
+        """True when a calendar is shared with a user, by a share of their own or with "anyone" when it reaches them
+        (see ShareCalendar.get_user_or_anyone), whatever the rights it gives."""
+        return self._share.get_user_or_anyone(user_uid, key) is not None
 
-    def is_shared_with(self, user_uid: str, owner_uid: str, key: str) -> bool:
-        """True when a calendar of an owner is shared with a user, by a share of their own or with anyone in the
-        domain of the owner (see ShareCalendar.get_user_or_anyone), whatever the rights it gives."""
-        return self._share.get_user_or_anyone(user_uid, owner_uid, key) is not None
+    def sees_by_name_or_anyone(self, user_uid: str, calendar: CalCalendar) -> bool:
+        """True when a user sees a calendar (any level) through a share of their own or, failing that, the "anyone"
+        one, whatever the scope of the request: the calendar of a resource found in the user sources of the domain of
+        the user, whose "anyone" share applies whatever their mail domain."""
+        entry: AclEntry | None = self._share.get_entry(user_uid, calendar.require_key)
+        if entry is None:
+            entry = self._share.get_entry(cs.ANYONE_TO_USER, calendar.require_key)
+        return entry is not None and ShareCalendar.grants_view(entry.rights)
+
+    def share_with_anyone(self, calendar: CalCalendar, rights: dict) -> None:
+        """Grant rights on a calendar to "anyone" (<default>)."""
+        self._share.add_permissions(cs.ANYONE_TO_USER, calendar.require_key, calendar.user_uid, rights)
 
     @staticmethod
     def check_owner(user: User, calendar: CalCalendar) -> None:

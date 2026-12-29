@@ -12,7 +12,6 @@ from app.utils import errors as err
 from app.utils.db.Condition import Order
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_contact
-from app.utils.strings import get_domain_from_mail
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -74,36 +73,25 @@ class ContactSources:
         logger_contact.error("Unknown source_type=%s for address book key=%s", addressbook.source_type, addressbook.key)
         raise RequestException(error=err.ERROR_CONTACT_ADDRESSBOOK_NOT_SUPPORTED)
 
-    def get_shared_addressbooks(self, user_uid: str) -> list[CardAddressBook]:
-        """Return every address book shared with user_uid, directly or via an "anyone" share.
+    def get_shared_addressbooks(self, user_uid: str, owner_uid: str | None = None) -> list[CardAddressBook]:
+        """Return the address books shared with user_uid.
 
-        Directly: sogo6_acl entries where to_user=user_uid. Via "anyone": sogo6_acl entries where
-        to_user="<default>", restricted to books whose owner shares user_uid's mail domain (see
-        ContactAclEngine.is_shared_with). Skips entries whose key no longer resolves to a book
-        (deleted resource, stale ACL row) and books owned by user_uid. Rights are not checked here:
-        an entry without can_view is still returned.
+        Without owner_uid: the ones shared with user_uid by name (sogo6_acl entries where to_user=user_uid),
+        not the "anyone" ones (see Share.get_shared_with). With owner_uid: the ones of owner_uid shared with
+        user_uid by name or with "anyone" when it reaches user_uid (see Share.get_shared_by).
+        Skips entries whose key no longer resolves to a book (deleted resource, stale ACL row)
+        and books owned by user_uid. Rights are not checked here: an entry without can_view is still returned.
         """
         shared: list[CardAddressBook] = []
-        seen_keys: set[str] = set()
-        for key in self._acl.get_keys_shared_with(user_uid):
+        for key in self._acl.get_keys_shared_with(user_uid=user_uid, owner_uid=owner_uid):
             book: CardAddressBook | None = self._repo_addressbook.find_by_key_only(key)
-            if book is not None and book.key not in seen_keys and book.user_uid != user_uid:
+            if book is not None and book.user_uid != user_uid:
                 shared.append(book)
-                seen_keys.add(key)
-        user_domain: str | None = get_domain_from_mail(user_uid)
-        if user_domain:
-            for key in self._acl.get_keys_shared_with_anyone_in_domain(user_domain):
-                if key in seen_keys:
-                    continue
-                book = self._repo_addressbook.find_by_key_only(key)
-                if (book is not None and book.user_uid != user_uid
-                        and get_domain_from_mail(book.user_uid) == user_domain):
-                    shared.append(book)
-                    seen_keys.add(key)
         return shared
 
     def get_all(self, user_uid: str, user_sources: dict[str, UserSourceSettingsObj] | None = None) -> list[ContactSource]:
-        """Return a source for every address book owned by, or shared with, user_uid (directory later).
+        """Return a source for every address book owned by, or shared by name with, user_uid (not through "anyone";
+        directory later).
 
         This is the access-resolution set: it ignores subscriptions. Listings shown to the user
         (address book list, transverse contact search, autocompletion) go through :meth:`get_listed`.
@@ -155,8 +143,7 @@ class ContactSources:
         """Return the source for a specific address book, or None if not found.
 
         Resolves address books owned by user_uid, shared with user_uid directly (sogo6_acl),
-        and shared with "anyone" when user_uid shares the owner's mail domain (see
-        ContactAclEngine.is_shared_with).
+        and shared with "anyone" when user_uid can see the owner (see ContactAclEngine.is_shared_with).
         """
         # TODO directory: route on the key. Directory books carry a reserved "dir:<source_uid>"
         # prefix (a raw UUID never starts with it), so the branch is unambiguous: strip the prefix,
@@ -165,7 +152,7 @@ class ContactSources:
         book = self._repo_addressbook.find_by_key(user_uid, key)
         if book is None:
             candidate: CardAddressBook | None = self._repo_addressbook.find_by_key_only(key)
-            if candidate is not None and self._acl.is_shared_with(user_uid, candidate.user_uid, key):
+            if candidate is not None and self._acl.is_shared_with(user_uid=user_uid, key=key):
                 book = candidate
         return self.get(book, user_sources) if book is not None else None
 

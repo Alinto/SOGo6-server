@@ -45,6 +45,9 @@ def _build_interface(module):
     inter.module = module
     inter.module.get_event_calendar.return_value.user_uid = inter.user.uid
     inter._mail_outgoing = MagicMock()
+    # A domain without resources: no user source is queried for them
+    inter._user_source_module = MagicMock()
+    inter._user_source_module.has_resource_source.return_value = False
     inter._file_serializer = CalEventFileSerializerDict()
     inter.settings = CalendarContactSettingsObj()
     # The REQUEST built as the calendar module builds it, on calendars and a storage of no event and no file

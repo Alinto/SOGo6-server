@@ -15,7 +15,9 @@ def test_load_user_with_the_settings_of_its_domain():
         patch(f"{_IFACE}.init_get_user_domain_settings", autospec=True, return_value=domain) as user_domain,
         patch(f"{_IFACE}.ModuleUserProfile") as profile,
     ):
-        user = InterfaceAgentCalendar._load_user(process, "alice@example.com")
+        user, _ = InterfaceAgentCalendar._load_user_with_settings(
+            process, "alice@example.com", default_domain_settings=default
+        )
     assert (user.uid, user.mail) == ("alice@example.com", "alice@example.com")
     user_domain.assert_called_once_with(user, default)
     profile.assert_called_once_with(process, domain)

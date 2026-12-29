@@ -117,7 +117,10 @@ class InterfaceApiContactAddressBook(InterfaceApiContactBase):
             return create_api_base_response(None, ex.error)
 
     def get_shared_addressbook_users(self, collection_param: CollectionPaginateArgs, search: str | None = None) -> CustomPaginateResponse:
-        """List the users sharing at least one address book with the user (direct or "anyone" share).
+        """List the users sharing at least one address book with the user by name.
+
+        The users sharing with "anyone" are not listed (it would take one check per owner): their books are
+        listed per owner (get_shared_addressbooks_of).
 
         Each user is ``{"mail", "username"}``: ``username`` is the owner's complete name (US_FIELD_CN)
         resolved through the user sources - which is why the search and the pagination happen here and
@@ -144,15 +147,13 @@ class InterfaceApiContactAddressBook(InterfaceApiContactBase):
     def get_shared_addressbooks_of(self, account_id: str) -> tuple[dict[str, Any], int]:
         """List every address book account_id shares with the user, with rights and subscription state.
 
-        Each address book gets ``username``, the owner's complete name (US_FIELD_CN). The match on the
-        owner is case-insensitive; an owner sharing nothing with the user gives an empty list.
+        Each address book gets ``username``, the owner's complete name (US_FIELD_CN). account_id is the owner's uid as
+        found in the address book (exact). The books shared with "anyone" are listed when they reach the user (one
+        check of the owner, see Share.get_shared_by); an owner sharing nothing with the user gives an empty list.
         The list is sorted by address book name.
         """
         try:
-            owner: str = account_id.casefold()
-            books: list[CardAddressBook] = [
-                book for book in self.module.get_shared_addressbooks(self.user) if book.user_uid.casefold() == owner
-            ]
+            books: list[CardAddressBook] = self.module.get_shared_addressbooks(self.user, account_id)
             serialized: list[dict[str, Any]] = self._addressbooks_serializer.serialize(books)
             for book_dict in serialized:
                 book_dict["username"] = self._owner_username(book_dict["owner"])

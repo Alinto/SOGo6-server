@@ -89,14 +89,16 @@ class InterfaceApiMailSend:
     def send_mail(self, account_id: str, mail_data: dict, key: str | None = None) -> tuple[dict, int]:
         """Send an email from the specified account.
 
+        With a tmp_draft *key*, the draft's lock is held for the whole send (read of its headers and
+        attachments, SMTP, copy to Sent, removal of the draft), so a save or an upload arriving meanwhile
+        gets 409 instead of changing a draft being sent.
+
         :param account_id: The account identifier ("0" for main account, hash for external)
         :type account_id: str
         :param mail_data: Validated mail data from schema
         :type mail_data: dict
-        :param draft_uid: Optional UID of the draft mail to delete after sending
-        :type draft_uid: str | None
-        :param key: Optional tmp_draft key; if provided, it is validated (existence, ownership, lock)
-            and the entry is deleted after a successful send
+        :param key: Optional tmp_draft key; if provided, it must exist, belong to the user and not be
+            locked by another request, and the entry is deleted after a successful send
         :type key: str | None
         :return: A tuple of (API response dict, status code)
         :rtype: tuple[dict, int]
@@ -107,15 +109,31 @@ class InterfaceApiMailSend:
             logger_api.error("Request exception in send_mail for user %s, account %s: %s", self.user.uid, account_id, str(ex))
             return create_api_base_response(None, ex.error)
 
-        if key is not None:
-            try:
-                self.mail_module.validate_tmp_draft_key(key)
-            except RequestException as ex:
-                logger_api.error("Invalid tmp_draft key %s for user %s: %s", key, self.user.uid, str(ex))
-                return create_api_base_response(None, ex.error)
+        if key is None:
+            return self._send_mail(account_id, mail_data, None)
+        try:
+            with self.mail_module.locked_draft_for_send(key):
+                return self._send_mail(account_id, mail_data, key)
+        except RequestException as ex:
+            # Only the lock can raise here (404, 401, 409): _send_mail turns its own errors into responses.
+            logger_api.error("Invalid tmp_draft key %s for user %s: %s", key, self.user.uid, str(ex))
+            return create_api_base_response(None, ex.error)
 
+    def _send_mail(self, account_id: str, mail_data: dict, key: str | None) -> tuple[dict, int]:
+        """Send the mail, with the headers and attachments of draft *key* if given (its lock held by the caller).
+
+        :param account_id: The account identifier
+        :type account_id: str
+        :param mail_data: Validated mail data from schema
+        :type mail_data: dict
+        :param key: The tmp_draft key, deleted after a successful send, or None
+        :type key: str | None
+        :return: A tuple of (API response dict, status code)
+        :rtype: tuple[dict, int]
+        """
+        extra_headers: dict = {}
+        if key is not None:
             # Retrieve threading headers stored in the tmp_draft row
-            extra_headers: dict = {}
             try:
                 extra_headers = self.mail_module.get_headers_from_tmp_draft(key)
             except RequestException as ex:
@@ -130,8 +148,6 @@ class InterfaceApiMailSend:
                     mail_data["attachments"] = existing + draft_attachments
             except RequestException as ex:
                 logger_api.warning("Failed to retrieve attachments from tmp_draft key %s for user %s: %s", key, self.user.uid, str(ex))
-        else:
-            extra_headers = {}
         try:
             message = self.mail_outgoing_module.send_mail(account_id, mail_data, extra_headers=extra_headers or None,
                                                           crypto=self.mail_crypto_module)

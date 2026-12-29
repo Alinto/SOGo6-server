@@ -103,6 +103,9 @@ def check_data_for_sogo_schemas(data: dict, get_all_schemas: Callable[[], list[T
             data_dict: dict[str, dict] = data.get(check_schema.subparent, {})
             for data_uid, data_values in data_dict.items():
                 updated_value = check_schema.load(data_values, unknown=EXCLUDE)
+                if check_schema.is_uid and updated_value.get(check_schema.is_uid) != data_uid:
+                    #The key is the id of the block (e.g. the user source id stored on the ACL rows)
+                    raise ValidationError({check_schema.subparent: {data_uid: [f"{check_schema.is_uid} must be the key of the block"]}})
                 updated_data_dict[data_uid]=updated_value
             updated_data[check_schema.subparent] = updated_data_dict
         else:

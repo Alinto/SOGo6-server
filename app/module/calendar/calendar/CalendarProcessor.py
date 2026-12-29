@@ -27,8 +27,11 @@ class CalendarProcessor:
         self._sources: CalendarSources = sources
         self._acl: CalendarAclEngine = acl
 
-    def create_personal_calendar(self, user_uid: str, name: str = DEFAULT_CALENDAR_NAME, tz: str = "UTC") -> CalCalendar:
-        """Create and persist the default personal calendar for a user.
+    def create_personal_calendar(
+        self, user_uid: str, name: str = DEFAULT_CALENDAR_NAME, tz: str = "UTC", is_resource: bool = False
+    ) -> CalCalendar:
+        """Create and persist the default personal calendar for a user, flagged is_resource for a resource (see
+        ResourceProcessor.ensure_resource_calendar).
 
         If the user already owns a default calendar, returns it without creating a new one.
         Default calendars shared with the user by others are ignored.
@@ -40,7 +43,7 @@ class CalendarProcessor:
             return existing.calendar
         cal: CalCalendar = CalCalendar(
             user_uid=user_uid, name=name, timezone=tz,
-            is_default=True, source_type=CalendarSourceType.LOCAL,
+            is_default=True, source_type=CalendarSourceType.LOCAL, is_resource=is_resource,
         )
         cal.key = generate_uuid()
         cal.ctag = 0
@@ -118,14 +121,17 @@ class CalendarProcessor:
         self._acl.populate_permissions(user, calendars)
         return calendars
 
-    def get_shared_calendars(self, user: User) -> list[CalCalendar]:
-        """Return every calendar shared with the user (direct or "anyone" share) that they can see.
+    def get_shared_calendars(self, user: User, owner_uid: str | None = None) -> list[CalCalendar]:
+        """Return the calendars shared with the user that they can see: the ones shared by name, or with
+        owner_uid the ones of that owner, shared by name or with "anyone" (see CalendarSources.get_shared_calendars).
 
         Each calendar carries the user's permissions and ``subscribed``: whether it is in the user's
         subscriptions (folders.CALENDAR.SUBS).
         """
         subscribed: set[str] = set(self.subscribed_shared_keys(user))
-        calendars: list[CalCalendar] = self._with_visible_permissions(user, self._sources.get_shared_calendars(user.uid))
+        calendars: list[CalCalendar] = self._with_visible_permissions(
+            user, self._sources.get_shared_calendars(user_uid=user.uid, owner_uid=owner_uid)
+        )
         for cal in calendars:
             cal.subscribed = cal.key in subscribed
             # The public link token is the owner's only (see with_personal_settings).
@@ -224,6 +230,7 @@ class CalendarProcessor:
         self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.EDIT_CALENDAR)
         if source.calendar.is_default and calendar.name != source.calendar.name:
             raise RequestException(error=err.ERROR_CALENDAR_DEFAULT_NOT_RENAMABLE)
+        calendar.is_resource = source.calendar.is_resource  # Internal, never changed by an update
         source.update_calendar(calendar)
         return calendar
 

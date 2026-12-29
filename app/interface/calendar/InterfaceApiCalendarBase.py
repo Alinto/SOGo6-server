@@ -7,6 +7,7 @@ from app.config.settings.DomainSettings import (
     CalendarContactSettings, CalendarContactSettingsObj, MailSettings, MailSettingsObj,
 )
 from app.config.settings.UserSettings import UserGeneralSettings
+from app.interface.share.AnyoneChecker import AnyoneChecker
 from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.mail.ModuleMailOutgoing import ModuleMailOutgoing
@@ -51,6 +52,9 @@ class InterfaceApiCalendarBase:  # pylint: disable=too-many-instance-attributes
         )
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._user_source_module: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)
+        # "anyone" shares apply to the user of the request when they can see the owner (checked per owner, cached)
+        self.module.set_anyone_scope(AnyoneChecker(process_setting, user_domain_settings, user, self._user_source_module,
+                                                   "calendar", sogo_cache()).scope())
         self._share_targets: dict[str, User] = {}
         self._event_serializer: CalEventSerializerDict = CalEventSerializerDictApi()
         self._events_serializer: CalEventsSerializerDict = CalEventsSerializerDict(self._event_serializer)

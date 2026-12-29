@@ -4,12 +4,14 @@ from typing import TYPE_CHECKING, Callable
 
 from app import __version__
 from copy import deepcopy
+import re
+import secrets
 from marshmallow import EXCLUDE
 import json
 from app.config.db import tables as tbl
 from app.config.settings.SystemSettings import get_all_system_schemas
 from app.config.settings.DebugSettings import get_all_debug_schemas, prepare_debug_settings
-from app.config.settings.DomainSettings import get_all_domain_schemas
+from app.config.settings.DomainSettings import UserSourceSettings, get_all_domain_schemas
 from app.config.settings.UserSettings import get_all_user_settings_schema
 from app.config.settings.DynamicFormSettings import create_dynamic_dict_for_settings
 from app.config.settings.SogoSchema import check_data_for_sogo_schemas
@@ -52,6 +54,133 @@ def _compute_diff(merged: dict, defaults: dict) -> dict:
         elif value != defaults[key]:
             diff[key] = value
     return diff
+
+#Settings section of the user sources, keyed by their id (US_UID)
+_US_SECTION: str = UserSourceSettings.subparent
+_US_ID_FIELD: str = UserSourceSettings.is_uid
+#Generated user source id: slug of US_NAME (at most this long) + "-" + random hex
+_US_ID_SLUG_MAX: int = 40
+_US_ID_RANDOM_BYTES: int = 2
+
+
+def _user_source_ids(settings: dict | None) -> set[str]:
+    """Ids of the user sources of a settings dict (default or merged domain settings)."""
+    return set((settings or {}).get(_US_SECTION) or {})
+
+
+def prepare_user_source_patch(new_param: dict, existing_ids: set[str], deletable_ids: set[str],
+                              taken_ids: Callable[[], set[str]]) -> list[str]:
+    """
+    Check the user sources of a settings patch and give the new ones their id. A user source id is stored on the
+    "anyone" ACL rows, so the server generates it and it never changes:
+    - a new block (any key not among existing_ids) must not carry US_UID: it gets a generated id (key and US_UID),
+      e.g. {"new-1": {"US_NAME": "Paris"}} becomes {"paris-3f9a": {"US_NAME": "Paris", "US_UID": "paris-3f9a"}};
+    - an existing block may change its fields, not its US_UID;
+    - null deletes an existing block, only among deletable_ids (where it was created).
+    new_param is changed in place.
+
+    :param new_param: The settings patch (JSON merge patch)
+    :type new_param: dict
+    :param existing_ids: Ids of the user sources of the settings patched
+    :type existing_ids: set[str]
+    :param deletable_ids: Ids that may be deleted here (created in these settings)
+    :type deletable_ids: set[str]
+    :param taken_ids: Returns the ids used anywhere (default domain and every domain), avoided by the generated
+        ids. Called only when a user source is created.
+    :type taken_ids: Callable[[], set[str]]
+    :return: The ids deleted by the patch
+    :rtype: list[str]
+    :raises RequestException: ERROR_USER_SOURCE_ID_NEW, ERROR_USER_SOURCE_ID_DELETE or ERROR_USER_SOURCE_ID_CHANGED
+    """
+    if _US_SECTION not in new_param:
+        return []
+    patch = new_param[_US_SECTION]
+    if patch is None:
+        raise RequestException("The user sources cannot be removed all at once", err.ERROR_USER_SOURCE_ID_DELETE)
+    if not isinstance(patch, dict):
+        return [] #Refused by the schema
+    deleted: list[str] = []
+    taken: set[str] | None = None
+    for key, values in list(patch.items()):
+        if key in existing_ids:
+            if values is None:
+                if key not in deletable_ids:
+                    raise RequestException(f"User source {key} cannot be deleted here", err.ERROR_USER_SOURCE_ID_DELETE)
+                deleted.append(key)
+            elif isinstance(values, dict) and _US_ID_FIELD in values and values[_US_ID_FIELD] != key:
+                raise RequestException(f"The id of user source {key} cannot be changed", err.ERROR_USER_SOURCE_ID_CHANGED)
+            continue
+        if not isinstance(values, dict) or _US_ID_FIELD in values:
+            raise RequestException(f"New user source {key}: leave US_UID out, the id is generated", err.ERROR_USER_SOURCE_ID_NEW)
+        if taken is None:
+            taken = set(taken_ids())
+        us_id = generate_user_source_id(str(values.get("US_NAME", "")), taken)
+        taken.add(us_id)
+        del patch[key]
+        patch[us_id] = {**values, _US_ID_FIELD: us_id}
+    return deleted
+
+def generate_user_source_id(name: str, taken: set[str]) -> str:
+    """
+    A new user source id: slug of its name plus random hex, e.g. "ldap-users-3f9a", not in taken.
+
+    :param name: US_NAME of the user source
+    :type name: str
+    :param taken: Ids already used, in the default domain and every domain
+    :type taken: set[str]
+    :return: The id
+    :rtype: str
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:_US_ID_SLUG_MAX].strip("-") or "source"
+    while True:
+        us_id = f"{slug}-{secrets.token_hex(_US_ID_RANDOM_BYTES)}"
+        if us_id not in taken:
+            return us_id
+
+
+#Fields naming the directory a user source reads. A settings domain overriding one of them for a source of the default
+#domain makes its id name two directories (what is keyed by the id cannot tell them apart), so a warning is given.
+US_CONNECTION_FIELDS: tuple[str, ...] = ("US_TYPE", "US_DB_TYPE", "US_DB_HOST", "US_DB_PORT", "US_DB_NAME", "US_DB_TABLE",
+                                         "US_LDAP_HOSTNAME", "US_LDAP_PORT", "US_LDAP_BASE_DN", "US_LDAP_BASE_DN_USE_TLD")
+#Code of the warning returned when a settings domain overrides the connection of a user source
+WARNING_US_CONNECTION_OVERRIDE: str = "USER_SOURCE_CONNECTION_OVERRIDE"
+
+
+def user_source_connection_overrides(domain_settings: dict, default_settings: dict) -> list[dict]:
+    """
+    The user sources of the default domain whose connection (US_CONNECTION_FIELDS) a settings domain overrides.
+    Not refused (e.g. one LDAP server, a base DN per mail domain can be wanted), but the source id then names two
+    directories, and the "anyone" shares of their owners are matched by that id: the admin is warned.
+
+    :param domain_settings: The merged settings of the settings domain
+    :type domain_settings: dict
+    :param default_settings: The default domain settings
+    :type default_settings: dict
+    :return: One warning per source overridden, e.g.
+        {"code": "USER_SOURCE_CONNECTION_OVERRIDE", "user_source": "ldap-3f9a", "fields": ["US_LDAP_BASE_DN"]}
+    :rtype: list[dict]
+    """
+    warnings: list[dict] = []
+    domain_sources: dict = domain_settings.get(_US_SECTION) or {}
+    for us_id, default_us in sorted((default_settings.get(_US_SECTION) or {}).items()):
+        domain_us = domain_sources.get(us_id)
+        if not isinstance(domain_us, dict) or not isinstance(default_us, dict):
+            continue
+        fields = [field for field in US_CONNECTION_FIELDS if domain_us.get(field) != default_us.get(field)]
+        if fields:
+            warnings.append({"code": WARNING_US_CONNECTION_OVERRIDE, "user_source": us_id, "fields": fields})
+    return warnings
+
+
+def _warn_user_source_connection_overrides(domain_name: str, domain_settings: dict, default_settings: dict) -> list[dict]:
+    """Log and return the warnings of user_source_connection_overrides for a settings domain being written."""
+    warnings = user_source_connection_overrides(domain_settings, default_settings)
+    for warning in warnings:
+        logger.warning("Settings domain %s overrides the connection of user source %s (%s): its id now names two "
+                       "directories, the \"anyone\" shares of their users are matched by that id",
+                       domain_name, warning["user_source"], ", ".join(warning["fields"]))
+    return warnings
+
 
 class ModuleAdminConfig:
     """
@@ -462,17 +591,26 @@ class ModuleAdminConfig:
 
         return self._update_setting_in_table_settings(new_param, tbl.COL_SETTINGS_SYSTEM, get_all_system_schemas)
 
-    def update_domain_default_settings(self, new_param: dict) -> tuple[str, dict]:
+    def update_domain_default_settings(self, new_param: dict, allow_new_user_sources: bool = False) -> tuple[str, dict]:
         """
         Method to update/insert the default domain settings
 
         :param new_param: values for the settings
         :type new_param: dict
+        :param allow_new_user_sources: True only for the first write of the settings (init files): the user
+            sources keep the ids given there. Otherwise a new user source gets a generated id (prepare_user_source_patch).
+        :type allow_new_user_sources: bool
+        :raises RequestException: when new_param renames a user source, or deletes one wrongly
         :return: Return the code error and the new settings values
         :rtype: tuple[int, dict]
         """
-
-        return self._update_setting_in_table_settings(new_param, tbl.COL_SETTINGS_DOMAIN_DEFAULT, get_all_domain_schemas)
+        deleted: list[str] = []
+        if not allow_new_user_sources:
+            default_ids: set[str] = _user_source_ids(self.get_default_domain_settings())
+            deleted = prepare_user_source_patch(new_param, default_ids, default_ids, self._all_user_source_ids)
+        ret = self._update_setting_in_table_settings(new_param, tbl.COL_SETTINGS_DOMAIN_DEFAULT, get_all_domain_schemas)
+        self._remove_user_source_overrides(deleted)
+        return ret
 
     def update_debug_settings(self, new_param: dict) -> tuple[str, dict]:
         """
@@ -524,6 +662,7 @@ class ModuleAdminConfig:
 
         values_default = self.get_default_domain_settings()
         values_new = new_param.get("settings", {})
+        prepare_user_source_patch(values_new, _user_source_ids(values_default), set(), self._all_user_source_ids)
 
         origins = set_origin_from_settings(domain_name, values_new, values_default)
 
@@ -573,16 +712,20 @@ class ModuleAdminConfig:
             "domain_info": domain_info,
             "settings": merged_settings,
             "origin": origins,
+            "warnings": _warn_user_source_connection_overrides(domain_name, merged_settings, values_default),
         }
 
         return err.ERROR_NO_ERROR.c, result
 
-    def update_one_domain_settings(self, domain_id:str, new_param: dict) -> tuple[str, dict]:
+    def update_one_domain_settings(self, domain_id:str, new_param: dict, allow_new_user_sources: bool = False) -> tuple[str, dict]:
         """
-        Method to update the default domain settings
+        Method to update the settings of a domain
 
         :param new_param: values for the settings
         :type new_param: dict
+        :param allow_new_user_sources: True only to remove the overrides of a deleted user source
+        :type allow_new_user_sources: bool
+        :raises RequestException: when new_param renames a user source, or deletes one wrongly
         :return: Return the code error and the new settings values
         :rtype: tuple[int, dict]
         """
@@ -592,6 +735,10 @@ class ModuleAdminConfig:
         # raise RequestException if domain not found
         stored_data = self.get_one_domain_setting(domain_id)
 
+        if not allow_new_user_sources and _US_SECTION in (new_param.get("settings") or {}):
+            merged_ids: set[str] = _user_source_ids(stored_data["settings"])
+            own_ids: set[str] = merged_ids - _user_source_ids(self.get_default_domain_settings())
+            prepare_user_source_patch(new_param["settings"], merged_ids, own_ids, self._all_user_source_ids)
         merge_patch(new_param, stored_data)
 
         values_default = self.get_default_domain_settings()
@@ -626,6 +773,7 @@ class ModuleAdminConfig:
             "domain_info": stored_data["domain_info"],
             "settings": merged_settings,
             "origin": origins,
+            "warnings": _warn_user_source_connection_overrides(domain_id, merged_settings, values_default),
         }
 
         return err.ERROR_NO_ERROR.c, result
@@ -763,3 +911,37 @@ class ModuleAdminConfig:
             "origin": set_origin_from_settings(domain_id, new_diff, global_settings),
         }
         return err.ERROR_NO_ERROR.c, result
+
+    #
+    # User sources: their id is generated by the server and never changes (prepare_user_source_patch)
+    #
+    def _domain_diffs(self) -> list[tuple[str, dict]]:
+        """(domain_name, stored diff) of every domain."""
+        self.sogo_db_manager.connect()
+        rows = self.sogo_db_manager.select_from_table(table=tbl.TABLE_DOMAIN,
+                                                      columns=[tbl.COL_DOMAIN_NAME, tbl.COL_DOMAIN_SETTINGS],
+                                                      condition=TrueCondition())
+        return [(row[0], row[1] or {}) for row in rows]
+
+    def _all_user_source_ids(self) -> set[str]:
+        """Ids of the user sources of the default domain and of every domain."""
+        ids: set[str] = _user_source_ids(self.get_default_domain_settings())
+        for _, diff in self._domain_diffs():
+            ids |= _user_source_ids(diff)
+        return ids
+
+    def _remove_user_source_overrides(self, us_ids: list[str]) -> None:
+        """
+        Remove from every domain the overrides of user sources deleted from the default domain: an override alone
+        would be an incomplete user source.
+
+        :param us_ids: Ids of the user sources deleted from the default domain
+        :type us_ids: list[str]
+        """
+        if not us_ids:
+            return
+        for domain_name, diff in self._domain_diffs():
+            overridden = [us_id for us_id in us_ids if us_id in _user_source_ids(diff)]
+            if overridden:
+                patch: dict = {_US_SECTION: {us_id: None for us_id in overridden}}
+                self.update_one_domain_settings(domain_name, {"settings": patch}, allow_new_user_sources=True)

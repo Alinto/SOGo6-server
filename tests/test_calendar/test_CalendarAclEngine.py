@@ -168,7 +168,7 @@ def test_shared_calendar_not_edited():
 def test_populate_permissions():
     """Every calendar gets the rights of the user on this one."""
     rights = _perms(public=CalendarShareLevel.VIEW_ALL)
-    entries = {("bob@test", "owner@test", "shared"): MagicMock()}
+    entries = {("bob@test", "shared"): MagicMock()}
     share = MagicMock()
     share.get_user_or_anyone.side_effect = lambda *args: entries.get(args)
     share.to_calendar_permissions.return_value = rights
@@ -627,12 +627,13 @@ def test_remove_all_shares_returns_the_users_shared_with_not_anyone():
 
 def test_discovery_reads_the_share():
     share = _no_share()
-    share.get_keys_shared_with.return_value = [MagicMock(key="k1")]
-    share.get_keys_shared_with_anyone_in_domain.return_value = [MagicMock(key="k2")]
+    share.get_shared_with.return_value = [MagicMock(key="k1")]
+    share.get_shared_by.return_value = [MagicMock(key="k2")]
     engine = CalendarAclEngine(share=share)
     assert engine.get_keys_shared_with("bob@test") == ["k1"]
-    assert engine.get_keys_shared_with_anyone_in_domain("test") == ["k2"]
-    assert engine.is_shared_with("bob@test", "owner@test", "k1") is False
+    assert engine.get_keys_shared_with("bob@test", owner_uid="owner@test") == ["k2"]
+    share.get_shared_by.assert_called_once_with("owner@test", "bob@test")
+    assert engine.is_shared_with("bob@test", "k1") is False
 
 
 # ========== event-level checks use the event's visibility class ==========

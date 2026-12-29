@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Iterator, cast
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import email as email_existing
 import email.mime.text
@@ -1284,8 +1285,7 @@ class ModuleMail:
 
         new_mail_server_uid: str = raw_draft.get("uid", "")
         new_key = tmp_draft_mngr.generate_key()
-        tmp_draft_mngr.insert_locked(new_key)
-        tmp_draft_mngr.release(new_key, new_mail_server_uid)
+        tmp_draft_mngr.insert(new_key, new_mail_server_uid)
 
         # delete the original mail from its source folder
         try:
@@ -1449,7 +1449,7 @@ class ModuleMail:
         the lock state is checked (409 if locked), and the existing IMAP draft is replaced.
         If *key* is absent, a new tmp_draft entry is created (after checking the per-user limit).
 
-        The tmp_draft row is locked around the IMAP operation and unlocked afterwards.
+        The draft is locked (in Redis) around the IMAP operation and released afterwards.
         If *close* is True, the tmp_draft row is deleted after saving (the IMAP draft is kept).
 
         :param account_id: The account identifier
@@ -1528,7 +1528,7 @@ class ModuleMail:
             raw_draft = client.save_draft(message, mail_server_uid)
             new_mail_server_uid: str = raw_draft.get("uid", "")
 
-            tmp_draft_mngr.release(resolved_key, new_mail_server_uid)
+            tmp_draft_mngr.set_mail_server_uid(resolved_key, new_mail_server_uid)
 
         if close:
             tmp_draft_mngr.delete(resolved_key)
@@ -1574,7 +1574,7 @@ class ModuleMail:
         """Add an attachment to the "mail in progress" draft, managing the tmp_draft table.
 
         If *key* is provided, the corresponding tmp_draft row is looked up, the owner is verified,
-        the lock state is checked with a short polling wait (up to 2s every 100ms) before giving up (409).
+        the lock is waited for up to 2s before giving up (409).
         If *key* is absent, a new tmp_draft entry is created (after checking the per-user limit).
 
         The existing IMAP draft is fetched, the attachment is added to it, and the draft is replaced.
@@ -1641,7 +1641,7 @@ class ModuleMail:
                     raise RequestException(err.ERROR_TMP_DRAFT_ATTACHMENT_FAILED.m, error=err.ERROR_TMP_DRAFT_ATTACHMENT_FAILED) from ex
                 raise
 
-            tmp_draft_mngr.release(resolved_key, new_mail_server_uid)
+            tmp_draft_mngr.set_mail_server_uid(resolved_key, new_mail_server_uid)
 
         return {
             "key": resolved_key,
@@ -1685,7 +1685,7 @@ class ModuleMail:
                     raise RequestException(err.ERROR_TMP_DRAFT_DELETE_ATTACHMENT_FAILED.m, error=err.ERROR_TMP_DRAFT_DELETE_ATTACHMENT_FAILED) from ex
                 raise
 
-            tmp_draft_mngr.release(resolved_key, new_mail_server_uid)
+            tmp_draft_mngr.set_mail_server_uid(resolved_key, new_mail_server_uid)
 
     @staticmethod
     def _remove_attachment_from_message(message: Message, filename: str) -> bool:
@@ -1736,8 +1736,7 @@ class ModuleMail:
             doesn't match, or the IMAP fetch fails.
         """
         tmp_draft_mngr = TmpDraftManager(self._get_db(), self.user.uid)
-        _key, row_owner, mail_server_uid, _locked = tmp_draft_mngr.fetch_row(key)
-        tmp_draft_mngr.check_owner(row_owner)
+        mail_server_uid = tmp_draft_mngr.fetch_owned(key)
 
         if not mail_server_uid:
             return []
@@ -1779,8 +1778,7 @@ class ModuleMail:
             doesn't match, the attachment is not found, or the IMAP fetch fails.
         """
         tmp_draft_mngr = TmpDraftManager(self._get_db(), self.user.uid)
-        _key, row_owner, mail_server_uid, _locked = tmp_draft_mngr.fetch_row(key)
-        tmp_draft_mngr.check_owner(row_owner)
+        mail_server_uid = tmp_draft_mngr.fetch_owned(key)
 
         if not mail_server_uid:
             raise RequestException(err.ERROR_TMP_DRAFT_ATTACHMENT_NOT_FOUND.m, error=err.ERROR_TMP_DRAFT_ATTACHMENT_NOT_FOUND)
@@ -1798,18 +1796,21 @@ class ModuleMail:
 
         raise RequestException(err.ERROR_TMP_DRAFT_ATTACHMENT_NOT_FOUND.m, error=err.ERROR_TMP_DRAFT_ATTACHMENT_NOT_FOUND)
 
-    def validate_tmp_draft_key(self, key: str) -> None:
-        """Validate that a tmp_draft key exists and belongs to the current user, and is not locked.
+    @contextmanager
+    def locked_draft_for_send(self, key: str) -> Iterator[None]:
+        """Hold the lock of a draft while it is sent, so no save or upload changes it mid-send.
 
-        :param key: The tmp_draft key to validate.
+        The draft must exist and belong to the current user. The lock is released when the block ends
+        (sent, failed or exception). Meanwhile, a save of the draft gets 409 at once, an upload waits
+        LOCK_WAIT seconds then gets 409.
+
+        :param key: The tmp_draft key being sent.
         :type key: str
         :raises RequestException: 404 if key not found, 401 if owner mismatch, 409 if locked.
         """
         tmp_draft_mngr = TmpDraftManager(self._get_db(), self.user.uid)
-        _key, row_owner, _uid, row_locked = tmp_draft_mngr.fetch_row(key)
-        tmp_draft_mngr.check_owner(row_owner)
-        if row_locked:
-            raise RequestException(err.ERROR_TMP_DRAFT_LOCKED.m, error=err.ERROR_TMP_DRAFT_LOCKED)
+        with tmp_draft_mngr.locked(key, wait_if_locked=False):
+            yield
 
     def get_headers_from_tmp_draft(self, key: str) -> dict:
         """Return the RFC 5322 headers stored in the tmp_draft row identified by *key*.
@@ -1822,8 +1823,7 @@ class ModuleMail:
         :raises RequestException: 404 if key not found, 401 if owner mismatch.
         """
         tmp_draft_mngr = TmpDraftManager(self._get_db(), self.user.uid)
-        _key, row_owner, _uid, _locked = tmp_draft_mngr.fetch_row(key)
-        tmp_draft_mngr.check_owner(row_owner)
+        tmp_draft_mngr.fetch_owned(key)
         return tmp_draft_mngr.fetch_headers(key)
 
     def delete_tmp_draft(self, key: str, account_id: str | None = None) -> None:
@@ -1844,7 +1844,7 @@ class ModuleMail:
 
         if account_id is not None:
             try:
-                _key, _owner, mail_server_uid, _locked = tmp_draft_mngr.fetch_row(key)
+                _owner, mail_server_uid = tmp_draft_mngr.fetch_row(key)
                 if mail_server_uid:
                     client = self._open_client_for(account_id)
                     client.delete_mail_permanently_from_folder_type(cs.MAIL_FOLDER_DRAFT, mail_server_uid)
@@ -1865,19 +1865,15 @@ class ModuleMail:
         :raises RequestException: 404 if not found, 401 if wrong owner, 409 if locked.
         """
         tmp_draft_mngr = TmpDraftManager(self._get_db(), self.user.uid)
-        _key, row_owner, mail_server_uid, row_locked = tmp_draft_mngr.fetch_row(key)
-        tmp_draft_mngr.check_owner(row_owner)
-        if row_locked:
-            raise RequestException(err.ERROR_TMP_DRAFT_LOCKED.m, error=err.ERROR_TMP_DRAFT_LOCKED)
+        with tmp_draft_mngr.locked(key) as (_key, mail_server_uid):
+            if mail_server_uid:
+                try:
+                    client = self._open_client_for(account_id)
+                    client.delete_mail_permanently_from_folder_type(cs.MAIL_FOLDER_DRAFT, mail_server_uid)
+                except RequestException:
+                    logger_mail_server.warning("Failed to delete IMAP draft for uid %s on delete endpoint", mail_server_uid)
 
-        if mail_server_uid:
-            try:
-                client = self._open_client_for(account_id)
-                client.delete_mail_permanently_from_folder_type(cs.MAIL_FOLDER_DRAFT, mail_server_uid)
-            except RequestException:
-                logger_mail_server.warning("Failed to delete IMAP draft for uid %s on delete endpoint", mail_server_uid)
-
-        tmp_draft_mngr.delete(key)
+            tmp_draft_mngr.delete(key)
 
     def close_draft(self, key: str) -> None:
         """Remove the tmp_draft row without deleting the IMAP draft.
@@ -1889,11 +1885,8 @@ class ModuleMail:
         :raises RequestException: 404 if not found, 401 if wrong owner, 409 if locked.
         """
         tmp_draft_mngr = TmpDraftManager(self._get_db(), self.user.uid)
-        _key, row_owner, _uid, row_locked = tmp_draft_mngr.fetch_row(key)
-        tmp_draft_mngr.check_owner(row_owner)
-        if row_locked:
-            raise RequestException(err.ERROR_TMP_DRAFT_LOCKED.m, error=err.ERROR_TMP_DRAFT_LOCKED)
-        tmp_draft_mngr.delete(key)
+        with tmp_draft_mngr.locked(key):
+            tmp_draft_mngr.delete(key)
 
     def list_current_drafts(self) -> list[dict]:
         """Return all tmp_draft entries owned by the current user.

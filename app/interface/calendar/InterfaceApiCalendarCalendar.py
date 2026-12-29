@@ -120,7 +120,10 @@ class InterfaceApiCalendarCalendar(InterfaceApiCalendarBase):
             return create_api_base_response(None, ex.error)
 
     def get_shared_calendar_users(self, collection_param: CollectionPaginateArgs, search: str | None = None) -> CustomPaginateResponse:
-        """List the users sharing at least one calendar with the user (direct or "anyone" share).
+        """List the users sharing at least one calendar with the user by name.
+
+        The users sharing with "anyone" are not listed (it would take one check per owner): their calendars are
+        listed per owner (get_shared_calendars_of).
 
         Each user is ``{"mail", "username"}``: ``username`` is the owner's complete name (US_FIELD_CN)
         resolved through the user sources - which is why the search and the pagination happen here and
@@ -147,15 +150,13 @@ class InterfaceApiCalendarCalendar(InterfaceApiCalendarBase):
     def get_shared_calendars_of(self, account_id: str) -> tuple[dict[str, Any], int]:
         """List every calendar account_id shares with the user, with its subscription state.
 
-        Each calendar gets ``username``, the owner's complete name (US_FIELD_CN). The match on the
-        owner is case-insensitive; an owner sharing nothing with the user gives an empty list.
+        Each calendar gets ``username``, the owner's complete name (US_FIELD_CN). account_id is the owner's uid as
+        found in the address book (exact). The calendars shared with "anyone" are listed when they reach the user
+        (one check of the owner, see Share.get_shared_by); an owner sharing nothing with the user gives an empty list.
         The list is sorted by calendar name.
         """
         try:
-            owner: str = account_id.casefold()
-            calendars: list[CalCalendar] = [
-                cal for cal in self.module.get_shared_calendars(self.user) if cal.user_uid.casefold() == owner
-            ]
+            calendars: list[CalCalendar] = self.module.get_shared_calendars(self.user, account_id)
             serialized: list[dict[str, Any]] = self._calendars_serializer.serialize(calendars)
             for cal_dict in serialized:
                 cal_dict["username"] = self._owner_username(cal_dict["owner"])

@@ -20,6 +20,7 @@ from app.utils.logger.logger import logger_calendar
 from app.utils.strings import same_address
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from datetime import datetime
 
     from app.config.settings.DomainSettings import CalendarContactSettingsObj
@@ -48,7 +49,11 @@ class ImipBuilder:
         self._sources: CalendarSources = sources
 
     def build_request(
-        self, calendar_user: CalendarUser, event_key: str, domain_settings: CalendarContactSettingsObj
+        self,
+        calendar_user: CalendarUser,
+        event_key: str,
+        domain_settings: CalendarContactSettingsObj,
+        exclude_emails: Iterable[str] | None = None,
     ) -> list[ImipMessage]:
         """Build the REQUEST its organizer sends for an event created, revised or whose files changed: the whole
         object read again, its series and its detached occurrences, or the occurrences of an invitation to some only
@@ -65,6 +70,9 @@ class ImipBuilder:
         :type event_key: str
         :param domain_settings: The calendar settings of the domain of the user
         :type domain_settings: CalendarContactSettingsObj
+        :param exclude_emails: Addresses never sent the message, as the resources, which answer by themselves and get
+            no email; they stay among the attendees of the components
+        :type exclude_emails: Iterable[str] | None
         :return: One message per set of components attended, none without an attendee the server schedules
         :rtype: list[ImipMessage]
         """
@@ -78,7 +86,7 @@ class ImipBuilder:
             return []
         attended: dict[str, list[int]] = {}
         for index, event in enumerate(events):
-            for recipient in ImipBuilder._recipients(event):
+            for recipient in ImipBuilder._recipients(event, exclude_emails):
                 attended.setdefault(recipient, []).append(index)
         if not attended:
             return []
@@ -107,15 +115,16 @@ class ImipBuilder:
         ]
 
     @staticmethod
-    def build_cancel(event: CalEvent) -> ImipMessage | None:
+    def build_cancel(event: CalEvent, exclude_emails: Iterable[str] | None = None) -> ImipMessage | None:
         """Build a METHOD:CANCEL message addressed to the attendees the server schedules.
 
         Sent when an organizer deletes an event that has attendees.
+        exclude_emails are never addressed (resources: they answer by themselves and get no email).
         Returns None if the event has no organizer or no attendee the server schedules.
         """
         if not event.organizer:
             return None
-        recipients: list[str] = ImipBuilder._recipients(event)
+        recipients: list[str] = ImipBuilder._recipients(event, exclude_emails)
         if not recipients:
             return None
         ical = _events_serializer.build_imip([event.without_schedule_agent()], "CANCEL")
@@ -128,7 +137,9 @@ class ImipBuilder:
         )
 
     @staticmethod
-    def build_removal_cancels(components: list[tuple[CalEvent, CalEvent]]) -> list[ImipMessage]:
+    def build_removal_cancels(
+        components: list[tuple[CalEvent, CalEvent]], exclude_emails: Iterable[str] | None = None
+    ) -> list[ImipMessage]:
         """Build the METHOD:CANCEL of the attendees the organizer took off components, the ones the server schedules
         (RFC 6638 section 3.2.1.2, RFC 5546 section 3.2.5): each one gets a single message with the components it was
         taken off, each written listing the attendees taken off it without STATUS (see CalEventsRemovalSerializerIcal),
@@ -136,6 +147,8 @@ class ImipBuilder:
 
         :param components: Each component before the writing with the one its organizer wrote: (stored, written)
         :type components: list[tuple[CalEvent, CalEvent]]
+        :param exclude_emails: Addresses never sent the message, as the resources (see build_request)
+        :type exclude_emails: Iterable[str] | None
         :return: One message per set of components taken off, none when no attendee was taken off
         :rtype: list[ImipMessage]
         """
@@ -147,7 +160,7 @@ class ImipBuilder:
                 taken.append((dataclasses.replace(written, attendees=removed), written.organizer.email))
         taken_off: dict[str, list[int]] = {}
         for index, (event, _) in enumerate(taken):
-            for recipient in ImipBuilder._recipients(event):
+            for recipient in ImipBuilder._recipients(event, exclude_emails):
                 taken_off.setdefault(recipient, []).append(index)
         recipients_of: dict[tuple[int, ...], list[str]] = {}
         for recipient, indexes in taken_off.items():
@@ -348,12 +361,15 @@ class ImipBuilder:
         )
 
     @staticmethod
-    def _recipients(event: CalEvent) -> list[str]:
+    def _recipients(event: CalEvent, exclude_emails: Iterable[str] | None = None) -> list[str]:
         """Return the addresses of the attendees the server schedules, but the organizer, who some clients list
-        among the attendees."""
+        among the attendees, and the addresses excluded (compared without case)."""
         organizer: str | None = event.organizer.email if event.organizer else None
+        excluded: set[str] = {email.lower() for email in exclude_emails or ()}
         return [
             attendee.email
             for attendee in event.attendees
-            if attendee.schedule_agent == ScheduleAgent.SERVER and attendee.email != organizer
+            if attendee.schedule_agent == ScheduleAgent.SERVER
+            and attendee.email != organizer
+            and attendee.email.lower() not in excluded
         ]

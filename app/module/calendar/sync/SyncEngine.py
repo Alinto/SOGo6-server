@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
-from app.module.calendar.CalendarConst import MAX_ICS_EVENTS, SYNC_LOCK_TTL_SECONDS
+from app.manager.cache.RedisLock import redis_lock
+from app.module.calendar.CalendarConst import MAX_ICS_EVENTS, SYNC_LOCK_KEY_PREFIX, SYNC_LOCK_TTL_SECONDS
 from app.module.calendar.model.CalEventSyncMeta import CalEventSyncMeta
 from app.module.calendar.model.CalSyncResult import CalSyncResult
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
@@ -48,7 +49,7 @@ class SyncEngine:
     def sync(self, calendar: CalCalendar) -> CalSyncResult:
         """Run a full sync for an ICS calendar.
 
-        Acquires a Redis lock to prevent concurrent syncs on the same calendar.
+        Holds the sync lock of the calendar: a sync already running gives ERROR_CALENDAR_SYNC_RUNNING.
         """
         if calendar.source_type != CalendarSourceType.ICS:
             raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
@@ -57,11 +58,12 @@ class SyncEngine:
         if not url:
             raise RequestException(error=err.ERROR_CALENDAR_ICS_FETCH_FAILED)
 
-        lock_key: str = f"sync_lock:{calendar.key}"
-        lock_token: str = generate_uuid()
-        if not self._cache.set(lock_key, lock_token, ttl=SYNC_LOCK_TTL_SECONDS, nx=True):
-            raise RequestException(error=err.ERROR_CALENDAR_NOT_SUPPORTED)
+        with redis_lock(f"{SYNC_LOCK_KEY_PREFIX}{calendar.key}", ttl=SYNC_LOCK_TTL_SECONDS, wait=0,
+                        error=err.ERROR_CALENDAR_SYNC_RUNNING, cache=self._cache):
+            return self._sync_locked(calendar, url)
 
+    def _sync_locked(self, calendar: CalCalendar, url: str) -> CalSyncResult:
+        """Fetch the feed and apply it, holding the sync lock of the calendar."""
         self._update_sync_status(calendar, CalendarSyncStatus.RUNNING)
         try:
             username: str | None = (calendar.sync_config or {}).get("username")
@@ -81,11 +83,6 @@ class SyncEngine:
             logger_calendar.exception("Unexpected sync error for calendar %s", calendar.key)
             self._update_sync_status(calendar, CalendarSyncStatus.FAILED, error="Unexpected sync error")
             raise
-        finally:
-            # Only release the lock if we still own it (compare-and-swap)
-            stored: str | None = cast("str | None", self._cache.get(lock_key, str))
-            if stored == lock_token:
-                self._cache.delete(lock_key)
 
     def apply_ics(
         self, calendar: CalCalendar, ics_text: str, *,

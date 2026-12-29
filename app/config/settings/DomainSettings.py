@@ -39,6 +39,11 @@ def validate_public_https_origin(value: str) -> None:
     ):
         raise ValidationError("Expected https://host[:port], without path")
 
+
+#: Default values of US_FIELD_KIND meaning "resource" (IETF calendar resource draft kinds, plus the Exchange/Zimbra "equipment").
+DEFAULT_RESOURCE_KINDS: tuple[str, ...] = ("location", "thing", "resource", "equipment")
+
+
 def check_ca_file(value: str, data_key: str) -> None:
     """
     Check that a *_CA_PATH setting, if set, is a readable file.
@@ -310,10 +315,13 @@ class UserSourceSettings(SogoSchema):
         "US_AUTO_SEARCH": ("US_IS_ADDRESSBOOK", True),
         "US_EXTRA_CONTACT_INFO": ("US_IS_ADDRESSBOOK", True),
         "US_HIDDEN_USER": ("US_IS_ADDRESSBOOK", True),
+        "US_HAS_RESOURCE": ("US_IS_ADDRESSBOOK", True),
 
         "US_RESOURCE_SEARCH": ("US_HAS_RESOURCE", True),
         "US_RESOURCE_MULTIBOOKING": ("US_HAS_RESOURCE", True),
         "US_RESOURCE_EXTRA_INFO": ("US_HAS_RESOURCE", True),
+        "US_RESOURCE_KINDS": ("US_HAS_RESOURCE", True),
+        "US_RESOURCE_DEFAULT_ACL": ("US_HAS_RESOURCE", True),
     }
     is_required = {"US_LDAP_HOSTNAME", "US_LDAP_BIND_DN", "US_LDAP_BIND_DN_PWD",
                    "US_LDAP_BASE_DN", "US_LDAP_ID",
@@ -408,7 +416,7 @@ class UserSourceSettings(SogoSchema):
     US_SIM_KEY_VALUE = fields.String()
 
 
-    US_FIELD_KIND = fields.String() #sqldap field where to check if a user is a resource or not
+    US_FIELD_KIND = fields.String() #sqldap field holding the kind of the entry (see US_RESOURCE_KINDS)
     US_MODULE_ACCESS = fields.Dict(fields.String(validate=validate.OneOf(('Calendar', 'Mail', 'Contact'))),
                                    fields.Dict(fields.String(), fields.String()))
                                    # Who may use a module (allow logic, as SOGo 5 ModulesConstraints). E.g. {"Calendar": {"ou": "employees"}}:
@@ -434,7 +442,14 @@ class UserSourceSettings(SogoSchema):
     US_UNIT_FIELD = fields.String() # Name of sqldap field. User with the same value will see themselves
 
     #Resource
-    US_HAS_RESOURCE = fields.Boolean(required=True) #Does this user source has resources
+    US_HAS_RESOURCE = fields.Boolean(load_default=False, dump_default=False) #Does this user source has resources. False: nothing about resources is checked
+    #Values of US_FIELD_KIND meaning "resource" (case insensitive). LDAP entries with objectClass calendarResource are resources too.
+    US_RESOURCE_KINDS = fields.List(fields.String(), load_default=lambda: list(DEFAULT_RESOURCE_KINDS),
+                                    dump_default=lambda: list(DEFAULT_RESOURCE_KINDS))
+    #Share level given to every user on the personal calendar of a resource, when this calendar is created (first booking).
+    #Seeing the calendar (any level but none) is what allows booking the resource. Changing it does not touch existing calendars.
+    US_RESOURCE_DEFAULT_ACL = fields.String(load_default="view-date-time", dump_default="view-date-time",
+                                            validate=validate.OneOf(("none", "view-date-time", "view-all")))
     US_RESOURCE_SEARCH = fields.List(fields.String()) #Array of sqldap field used for autocompletion/search of resource
     US_RESOURCE_MULTIBOOKING = fields.String() #sqldap field where to check how much time a resource can be booked simultaneously
     US_RESOURCE_EXTRA_INFO = fields.String() #TODO add moreflexibility and let the admin tell how it should be shwon? sqladp field to show when doing autocompletion (will be "cn <extra> mail")
@@ -447,6 +462,17 @@ class UserSourceSettings(SogoSchema):
         If ca path is provided, check this is a readable file.
         """
         check_ca_file(value, data_key)
+
+    @validates_schema
+    def validate_resource_addressbook(self, data: dict, **kwargs: Any) -> None:
+        """
+        Resources are found with the address book search and its visibility rules: a user source
+        can't have resources if it is not an address book.
+
+        :raises ValidationError: if US_HAS_RESOURCE is True and US_IS_ADDRESSBOOK is False
+        """
+        if data.get("US_HAS_RESOURCE", False) and not data.get("US_IS_ADDRESSBOOK", False):
+            raise ValidationError({"US_HAS_RESOURCE": ["US_HAS_RESOURCE needs US_IS_ADDRESSBOOK"]})
 
     @post_load
     def normalize_path(self, data: dict, **kwargs: Any) -> dict:
@@ -550,6 +576,8 @@ class UserSourceSettingsObj(SettingsObj):
     US_RESOURCE_SEARCH: list[str] = []
     US_RESOURCE_MULTIBOOKING: str = ""
     US_RESOURCE_EXTRA_INFO: str = ""
+    US_RESOURCE_KINDS: list[str] = list(DEFAULT_RESOURCE_KINDS)
+    US_RESOURCE_DEFAULT_ACL: str = "view-date-time"
 
     def get_user_source_settings(self, type_us:str) -> dict:
         """
@@ -614,7 +642,10 @@ class UserSourceSettingsObj(SettingsObj):
                 "db_sim_key_type": self.US_SIM_KEY_TYPE,
                 "db_sim_key_value": self.US_SIM_KEY_VALUE,
                 "db_filter": us_filter,
-                "db_search": self.US_SEARCH_FIELD
+                "db_search": self.US_SEARCH_FIELD,
+                # Fields read in the records: the cached table columns are checked against them
+                "db_extra_fields": [field for field in (self.US_FIELD_KIND, self.US_RESOURCE_MULTIBOOKING,
+                                                        self.US_RESOURCE_EXTRA_INFO) if field]
             }
         else:
             raise AggravatedException(err.ERROR_CONFIG_WRONG_US_SERVER.m, err.ERROR_CONFIG_WRONG_US_SERVER)

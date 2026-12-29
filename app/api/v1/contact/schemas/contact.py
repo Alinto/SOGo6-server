@@ -147,6 +147,17 @@ class SharedAddressBookQueryArgsSchema(Schema):
                                      "example": "doe"})
 
 
+class ResourceSearchQueryArgsSchema(Schema):
+    """Query string for GET /shared-addressbooks/resources: the search is required, as in the autocomplete, so a
+    request never reads every resource of the directory."""
+
+    search = fields.String(required=True,
+                           validate=[validate.Length(max=_SEARCH_MAX_LENGTH), validate_search],
+                           metadata={"description": "Case-insensitive substring matched against the US_RESOURCE_SEARCH fields "
+                                                    "of the resources (min 2 non-whitespace characters).",
+                                     "example": "room"})
+
+
 class ContactListDataSchema(Schema):
     """Data payload for the contact list response. The total count is in the X-Pagination header."""
 
@@ -167,6 +178,10 @@ class ContactResponseSchema(ApiBaseResponse):
     data = fields.Nested(ContactSchema, allow_none=True)
 
 
+#: Values of the ``type`` query parameter of the autocompletion endpoints
+AUTOCOMPLETE_TYPES: tuple[str, ...] = ("user", "resource")
+
+
 class ContactAutocompleteQueryArgsSchema(Schema):
     """Query string for the recipient autocompletion endpoint."""
 
@@ -174,6 +189,10 @@ class ContactAutocompleteQueryArgsSchema(Schema):
         "description": "Partial name or email typed by the user. Shorter than the domain minimum "
                        "autocompletion length returns an empty suggestion list.",
         "example": "john"})
+    type = fields.String(load_default=None, validate=validate.OneOf(AUTOCOMPLETE_TYPES), metadata={
+        "description": "Entries to suggest from the directory: 'user' the users only (no resources), 'resource' "
+                       "the resources only (rooms, equipment...: no personal contacts, no lists). Omitted: everything.",
+        "example": "user"})
 
 
 class SuggestionMemberSchema(Schema):
@@ -182,6 +201,15 @@ class SuggestionMemberSchema(Schema):
     contact_key = fields.String(allow_none=True)
     name        = fields.String(allow_none=True)
     email       = fields.String(allow_none=True)
+
+
+class SuggestionResourceSchema(Schema):
+    """Details of a resource suggestion, as GET /shared-addressbooks/resources gives them."""
+
+    description  = fields.String(metadata={"description": "US_RESOURCE_EXTRA_INFO, empty if not set."})
+    kind         = fields.String(metadata={"description": "US_FIELD_KIND, empty if not set."})
+    max_bookings = fields.Integer(metadata={"description": "0: no limit, N: at most N simultaneous bookings, "
+                                                          "-1: one at a time but it can be forced."})
 
 
 class ContactSuggestionSchema(Schema):
@@ -202,6 +230,8 @@ class ContactSuggestionSchema(Schema):
     members      = fields.List(fields.Nested(SuggestionMemberSchema), allow_none=True,
                                metadata={"description": "Resolved members of the list (lists only)."})
     address_book = fields.Nested(AddressBookRefSchema, allow_none=True)
+    resource     = fields.Nested(SuggestionResourceSchema, allow_none=True,
+                                 metadata={"description": "Resource details, with type=resource only."})
 
 
 class ContactAutocompleteDataSchema(Schema):

@@ -346,7 +346,12 @@ def check_password(password: str, encrypted_pwd: str, default_algo: str, sym_key
     Raises ValueError if `algo` is not one of the supported schemes.
     Returns False (rather than raising) if the stored hash is malformed
     or otherwise can't be parsed/verified.
+
+    An empty password, given or stored (NULL, "" or a bare "{SCHEME}"), never matches:
+    an account without a password in the user source is one nobody may log in with.
     """
+    if not password or not encrypted_pwd:
+        return False
     #Get algo
     if encrypted_pwd.startswith("{") and "}" in encrypted_pwd:
         split = encrypted_pwd.split("}", 1)
@@ -354,6 +359,8 @@ def check_password(password: str, encrypted_pwd: str, default_algo: str, sym_key
         encrypted_pwd = split[1]
     else:
         algo, is_hex = parse_pwd_algo(default_algo)
+    if not encrypted_pwd:
+        return False
 
     if algo == "md5" and encrypted_pwd.startswith("$1$"):
         # Dovecot's {MD5} is an alias of MD5-CRYPT ($1$...), the LDAP one a plain MD5 digest

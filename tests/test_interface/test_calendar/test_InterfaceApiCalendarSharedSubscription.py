@@ -136,13 +136,14 @@ def test_get_shared_calendar_users_paginates_sorted_by_username():
     assert [u["mail"] for u in users] == ["u2@example.com", "u3@example.com"]
 
 
-def test_get_shared_calendars_of_keeps_only_the_owner_calendars():
+def test_get_shared_calendars_of_asks_the_calendars_of_the_owner():
     inter = _build_interface()
     _with_owner_names(inter, {"alice@example.com": "Alice Liddell"})
     subscribed, offered = _cal("b"), _cal("a")
     subscribed.subscribed, offered.subscribed = True, False
-    inter.module.get_shared_calendars.return_value = [subscribed, _cal("other", owner="carol@example.com"), offered]
+    inter.module.get_shared_calendars.return_value = [subscribed, offered]
     calendars = _shared_of(inter, "Alice@Example.com")
+    inter.module.get_shared_calendars.assert_called_once_with(inter.user, "Alice@Example.com")
     assert [(c["key"], c["subscribed"], c["username"]) for c in calendars] == [
         ("a", False, "Alice Liddell"), ("b", True, "Alice Liddell"),
     ]
@@ -151,7 +152,7 @@ def test_get_shared_calendars_of_keeps_only_the_owner_calendars():
 def test_get_shared_calendars_of_unknown_owner_is_empty():
     inter = _build_interface()
     _with_owner_names(inter, {})
-    inter.module.get_shared_calendars.return_value = [_cal("a")]
+    inter.module.get_shared_calendars.return_value = []
     assert _shared_of(inter, "nobody@example.com") == []
 
 

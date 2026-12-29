@@ -366,6 +366,19 @@ def test_find_by_key_returns_event():
     assert result.uid == "evt@example.com"
 
 
+def test_find_calendar_key_of_a_live_event():
+    db = FakeDB()
+    db.select_result = [("cal-key-5",)]
+    assert RepositoryEvent(db).find_calendar_key("my-key") == "cal-key-5"
+    assert repr(db.last_select_condition) == (
+        "AndCondition(EqualCondition(key == 'my-key') AND EqualCondition(is_deleted == False))"
+    )
+
+
+def test_find_calendar_key_of_an_unknown_event():
+    assert RepositoryEvent(FakeDB()).find_calendar_key("missing") is None
+
+
 # ========== update ==========
 
 def test_update_persists_changed_fields():
@@ -594,3 +607,26 @@ def test_find_by_keys_by_batches():
     db.select_from_table = counted
     RepositoryEvent(db).find_by_keys("cal-k", [f"k{index}" for index in range(250)])
     assert len(queries) == 2
+
+
+def _conditions_of(condition: Condition) -> list[Condition]:
+    if isinstance(condition, (AndCondition, OrCondition)):
+        return [c for sub in condition.conditions for c in _conditions_of(sub)]
+    return [condition]
+
+
+@pytest.mark.parametrize("include_deleted", [True, False])
+def test_find_rows_for_admin(include_deleted):
+    event = _make_event(calendar_key="cal-key-1")
+    event.key = "k"
+    db = FakeDB()
+    row = list(_build_row(event))
+    row[_ALL_COLS_NAME.index("is_deleted")] = True
+    db.select_result = [tuple(row)]
+
+    rows = RepositoryEvent(db).find_rows_for_admin("cal-key-1", datetime(2026, 1, 1, tzinfo=_UTC),
+                                                   datetime(2026, 12, 31, tzinfo=_UTC), include_deleted)
+
+    assert [(e.uid, deleted) for e, deleted in rows] == [("evt@example.com", True)]
+    filters_deleted = any(getattr(c, "param_name", None) == "is_deleted" for c in _conditions_of(db.last_select_condition))
+    assert filters_deleted is not include_deleted

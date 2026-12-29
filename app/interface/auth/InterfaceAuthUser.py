@@ -12,6 +12,7 @@ from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
 from app.module.auth.ModuleAuth import ModuleAuth, build_ui_redirect_url
 from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.auth.mfa.ModuleMfa import ModuleMfa
+from app.interface.calendar.calendarResources import to_calendar_resource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.contact.ModuleContact import ModuleContact
 from app.module.mail.ModuleMail import ModuleMail
@@ -323,7 +324,11 @@ class InterfaceAuthUser:
                 uid, UserGeneralSettings.subparent.lower()
             )
             user_tz: str = raw_gen.get(UserGeneralSettings.subparent, {}).get("SOGO_U_TIMEZONE", "UTC")
-            personal_calendar: CalCalendar = self._module_calendar.create_personal_calendar(uid, tz=user_tz)
+            personal_calendar: CalCalendar = (
+                self._onboard_resource_calendar(user=user, user_domain_settings=user_domain_settings, user_tz=user_tz)
+                if user.user_class == cs.USER_CLASS_RES
+                else self._module_calendar.create_personal_calendar(uid, tz=user_tz)
+            )
             personal_addressbook: CardAddressBook = self._module_contact.create_personal_addressbook(uid)
             # Update the folders column with the personal calendar and addressbook keys
             if personal_calendar.key and personal_addressbook.key:
@@ -336,6 +341,30 @@ class InterfaceAuthUser:
         finally:
             if cache.get(lock_key, expected_type=str) == lock_token:
                 cache.delete(lock_key)
+
+    def _onboard_resource_calendar(self, user: User, user_domain_settings: dict, user_tz: str) -> CalCalendar:
+        """
+        Personal calendar of a resource logging in for the first time, created as on its first booking: flagged
+        as a resource calendar (its "anyone" share means the users who find it) and shared with its default ACL.
+        Created as a plain user calendar, nobody could see, and so book, the resource.
+
+        :param user: The resource logging in
+        :type user: User
+        :param user_domain_settings: Settings of its domain
+        :type user_domain_settings: dict
+        :param user_tz: Its timezone, used only if it cannot be found in the user sources
+        :type user_tz: str
+        :return: Its personal calendar
+        :rtype: CalCalendar
+        """
+        user_sources: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)
+        found = user_sources.find_resources_by_uid(user, [user.uid], apply_visibility=False).get(user.uid)
+        if found is None:
+            # Not readable here (a user source binding as the user...): flagged, its share is set by an administrator
+            logger_api.warning("Resource %s logging in not found in the user sources: calendar created without share", user.uid)
+            return self._module_calendar.create_personal_calendar(user.uid, tz=user_tz, is_resource=True)
+        calendar, _ = self._module_calendar.ensure_resource_calendar(to_calendar_resource(found))
+        return calendar
 
     @staticmethod
     def _wait_onboarding_end(cache: ClientRedis, lock_key: str, deadline: float) -> None:

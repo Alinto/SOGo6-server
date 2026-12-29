@@ -10,8 +10,10 @@ from app.config.settings.DomainSettings import (
     CalendarContactSettings, CalendarContactSettingsObj, MailSettings, MailSettingsObj,
 )
 from app.config.settings.UserSettings import UserCalendarGeneralSettings, UserGeneralSettings
+from app.interface.share.AnyoneChecker import AnyoneChecker
 from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.protocol.model.DavProps import DavProps
+from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.calendar.ModuleCalendar import ModuleCalendar
 from app.module.calendar.imip.ImipSender import ImipSender
 from app.module.calendar.model.CalendarUser import CalendarUser
@@ -64,6 +66,17 @@ class InterfaceDavCalendarBase:  # pylint: disable=too-many-instance-attributes
         """
         self.user: User = user
         self.module: ModuleCalendar = ModuleCalendar(process_setting, cache=cache)
+        # "anyone" shares apply to the user of the request when they can see the owner (checked per owner, cached)
+        self.module.set_anyone_scope(
+            AnyoneChecker(
+                process_setting,
+                user_domain_settings,
+                user,
+                ModuleUserSource.init_from_domain_settings(user_domain_settings),
+                "calendar",
+                cache,
+            ).scope()
+        )
         self._cache: ClientRedis = cache
         self._mail_outgoing: ModuleMailOutgoing = ModuleMailOutgoing(
             user, MailSettingsObj(user_domain_settings[MailSettings.subparent]), process_setting

@@ -108,3 +108,13 @@ def test_admin_sieve_scripts_passed_to_client():
     args = MailSettingsObj({"SOGO_D_SIEVE_HEADER": "keep;", "SOGO_D_SIEVE_FOOTER": "stop;"}) \
         .get_mail_filtering_settings_for_type("sieve")
     assert (args["admin_header"], args["admin_footer"]) == ("keep;", "stop;")
+
+
+def test_resources_need_an_address_book():
+    """Resources are found by the address book search: US_HAS_RESOURCE needs US_IS_ADDRESSBOOK"""
+    with pytest.raises(ValidationError) as e:
+        UserSourceSettings().load({**DB_SOURCE, "US_PWD_ALGO": "plain", "US_HAS_RESOURCE": True})
+    assert "US_HAS_RESOURCE" in e.value.messages
+    data = UserSourceSettings().load({**DB_SOURCE, "US_PWD_ALGO": "plain", "US_HAS_RESOURCE": True,
+                                      "US_IS_ADDRESSBOOK": True})
+    assert data["US_HAS_RESOURCE"] is True
