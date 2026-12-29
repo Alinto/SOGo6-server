@@ -9,7 +9,7 @@ from app.auth.User import User
 from app.config.settings.DomainSettings import (
     CalendarContactSettings, CalendarContactSettingsObj, MailSettings, MailSettingsObj,
 )
-from app.config.settings.UserSettings import UserCalendarGeneralSettings
+from app.config.settings.UserSettings import UserCalendarGeneralSettings, UserGeneralSettings
 from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.module.calendar.ModuleCalendar import ModuleCalendar
@@ -112,6 +112,11 @@ class InterfaceDavCalendarBase:  # pylint: disable=too-many-instance-attributes
                 "SOGO_U_DO_NOT_SEND_INVIT_FROM_DAV", False
             )
         return self._schedules
+
+    def _user_timezone(self, uid: str) -> str:
+        """Return the IANA time zone of a user (SOGO_U_TIMEZONE), UTC without it."""
+        general: dict = self._user_module.get_partial_user_preferences(uid, UserGeneralSettings.subparent.lower())
+        return general.get(UserGeneralSettings.subparent, {}).get("SOGO_U_TIMEZONE", "UTC")
 
     def _calendar_name(self, calendar: CalCalendar) -> str:
         """Return the name of a calendar in its path: the default name for the default calendar, its key otherwise. The

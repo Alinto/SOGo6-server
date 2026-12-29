@@ -82,6 +82,12 @@ class DavHandler(ABC):
         return etag.value
 
     @staticmethod
+    def _etag_if_any(resource: DavResource) -> str | None:
+        """Return the entity tag of a resource, None for a collection, which has none."""
+        etag: DavPropValue | None = resource.properties(names=frozenset({DAV_GETETAG})).get(DAV_GETETAG)
+        return etag.value if isinstance(etag, DavText) else None
+
+    @staticmethod
     def _schedule_tag(resource: DavResource) -> str | None:
         """Return the schedule tag of a scheduling object (RFC 6638 section 3.2.10), None for another resource."""
         schedule_tag: DavPropValue | None = resource.properties(names=frozenset({CALDAV_SCHEDULE_TAG})).get(

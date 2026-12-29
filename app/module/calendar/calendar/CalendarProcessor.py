@@ -203,35 +203,44 @@ class CalendarProcessor:
         return source.calendar
 
     def create_calendar(self, user: User, cal: CalCalendar) -> CalCalendar:
-        """Persist a new calendar. Generates key and ctag."""
+        """Persist a new calendar, under its key or a generated one, with a ctag of 0.
+
+        :raises RequestException: ERROR_CALENDAR_DUPLICATE for a key another calendar has
+        """
         cal.user_uid = user.uid
-        cal.key = generate_uuid()
+        cal.key = cal.key or generate_uuid()
         cal.ctag = 0
         source: CalendarSource = self._sources.get(cal)
         return source.save_calendar(cal)
 
     def update_calendar(self, user: User, key: str, calendar: CalCalendar) -> CalCalendar:
         """Persist an updated calendar, for a user who edits it: its owner (CalendarPermissions.can_edit_calendar). The
-        source lookup also enforces existence.
+        source lookup also enforces existence. The default calendar keeps its name.
 
-        :raises RequestException: ERROR_CALENDAR_ACCESS_DENIED for a calendar shared with the user
+        :raises RequestException: ERROR_CALENDAR_ACCESS_DENIED for a calendar shared with the user,
+            ERROR_CALENDAR_DEFAULT_NOT_RENAMABLE for another name of the default calendar
         """
         source: CalendarSource = self.get_calendar(user, key)
         self._acl.check_permission(source.calendar.permissions, CalendarPermissionAction.EDIT_CALENDAR)
+        if source.calendar.is_default and calendar.name != source.calendar.name:
+            raise RequestException(error=err.ERROR_CALENDAR_DEFAULT_NOT_RENAMABLE)
         source.update_calendar(calendar)
         return calendar
 
     def delete_calendar(self, user: User, key: str) -> list[str]:
-        """Delete a calendar and all its events (owner-only).
+        """Delete a calendar and all its events (owner-only), but the default calendar.
 
         A sharee, even holding can_erase_objects, may delete the calendar's events but never the
         calendar itself. Also cleans up any sogo6_acl rows granting other users access to this calendar.
 
         :return: the list of uids that had a share on this calendar (so the interface layer can
             clean up their folders.CALENDAR.SUBS entry too).
-        :raises RequestException: ERROR_CALENDAR_ACCESS_DENIED for a user the calendar is merely shared with
+        :raises RequestException: ERROR_CALENDAR_ACCESS_DENIED for a user the calendar is merely shared with,
+            ERROR_CALENDAR_DEFAULT_NOT_DELETABLE for the default calendar
         """
         source: CalendarSource = self.require_owned_calendar(user, key)
+        if source.calendar.is_default:
+            raise RequestException(error=err.ERROR_CALENDAR_DEFAULT_NOT_DELETABLE)
         source.delete_calendar()
         return self._acl.remove_all_shares(source.calendar)
 

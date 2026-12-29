@@ -49,6 +49,12 @@ DAV_PROPERTYUPDATE: str = "{DAV:}propertyupdate"
 DAV_SET: str = "{DAV:}set"
 DAV_REMOVE: str = "{DAV:}remove"
 
+# Elements of the body of a MKCALENDAR request and of an extended MKCOL request, whose set elements are the ones of a
+# PROPPATCH, and of the response to a refused extended MKCOL (RFC 4791 section 5.3.1, RFC 5689 sections 3 and 5.1).
+CALDAV_MKCALENDAR: str = "{urn:ietf:params:xml:ns:caldav}mkcalendar"
+DAV_MKCOL: str = "{DAV:}mkcol"
+DAV_MKCOL_RESPONSE: str = "{DAV:}mkcol-response"
+
 # Elements of a multistatus response (RFC 4918 section 14).
 DAV_MULTISTATUS: str = "{DAV:}multistatus"
 DAV_RESPONSE: str = "{DAV:}response"
@@ -196,6 +202,14 @@ CALDAV_VALID_ACTION: DavName = DavName(namespace=NS_CALDAV, name="valid-action")
 CALDAV_VALID_RID: DavName = DavName(namespace=NS_CALDAV, name="valid-rid")
 CALDAV_VALID_MANAGED_ID: DavName = DavName(namespace=NS_CALDAV, name="valid-managed-id")
 CALDAV_VALID_MANAGED_ID_PARAMETER: DavName = DavName(namespace=NS_CALDAV, name="valid-managed-id-parameter")
+
+# Conditions of the creation of a collection: a type the server creates (RFC 5689 section 3.1), at a URL where a
+# calendar or an address book can be created (RFC 4791 section 5.3.1, RFC 6352 section 6.3.2.1)
+DAV_VALID_RESOURCETYPE: DavName = DavName(namespace=NS_DAV, name="valid-resourcetype")
+CALDAV_CALENDAR_COLLECTION_LOCATION_OK: DavName = DavName(namespace=NS_CALDAV, name="calendar-collection-location-ok")
+CARDDAV_ADDRESSBOOK_COLLECTION_LOCATION_OK: DavName = DavName(
+    namespace=NS_CARDDAV, name="addressbook-collection-location-ok"
+)
 
 # Report of CalDAV and the iCalendar it answers for each resource, written as a property without being one: never
 # answered by a PROPFIND (RFC 4791 sections 7.9 and 9.6).

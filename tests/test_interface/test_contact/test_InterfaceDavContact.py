@@ -24,6 +24,8 @@ from app.manager.dav.protocol.model.DavText import DavText
 from app.module.contact.model.CardAddressBook import CardAddressBook
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardList import CardList
+from app.module.contact.model.enums.CardSourceType import CardSourceType
+from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 
@@ -111,6 +113,14 @@ class FakeModule:
     def update_addressbook(self, user, key, updates):
         self.written = ("update_addressbook", key, updates)
 
+    def create_addressbook(self, user, book):
+        self.written = ("create_addressbook", user.uid, book)
+        return book
+
+    def delete_addressbook(self, user, key):
+        self.written = ("delete_addressbook", key)
+        return ["<default>", "bob@example.org"]
+
     def get_list_for_export(self, user, addressbook_key, key):
         self.exports += 1
         card_list = next(c for c in self.lists if c.key == key)
@@ -124,6 +134,12 @@ class FakeUserModule:
 
     def update_folder_personal_settings(self, uid, resource, folder_id, settings, owner_key="SUBS"):
         self.renamed.append((uid, resource, folder_id, settings["name"], owner_key))
+
+    def add_folder_key(self, uid, folder_type, key):
+        self.folders_added = (uid, folder_type, key)
+
+    def remove_folder_key(self, uid, folder_type, key, owner_key="OWNER"):
+        self.folders_removed = (uid, folder_type, key, owner_key)
 
 
 ENTRIES = {
@@ -423,6 +439,68 @@ def test_properties_refused(props, refused):
     with pytest.raises(DavPropertyException) as exc_info:
         _interface().update_addressbook("ab-w", props)
     assert exc_info.value.refused == refused
+
+
+# ========== Tests for the creation and the deletion of the address books ==========
+
+
+def test_create_addressbook():
+    interface = _interface()
+    interface.create_addressbook(name="A1-B2", props=DavProps(values={DISPLAYNAME: DavText(value="Friends")}))
+    assert interface.module.written == (
+        "create_addressbook",
+        ALICE,
+        CardAddressBook(user_uid=ALICE, name="Friends", key="A1-B2", source_type=CardSourceType.LOCAL),
+    )
+    assert interface._user_module.folders_added == (ALICE, "ADDRESSBOOKS", "A1-B2")
+
+
+def test_create_addressbook_refused():
+    interface = _interface()
+    with pytest.raises(DavPropertyException):
+        interface.create_addressbook(name="A1-B2", props=DavProps(values={DISPLAYNAME: DavText(value=" ")}))
+    assert getattr(interface.module, "written", None) is None
+
+
+def test_create_addressbook_with_an_alias_refused():
+    """An account signed in with an alias stands for one address book: another one is not created through it."""
+    interface = _interface(alias="ab-w")
+    with pytest.raises(RequestException) as ex:
+        interface.create_addressbook(name="A1-B2", props=DavProps(values={}))
+    assert ex.value.error is err.ERROR_CONTACT_ACCESS_DENIED
+    assert getattr(interface.module, "written", None) is None
+
+
+def test_delete_addressbook():
+    interface = _interface()
+    interface.delete_addressbook(addressbook_name="ab-w")
+    assert interface.module.written == ("delete_addressbook", "ab-w")
+    assert interface._user_module.folders_removed == ("bob@example.org", "ADDRESSBOOKS", "ab-w", "SUBS")
+
+
+def test_delete_addressbook_shared_with_anyone_or_unknown_profile():
+    """The "anyone" pseudo-user has no folders, a user who never logged in no profile: the others still leave it."""
+    interface = _interface()
+    asked = []
+
+    def remove_folder_key(uid, folder_type, key, owner_key="OWNER"):
+        asked.append(uid)
+        if uid != "bob@example.org":
+            raise RequestException(error=err.ERROR_USER_PROFILE_NOT_FOUND)
+
+    shared_uids = [cs.ANYONE_TO_USER, "never-logged@example.org", "bob@example.org"]
+    interface.module.delete_addressbook = lambda user, key: shared_uids
+    interface._user_module.remove_folder_key = remove_folder_key
+    interface.delete_addressbook(addressbook_name="ab-w")
+    assert asked == ["never-logged@example.org", "bob@example.org"]
+
+
+def test_delete_directory_refused():
+    interface = _interface()
+    with pytest.raises(RequestException) as ex:
+        interface.delete_addressbook(addressbook_name="public")
+    assert ex.value.error is err.ERROR_CONTACT_ACCESS_DENIED
+    assert getattr(interface.module, "written", None) is None
 
 
 # ========== Tests for the directories ==========

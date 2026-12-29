@@ -72,18 +72,16 @@ DAV_COLLATIONS: tuple[DavCollation, ...] = (
 
 # Methods served by the DAV server, each one by its own handler.
 DAV_SERVED_METHODS: frozenset[str] = frozenset(
-    {"ACL", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
+    {"ACL", "DELETE", "GET", "HEAD", "MKCALENDAR", "MKCOL", "OPTIONS", "POST", "PROPFIND", "PROPPATCH", "PUT", "REPORT"}
 )
 
 # Methods of HTTP, WebDAV and its extensions that a DAV client may send, all routed to the dispatcher. One served on
-# no resource, as MKCALENDAR, is answered 405 with the methods of the resource of the path; a method missing here is
-# not recognized, answered 501 (RFC 9110 section 15.6.2).
+# no resource, as MOVE, is answered 405 with the methods of the resource of the path; a method missing here is not
+# recognized, answered 501 (RFC 9110 section 15.6.2).
 DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
     {
         "COPY",
         "LOCK",
-        "MKCALENDAR",
-        "MKCOL",
         "MOVE",
         "PATCH",
         "SEARCH",
@@ -92,10 +90,17 @@ DAV_RECOGNIZED_METHODS: frozenset[str] = DAV_SERVED_METHODS | frozenset(
 )
 
 # Methods served on a collection and on a calendar object, listed in the Allow header of OPTIONS and of a 405: a
-# collection has no content to GET or PUT and is not deleted. ACL is answered on every resource, always refused,
-# PROPPATCH as well, which every resource serves (RFC 4918 section 9.2), refusing the properties it does not write,
-# and REPORT with the reports of the resource.
+# collection has no content to GET or PUT, and only a calendar or an address book is deleted. ACL is answered on every
+# resource, always refused, PROPPATCH as well, which every resource serves (RFC 4918 section 9.2), refusing the
+# properties it does not write, and REPORT with the reports of the resource. MKCALENDAR and MKCOL create a resource at
+# a URL that has none: never listed, a resource answering them 405.
 DAV_COLLECTION_METHODS: frozenset[str] = frozenset({"ACL", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT"})
+# A calendar or an address book is also deleted, by its owner (RFC 4918 section 9.6).
+DAV_DELETABLE_COLLECTION_METHODS: frozenset[str] = DAV_COLLECTION_METHODS | frozenset({"DELETE"})
+# Name a client gives to the calendar or the address book it creates (MKCALENDAR, extended MKCOL), the last segment
+# of its URL, kept as its key: letters, digits and "-", as the UUID of the Apple clients and of DAVx5, at most the
+# length of a key. Never "_", which separates the owner of a collection shared with the user from its name.
+DAV_COLLECTION_KEY: re.Pattern[str] = re.compile(r"[A-Za-z0-9-]{1,64}")
 # The scheduling outbox also receives the busy time requests (RFC 6638 section 5).
 DAV_OUTBOX_METHODS: frozenset[str] = DAV_COLLECTION_METHODS | frozenset({"POST"})
 # A calendar object also receives the POST that adds, replaces or removes one of its files (RFC 8607 section 3.3).
@@ -128,6 +133,9 @@ DAV_ADDRESSBOOK_REPORTS: tuple[DavName, ...] = (
     CARDDAV_ADDRESSBOOK_MULTIGET,
     CARDDAV_ADDRESSBOOK_QUERY,
 ) + DAV_RESOURCE_REPORTS
+
+# Types of the XML body of a request (RFC 4918 section 8.2).
+DAV_XML_MEDIA_TYPES: frozenset[str] = frozenset({"application/xml", "text/xml"})
 
 # Content-Type of the XML bodies: multistatus and error responses.
 DAV_XML_CONTENT_TYPE: str = "application/xml; charset=utf-8"

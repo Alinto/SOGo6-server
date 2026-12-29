@@ -190,9 +190,12 @@ class AddressBookProcessor:
     def create_addressbook(
         self, user: User, book: CardAddressBook, user_sources: dict[str, UserSourceSettingsObj] | None = None,
     ) -> CardAddressBook:
-        """Persist a new address book. Generates key and ctag."""
+        """Persist a new address book, under its key or a generated one, with a ctag of 0.
+
+        :raises RequestException: ERROR_CONTACT_ADDRESSBOOK_DUPLICATE for a key another address book has
+        """
         book.user_uid = user.uid
-        book.key = generate_uuid()
+        book.key = book.key or generate_uuid()
         book.ctag = 0
         source: ContactSource = self._sources.get(book, user_sources)
         return source.save_addressbook(book)
@@ -200,9 +203,16 @@ class AddressBookProcessor:
     def update_addressbook(
         self, user: User, key: str, updates: dict, user_sources: dict[str, UserSourceSettingsObj] | None = None,
     ) -> CardAddressBook:
-        """Apply updates to an existing address book and persist it (owner-only, like deleting it)."""
+        """Apply updates to an existing address book and persist it (owner-only, like deleting it). The default
+        address book keeps its name.
+
+        :raises RequestException: ERROR_CONTACT_ACCESS_DENIED for a user the address book is merely shared with,
+            ERROR_CONTACT_DEFAULT_NOT_RENAMABLE for another name of the default address book
+        """
         source: ContactSource = self.require_owned_addressbook(user, key, user_sources)
         book: CardAddressBook = source.addressbook
+        if book.is_default and updates.get("name", book.name) != book.name:
+            raise RequestException(error=err.ERROR_CONTACT_DEFAULT_NOT_RENAMABLE)
         book.apply_update(updates)
         source.update_addressbook(book)
         return book
@@ -211,15 +221,20 @@ class AddressBookProcessor:
         self, user: User, key: str, hard_delete: bool = False,
         user_sources: dict[str, UserSourceSettingsObj] | None = None,
     ) -> list[str]:
-        """Delete an address book; its contacts are tombstoned and detached (soft) or removed (hard).
+        """Delete an address book, but the default one; its contacts are tombstoned and detached (soft) or removed
+        (hard).
 
         Owner-only: a sharee, even holding can_erase_objects, may delete the book's contacts and
         lists but never the book itself. Also cleans up any sogo6_acl rows granting other users access to this address book.
 
         :return: the list of uids that had a share on this address book (so the interface layer can
             clean up their folders.ADDRESSBOOKS.SUBS entry too).
+        :raises RequestException: ERROR_CONTACT_ACCESS_DENIED for a user the address book is merely shared with,
+            ERROR_CONTACT_DEFAULT_NOT_DELETABLE for the default address book
         """
         source: ContactSource = self.require_owned_addressbook(user, key, user_sources)
+        if source.addressbook.is_default:
+            raise RequestException(error=err.ERROR_CONTACT_DEFAULT_NOT_DELETABLE)
         source.delete_addressbook(hard_delete=hard_delete)
         return self._acl.remove_all_shares(source.addressbook)
 

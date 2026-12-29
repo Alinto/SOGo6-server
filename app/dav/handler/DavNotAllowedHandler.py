@@ -13,9 +13,9 @@ if TYPE_CHECKING:
 
 
 class DavNotAllowedHandler(DavHandler):
-    """Answer a known method served on no resource, as MKCALENDAR while the calendars are not created: 405 with the
-    methods served on the resource of the path, which this status requires (RFC 9110 section 15.5.6). The request
-    is authenticated first, like any other: the methods of a resource are not disclosed to an anonymous client."""
+    """Answer a known method served on no resource, as MOVE: 405 with the methods served on the resource of the path,
+    which this status requires (RFC 9110 section 15.5.6). The request is authenticated first, like any other: the
+    methods of a resource are not disclosed to an anonymous client."""
 
     def __init__(self, authenticator: DavAuthenticator) -> None:
         super().__init__(method="*", authenticator=authenticator)

@@ -23,6 +23,7 @@ from app.module.contact.format.vcard.VcardConst import VCARD_VERSION_3, VCARD_VE
 from app.module.contact.model.CardAddressBook import CardAddressBook
 from app.module.contact.model.CardContact import CardContact
 from app.module.contact.model.CardList import CardList
+from app.module.contact.model.enums.CardSourceType import CardSourceType
 from app.module.contact.serializer.AddressBookContentDeserializerVcard import AddressBookContentDeserializerVcard
 from app.module.contact.serializer.CardContactDeserializerDict import CardContactDeserializerDict
 from app.module.contact.serializer.CardContactSerializerVcard import CardContactSerializerVcard
@@ -32,10 +33,14 @@ from app.module.contact.serializer.CardListSerializerVcard import CardListSerial
 from app.module.contact.serializer.CardListSerializerVcard3 import CardListSerializerVcard3
 from app.module.contact.serializer.CardListSerializerVcard4 import CardListSerializerVcard4
 from app.module.user.ModuleUserProfile import ModuleUserProfile
+from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
+from app.utils.logger.logger import logger_dav
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.auth.User import User
     from app.config.settings.ProcessSetting import ProcessSetting
     from app.manager.cache.ClientRedis import ClientRedis
@@ -196,6 +201,37 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
                 settings={"name": updated.name},
                 owner_key="SUBS",
             )
+
+    def create_addressbook(self, name: str, props: DavProps) -> None:
+        """Create an address book of the user under a name, kept as its key, with the properties an extended MKCOL
+        sets, all of them or none (see ``addressbook_deserializer``): named as its key without them, added to the
+        folders of the user, as by the REST API (InterfaceApiContactAddressBook.create_addressbook). An account signed
+        in with an alias stands for that address book alone: none is created through it.
+
+        :raises RequestException: ERROR_CONTACT_ACCESS_DENIED for an account signed in with an alias,
+            ERROR_CONTACT_ADDRESSBOOK_DUPLICATE for a key another address book has, or the error of the creation
+        :raises DavPropertyException: naming each property refused, before anything is created
+        """
+        if self._addressbook_alias is not None:
+            raise RequestException(error=err.ERROR_CONTACT_ACCESS_DENIED)
+        book: CardAddressBook = self._addressbook_deserializer.deserialize_with_update(
+            CardAddressBook(user_uid=self.user.uid, name=name, key=name, source_type=CardSourceType.LOCAL), props
+        )
+        created: CardAddressBook = self.module.create_addressbook(user=self.user, book=book)
+        self._user_module.add_folder_key(uid=self.user.uid, folder_type="ADDRESSBOOKS", key=created.require_key)
+
+    def delete_addressbook(self, addressbook_name: str) -> None:
+        """Delete an address book of the user and its contacts and lists, the users it was shared with unsubscribed
+        from it, as by the REST API (InterfaceApiContactAddressBook.delete_addressbook). A directory is read only; the
+        contacts module refuses the default address book and an address book shared with the user.
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown address book, ERROR_CONTACT_ACCESS_DENIED
+            for a directory or an address book shared with the user, ERROR_CONTACT_DEFAULT_NOT_DELETABLE for the
+            default address book
+        """
+        key: str = self._writable_addressbook(addressbook_name).require_key
+        shared_uids: list[str] = self.module.delete_addressbook(user=self.user, key=key)
+        self._remove_folder_subs_keys(uids=shared_uids, key=key)
 
     def get_all_contacts(
         self, addressbook_name: str, object_names: list[str] | None = None, search: str | None = None
@@ -462,6 +498,20 @@ class InterfaceDavContact:  # pylint: disable=too-many-instance-attributes
         if self._is_directory(book):
             raise RequestException(error=err.ERROR_CONTACT_ACCESS_DENIED)
         return book
+
+    def _remove_folder_subs_keys(self, uids: Iterable[str], key: str) -> None:
+        """Unsubscribe the given users from an address book they lost access to (folders.ADDRESSBOOKS.SUBS).
+
+        Best-effort: the share is already gone, and a subscription without its share grants nothing.
+        The "anyone" pseudo-user has no folders, and a user who never logged in has no profile yet.
+        """
+        for uid in uids:
+            if uid == cs.ANYONE_TO_USER:
+                continue
+            try:
+                self._user_module.remove_folder_key(uid=uid, folder_type="ADDRESSBOOKS", key=key, owner_key="SUBS")
+            except RequestException as ex:
+                logger_dav.warning("Could not unsubscribe user %s from address book %s: %s", uid, key, ex)
 
     def _is_directory(self, book: CardAddressBook) -> bool:
         """Return whether an address book is a directory of the domain (see _listed_directories)."""

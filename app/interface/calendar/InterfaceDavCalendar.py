@@ -12,12 +12,15 @@ from urllib.parse import urlsplit
 
 from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
+from app.manager.dav.protocol.DavProtocolConst import CALDAV_SUPPORTED_CALENDAR_COMPONENT_SET
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.enums.DavComponent import DavComponent
 from app.module.calendar.CalendarConst import CALENDAR_EVENT_LOCK_PREFIX
+from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.CalOrganizer import CalOrganizer
 from app.module.calendar.model.CalendarUser import CalendarUser
 from app.module.calendar.model.enums.AttendeeStatus import AttendeeStatus
+from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.ComponentType import ComponentType
 from app.module.calendar.serializer.CalEventDeserializerIcal import CalEventDeserializerIcal
 from app.module.calendar.serializer.CalEventFileSerializerIcal import CalEventFileSerializerIcal
@@ -27,15 +30,18 @@ from app.module.calendar.serializer.CalEventsSerializerIcal import CalEventsSeri
 from app.module.calendar.serializer.CalObjectDeserializerIcal import CalObjectDeserializerIcal
 from app.module.calendar.serializer.CalObjectInstancesSerializerIcal import CalObjectInstancesSerializerIcal
 from app.module.calendar.serializer.CalObjectSerializerIcal import CalObjectSerializerIcal
+from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
+from app.utils.logger.logger import logger_dav
 from app.interface.calendar.InterfaceDavCalendarFreeBusy import InterfaceDavCalendarFreeBusy
 from app.interface.calendar.InterfaceDavCalendarEventFile import InterfaceDavCalendarEventFile
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
     from app.manager.dav.protocol.model.DavName import DavName
-    from app.module.calendar.model.CalCalendar import CalCalendar
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.CalEventFile import CalEventFile
     from app.module.calendar.imip.ImipMessage import ImipMessage
@@ -104,6 +110,45 @@ class InterfaceDavCalendar(InterfaceDavCalendarFreeBusy, InterfaceDavCalendarEve
                 settings={"name": updated.name},
                 owner_key="SUBS",
             )
+
+    def create_calendar(self, name: str, props: DavProps) -> None:
+        """Create a calendar of the user under a name, kept as its key, with the properties a MKCALENDAR or an extended
+        MKCOL sets, all of them or none (see ``calendar_deserializer``): named as its key and in the time zone of the
+        user without them, added to the folders of the user, as by the REST API
+        (InterfaceApiCalendarCalendar.create_calendar). The components it names are accepted without being kept: a
+        calendar holds events and tasks.
+
+        :raises RequestException: ERROR_CALENDAR_DUPLICATE for a key another calendar has, or the error of the creation
+        :raises DavPropertyException: naming each property refused, before anything is created
+        """
+        calendar: CalCalendar = CalCalendar(
+            user_uid=self.user.uid,
+            name=name,
+            key=name,
+            source_type=CalendarSourceType.LOCAL,
+            timezone=self._user_timezone(self.user.uid),
+        )
+        kept: DavProps = DavProps(
+            values={
+                prop: value for prop, value in props.values.items() if prop != CALDAV_SUPPORTED_CALENDAR_COMPONENT_SET
+            }
+        )
+        created: CalCalendar = self.module.create_calendar(
+            user=self.user, cal=self._calendar_deserializer.deserialize_with_update(calendar, kept)
+        )
+        self._user_module.add_folder_key(uid=self.user.uid, folder_type="CALENDAR", key=created.require_key)
+
+    def delete_calendar(self, calendar_name: str) -> None:
+        """Delete a calendar of the user and its objects, the users it was shared with unsubscribed from it, as by the
+        REST API (InterfaceApiCalendarCalendar.delete_calendar). The calendar module refuses the default calendar and
+        a calendar shared with the user.
+
+        :raises RequestException: ERROR_DAV_RESOURCE_NOT_FOUND for an unknown calendar, ERROR_CALENDAR_ACCESS_DENIED
+            for a calendar shared with the user, ERROR_CALENDAR_DEFAULT_NOT_DELETABLE for the default calendar
+        """
+        key: str = self._require_calendar(calendar_name).require_key
+        shared_uids: list[str] = self.module.delete_calendar(user=self.user, key=key)
+        self._remove_folder_subs_keys(uids=shared_uids, key=key)
 
     def get_all_events(self, calendar_name: str, object_names: list[str] | None = None) -> dict[str, DavProps]:
         """
@@ -614,6 +659,20 @@ class InterfaceDavCalendar(InterfaceDavCalendarFreeBusy, InterfaceDavCalendarEve
         )
         changed: CalCalendar = self._calendar_deserializer.deserialize_with_update(calendar, single)
         return replace(changed, name=calendar.name) != calendar
+
+    def _remove_folder_subs_keys(self, uids: Iterable[str], key: str) -> None:
+        """Unsubscribe the given users from a calendar they lost access to (folders.CALENDAR.SUBS).
+
+        Best-effort: the share is already gone, and a subscription without its share grants nothing.
+        The "anyone" pseudo-user has no folders, and a user who never logged in has no profile yet.
+        """
+        for uid in uids:
+            if uid == cs.ANYONE_TO_USER:
+                continue
+            try:
+                self._user_module.remove_folder_key(uid=uid, folder_type="CALENDAR", key=key, owner_key="SUBS")
+            except RequestException as ex:
+                logger_dav.warning("Could not unsubscribe user %s from calendar %s: %s", uid, key, ex)
 
     def _keep_found(self, calendar_name: str, events: list[CalEvent]) -> dict[str, DavProps]:
         """Keep the components of the events of a calendar read for the request, by name of their event, the master

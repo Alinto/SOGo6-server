@@ -287,6 +287,8 @@ ERROR_CALENDAR_EVENT_FILE_GONE               = E("S000638", "Event File No Longe
 ERROR_CALENDAR_EVENT_FILE_UNKNOWN            = E("S000639", "Event File Cited Is Unknown", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_PROPOSAL_BY_ORGANIZER         = E("S000642", "The Organizer Cannot Propose A New Time", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_NO_PROPOSAL                   = E("S000643", "No New Time Proposed By This Attendee", HTTPStatus.NOT_FOUND)
+ERROR_CALENDAR_DEFAULT_NOT_DELETABLE         = E("S000645", "The Default Calendar Cannot Be Deleted", HTTPStatus.FORBIDDEN)
+ERROR_CALENDAR_DEFAULT_NOT_RENAMABLE         = E("S000646", "The Default Calendar Cannot Be Renamed", HTTPStatus.FORBIDDEN)
 ERROR_CALENDAR_EXPORT_DISABLED               = E("S000632", "Calendar Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
 
 #the contacts
@@ -314,6 +316,8 @@ ERROR_CONTACT_SHARING_DISABLED               = E("S000720", "Address Book Sharin
 ERROR_CONTACT_CANNOT_SUBSCRIBE_OWN           = E("S000721", "Cannot Subscribe To Your Own Address Book", HTTPStatus.BAD_REQUEST)
 ERROR_CONTACT_FIELD_TOO_LONG                 = E("S000723", "Contact Field Longer Than It Can Be Stored", HTTPStatus.UNPROCESSABLE_ENTITY)
 ERROR_CONTACT_EXPORT_DISABLED                = E("S000722", "Address Book Export Is Disabled For This Domain", HTTPStatus.FORBIDDEN)
+ERROR_CONTACT_DEFAULT_NOT_DELETABLE          = E("S000724", "The Default Address Book Cannot Be Deleted", HTTPStatus.FORBIDDEN)
+ERROR_CONTACT_DEFAULT_NOT_RENAMABLE          = E("S000725", "The Default Address Book Cannot Be Renamed", HTTPStatus.FORBIDDEN)
 
 #AGENT / TASK
 ERROR_JOB_NOT_FOUND        = E("S000800", "Job Not Found", HTTPStatus.NOT_FOUND)
@@ -379,6 +383,10 @@ ERROR_DAV_ADDRESS_DATA_NOT_SUPPORTED = E("S001228", "Address Object Is Not Sent 
 ERROR_DAV_ADDRESS_DATA_INVALID    = E("S001229", "Address Object Is Not One Valid vCard", HTTPStatus.FORBIDDEN)
 ERROR_DAV_ADDRESS_OBJECT_TOO_LARGE = E("S001230", "Address Object Larger Than The Maximum Size", HTTPStatus.FORBIDDEN)
 ERROR_DAV_REQUEST_TOO_LARGE       = E("S001231", "Request Names Too Many Resources Or Properties", HTTPStatus.FORBIDDEN)
+ERROR_DAV_RESOURCETYPE_INVALID    = E("S001238", "Type Of The Collection To Create Not Supported", HTTPStatus.FORBIDDEN)
+ERROR_DAV_CALENDAR_LOCATION_INVALID = E("S001239", "No Calendar Can Be Created At This URL", HTTPStatus.FORBIDDEN)
+ERROR_DAV_ADDRESSBOOK_LOCATION_INVALID = E("S001240", "No Address Book Can Be Created At This URL", HTTPStatus.FORBIDDEN)
+ERROR_DAV_BODY_NOT_XML            = E("S001241", "Body Of The Request Not Sent As XML", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
 
 #MAIL CRYPTO (S/MIME and OpenPGP)
 ERROR_CRYPTO_DISABLED              = E("S001600", "This Mail Encryption Protocol Is Disabled For This Domain", HTTPStatus.FORBIDDEN)

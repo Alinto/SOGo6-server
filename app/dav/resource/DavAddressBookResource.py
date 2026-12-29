@@ -2,16 +2,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.dav.DavCardFilter import DavCardFilter
-from app.dav.DavConst import DAV_ADDRESSBOOK_REPORTS
+from app.dav.DavConst import DAV_ADDRESSBOOK_REPORTS, DAV_DELETABLE_COLLECTION_METHODS
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavAddressObjectResource import DavAddressObjectResource
 from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
+from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (
     CARDDAV_ADDRESSBOOK,
     DAV_BIND,
     DAV_COLLECTION,
     DAV_CURRENT_USER_PRIVILEGE_SET,
+    DAV_DISPLAYNAME,
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
     DAV_UNBIND,
@@ -153,7 +155,7 @@ class DavAddressBookResource(DavResource):
 
         :raises DavPrivilegeException: for a user not granted DAV:write-properties, or refused by the contacts module,
             naming this privilege on the address book (RFC 3744 section 7.1.1)
-        :raises DavPropertyException: naming each property refused
+        :raises DavPropertyException: naming each property refused, the name of the default one among them
         """
         privileges: DavPropValue | None = self._properties.values.get(DAV_CURRENT_USER_PRIVILEGE_SET)
         if not isinstance(privileges, DavPrivilegeSet) or DAV_WRITE_PROPERTIES not in privileges.privileges:
@@ -166,10 +168,35 @@ class DavAddressBookResource(DavResource):
         try:
             self._contact_interface.update_addressbook(addressbook_name=self._name, props=present)
         except RequestException as ex:
+            if ex.error is err.ERROR_CONTACT_DEFAULT_NOT_RENAMABLE:
+                # The default one keeps its name: the property alone is refused (RFC 4918 section 9.2)
+                raise DavPropertyException(refused={DAV_DISPLAYNAME: ex.error}) from ex
             if ex.error is not err.ERROR_CONTACT_ACCESS_DENIED:
                 raise
             raise DavPrivilegeException(
                 error=ex.error, href=DavHref(path=self.path), privilege=DAV_WRITE_PROPERTIES
+            ) from ex
+
+    def methods(self) -> frozenset[str]:
+        """Return the methods of a collection, and DELETE: an address book is deleted by its owner."""
+        return DAV_DELETABLE_COLLECTION_METHODS
+
+    def delete(self, reply: bool = True) -> None:
+        """Delete the address book, its contacts and its lists (see InterfaceDavContact.delete_addressbook): the
+        default address book is refused by the contacts module. ``reply`` is for a calendar object.
+
+        :raises RequestException: ERROR_CONTACT_DEFAULT_NOT_DELETABLE for the default address book, or the error of the
+            deletion
+        :raises DavPrivilegeException: for a directory or an address book shared with the user, naming DAV:unbind on
+            the home of its address books (RFC 3744 section 7.1.1)
+        """
+        try:
+            self._contact_interface.delete_addressbook(addressbook_name=self._name)
+        except RequestException as ex:
+            if ex.error is not err.ERROR_CONTACT_ACCESS_DENIED:
+                raise
+            raise DavPrivilegeException(
+                error=ex.error, href=DavHref(path=DavPath.addressbook_home(self._account)), privilege=DAV_UNBIND
             ) from ex
 
     def _address_object(self, object_name: str, properties: DavProps) -> DavAddressObjectResource:

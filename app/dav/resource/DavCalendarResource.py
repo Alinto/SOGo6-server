@@ -1,11 +1,12 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
-from app.dav.DavConst import DAV_CALENDAR_REPORTS, DAV_MAX_ATTACHMENT_SIZE
+from app.dav.DavConst import DAV_CALENDAR_REPORTS, DAV_DELETABLE_COLLECTION_METHODS, DAV_MAX_ATTACHMENT_SIZE
 from app.dav.DavPath import DavPath
 from app.dav.resource.DavCalendarObjectResource import DavCalendarObjectResource
 from app.dav.resource.DavResource import DavResource
 from app.manager.dav.protocol.DavPrivilegeException import DavPrivilegeException
+from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (
     CALDAV_CALENDAR,
     CALDAV_MAX_ATTACHMENT_SIZE,
@@ -14,6 +15,7 @@ from app.manager.dav.protocol.DavProtocolConst import (
     DAV_BIND,
     DAV_COLLECTION,
     DAV_CURRENT_USER_PRIVILEGE_SET,
+    DAV_DISPLAYNAME,
     DAV_READ,
     DAV_SUPPORTED_PRIVILEGE_SET,
     DAV_UNBIND,
@@ -159,7 +161,7 @@ class DavCalendarResource(DavResource):
 
         :raises DavPrivilegeException: for a user not granted DAV:write-properties, or refused by the calendar module,
             naming this privilege on the calendar (RFC 3744 section 7.1.1)
-        :raises DavPropertyException: naming each property refused
+        :raises DavPropertyException: naming each property refused, the name of the default one among them
         """
         privileges: DavPropValue | None = self._properties.values.get(DAV_CURRENT_USER_PRIVILEGE_SET)
         if not isinstance(privileges, DavPrivilegeSet) or DAV_WRITE_PROPERTIES not in privileges.privileges:
@@ -172,10 +174,35 @@ class DavCalendarResource(DavResource):
         try:
             self._calendar_interface.update_calendar(calendar_name=self._name, props=present)
         except RequestException as ex:
+            if ex.error is err.ERROR_CALENDAR_DEFAULT_NOT_RENAMABLE:
+                # The default one keeps its name: the property alone is refused (RFC 4918 section 9.2)
+                raise DavPropertyException(refused={DAV_DISPLAYNAME: ex.error}) from ex
             if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
                 raise
             raise DavPrivilegeException(
                 error=ex.error, href=DavHref(path=self.path), privilege=DAV_WRITE_PROPERTIES
+            ) from ex
+
+    def methods(self) -> frozenset[str]:
+        """Return the methods of a collection, and DELETE: a calendar is deleted by its owner."""
+        return DAV_DELETABLE_COLLECTION_METHODS
+
+    def delete(self, reply: bool = True) -> None:
+        """Delete the calendar and its objects (see InterfaceDavCalendar.delete_calendar): the default calendar is
+        refused by the calendar module. ``reply`` is for a calendar object: deleting a calendar sends no message.
+
+        :raises RequestException: ERROR_CALENDAR_DEFAULT_NOT_DELETABLE for the default calendar, or the error of the
+            deletion
+        :raises DavPrivilegeException: for a calendar shared with the user, naming DAV:unbind on the home of its
+            calendars (RFC 3744 section 7.1.1)
+        """
+        try:
+            self._calendar_interface.delete_calendar(calendar_name=self._name)
+        except RequestException as ex:
+            if ex.error is not err.ERROR_CALENDAR_ACCESS_DENIED:
+                raise
+            raise DavPrivilegeException(
+                error=ex.error, href=DavHref(path=DavPath.calendar_home(self._account)), privilege=DAV_UNBIND
             ) from ex
 
     def free_busy_ics(self, start: datetime | None, end: datetime | None, objects: bool) -> str:

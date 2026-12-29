@@ -16,6 +16,7 @@ from app.interface.calendar.InterfaceDavCalendarThunderbird import InterfaceDavC
 from app.manager.cache.CacheLock import CacheLock
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.model.CalendarFilter import CalendarFilter
+from app.manager.dav.protocol.model.DavComponentSet import DavComponentSet
 from app.manager.dav.protocol.model.DavName import DavName
 from app.manager.dav.protocol.model.DavProps import DavProps
 from app.manager.dav.protocol.model.DavText import DavText
@@ -42,6 +43,7 @@ from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.FreeBusyType import FreeBusyType
 from app.module.calendar.model.enums.RecurrenceFrequency import RecurrenceFrequency
 from app.module.calendar.serializer.CalCalendarTimezoneSerializerIcal import CalCalendarTimezoneSerializerIcal
+from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import BugException, RequestException
 from tests.test_calendar.fake_sources import FakeSources
@@ -228,6 +230,14 @@ class FakeModuleCalendar:
         self.written.append(("update calendar", user, key, calendar))
         return calendar
 
+    def create_calendar(self, user, cal):
+        self.written.append(("create calendar", user, cal))
+        return cal
+
+    def delete_calendar(self, user, key):
+        self.written.append(("delete calendar", user, key))
+        return ["<default>", "bob@example.org"]
+
     def _read(self, listing, component_type, calendar_user, calendar_key, start, end, expand, object_names):
         self.reads.append((listing, component_type, calendar_user, calendar_key, start, end, expand, object_names))
         events = [
@@ -287,6 +297,12 @@ class FakeUserProfile:
 
     def get_partial_user_preferences(self, uid, part):
         return {part.upper(): self.calendar_preferences}
+
+    def add_folder_key(self, uid, folder_type, key):
+        self.folders_added = (uid, folder_type, key)
+
+    def remove_folder_key(self, uid, folder_type, key, owner_key="OWNER"):
+        self.folders_removed = (uid, folder_type, key, owner_key)
 
 
 class ModuleEvents(FakeSources):
@@ -409,6 +425,69 @@ def test_update_calendar_refused(interface):
 def test_update_unknown_calendar(interface):
     with pytest.raises(RequestException) as ex:
         interface.update_calendar(calendar_name="unknown", props=DavProps(values={DISPLAYNAME: DavText(value="Mine")}))
+    assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
+    assert not interface.module.written
+
+
+# ========== Tests for create_calendar ==========
+
+
+def test_create_calendar(interface):
+    interface._user_module.calendar_preferences = {"SOGO_U_TIMEZONE": "Europe/Paris"}
+    components = DavName(namespace="urn:ietf:params:xml:ns:caldav", name="supported-calendar-component-set")
+    interface.create_calendar(
+        name="A1-B2",
+        props=DavProps(
+            values={
+                DISPLAYNAME: DavText(value="Work"),
+                components: DavComponentSet(components=(DavComponent.VTODO,)),
+            }
+        ),
+    )
+    new = CalCalendar(
+        user_uid=USER.uid, name="A1-B2", key="A1-B2", source_type=CalendarSourceType.LOCAL, timezone="Europe/Paris"
+    )
+    # The components are accepted without being kept: a calendar holds events and tasks
+    assert interface._calendar_deserializer.updates == [(new, DavProps(values={DISPLAYNAME: DavText(value="Work")}))]
+    assert interface.module.written == [("create calendar", USER, replace(new, name="Work"))]
+    assert interface._user_module.folders_added == (USER.uid, "CALENDAR", "A1-B2")
+
+
+def test_create_calendar_refused(interface):
+    interface._calendar_deserializer.refused = {DISPLAYNAME: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
+    with pytest.raises(DavPropertyException):
+        interface.create_calendar(name="A1-B2", props=DavProps(values={DISPLAYNAME: DavText(value="")}))
+    assert not interface.module.written
+
+
+# ========== Tests for delete_calendar ==========
+
+
+def test_delete_calendar(interface):
+    interface.delete_calendar(calendar_name="k-ics")
+    assert interface.module.written == [("delete calendar", USER, "k-ics")]
+    assert interface._user_module.folders_removed == ("bob@example.org", "CALENDAR", "k-ics", "SUBS")
+
+
+def test_delete_calendar_shared_with_anyone_or_unknown_profile(interface):
+    """The "anyone" pseudo-user has no folders, a user who never logged in no profile: the others still leave it."""
+    asked = []
+
+    def remove_folder_key(uid, folder_type, key, owner_key="OWNER"):
+        asked.append(uid)
+        if uid != "bob@example.org":
+            raise RequestException(error=err.ERROR_USER_PROFILE_NOT_FOUND)
+
+    shared_uids = [cs.ANYONE_TO_USER, "never-logged@example.org", "bob@example.org"]
+    interface.module.delete_calendar = lambda user, key: shared_uids
+    interface._user_module.remove_folder_key = remove_folder_key
+    interface.delete_calendar(calendar_name="k-ics")
+    assert asked == ["never-logged@example.org", "bob@example.org"]
+
+
+def test_delete_unknown_calendar(interface):
+    with pytest.raises(RequestException) as ex:
+        interface.delete_calendar(calendar_name="unknown")
     assert ex.value.error is err.ERROR_DAV_RESOURCE_NOT_FOUND
     assert not interface.module.written
 

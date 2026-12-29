@@ -501,7 +501,7 @@ def test_calendar():
     }
     assert not calendar.children()
     assert calendar.content() is None
-    assert calendar.methods() == frozenset({"ACL", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT"})
+    assert calendar.methods() == frozenset({"ACL", "DELETE", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT"})
 
 
 def test_calendar_free_busy():
@@ -643,10 +643,10 @@ def test_calendar_object_deleted():
 
 
 def test_collection_never_deleted():
-    calendar = DavCalendarResource(account=ACCOUNT, name="personal", properties=DavProps(), calendar_interface=None)
-    assert "DELETE" not in calendar.methods()
+    home = DavCalendarHomeResource(account=ACCOUNT, calendar_interface=FakeCalendarInterface())
+    assert "DELETE" not in home.methods()
     with pytest.raises(BugException):
-        calendar.delete()
+        home.delete()
 
 
 def test_home_matches_nothing():

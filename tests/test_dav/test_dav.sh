@@ -99,6 +99,9 @@ TEST COVERAGE:
   C   Address books (CardDAV): discovery, a contact of Apple Contacts written and read in vCard 3.0 and 4.0 with its
       groups and labels, kept by the web interface, groups, refused writes, search, properties, shared address books,
       directories, the clients of Apple (single address book of macOS, alias), deletion
+  K   Calendars and address books created, renamed and deleted by a client (MKCALENDAR, extended MKCOL, PROPPATCH,
+      DELETE): read over DAV and REST, refused creations, the default calendar and address book neither deleted nor
+      renamed, the ones shared with the user not deleted
 EOF
     exit 0
 }
@@ -652,20 +655,22 @@ for path in /dav/ "$PRINCIPAL" "$HOME_PATH"; do
 done
 CODE=$(dav OPTIONS "$CAL_PATH")
 check_code "OPTIONS of a calendar" "$CODE" "200"
-check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL OPTIONS PROPFIND PROPPATCH REPORT "
+check_equal "Allow" "$(header Allow | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')" "ACL DELETE OPTIONS PROPFIND PROPPATCH REPORT "
 check_equal "DAV" "$(header DAV)" "1, calendar-access, addressbook, calendar-auto-schedule, calendar-managed-attachments, calendar-managed-attachments-no-recurrence"
 
 step "7. Methods - refused and unknown"
-info "PUT and DELETE write a calendar object only, PROPPATCH the properties of a resource: the other writing methods, and PUT and DELETE of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501. A resource refuses with 403 each property it does not write, and the others with 424: nothing is written (RFC 4918 section 9.2). Removing a property it does not have is not an error."
+info "PUT writes a calendar object only, DELETE deletes an object, a calendar or an address book (section K), MKCALENDAR creates a calendar at a URL that has none, PROPPATCH writes the properties of a resource: the other writing methods, and PUT and MKCALENDAR of a calendar, are answered 405 with Allow, ACL 403, an unknown one 501. A resource refuses with 403 each property it does not write, and the others with 424: nothing is written (RFC 4918 section 9.2). Removing a property it does not have is not an error."
 
 for method in PUT DELETE MKCALENDAR MOVE COPY POST; do
-    if [ "$method" != "PUT" ]; then
+    if [ "$method" != "PUT" ] && [ "$method" != "MKCALENDAR" ]; then
         CODE=$(dav "$method" "${CAL_PATH}new.ics" -d "")
         check_code "$method of an unknown object" "$CODE" "404"
     fi
-    CODE=$(dav "$method" "$CAL_PATH" -d "")
-    check_code "$method of a calendar" "$CODE" "405"
-    check_contains "Allow" "$(header Allow)" "PROPFIND"
+    if [ "$method" != "DELETE" ]; then
+        CODE=$(dav "$method" "$CAL_PATH" -d "")
+        check_code "$method of a calendar" "$CODE" "405"
+        check_contains "Allow" "$(header Allow)" "PROPFIND"
+    fi
 done
 PROPPATCH_BODY="<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Mine</D:displayname></D:prop></D:set><D:remove><D:prop><IC:calendar-order/></D:prop></D:remove></D:propertyupdate>"
 CODE=$(dav PROPPATCH "${CAL_PATH}new.ics" -d "$PROPPATCH_BODY")
@@ -4436,6 +4441,214 @@ CODE=$(dav GET "$CARD")
 check_code "GET of the contact deleted" "$CODE" "404"
 CODE=$(req -X DELETE "$BASE/addressbooks/$CARD_BOOK_KEY" -H "$H_AUTH")
 check_code "DELETE of the address book over REST" "$CODE" "200"
+
+
+# -- K. CALENDARS AND ADDRESS BOOKS CREATED, RENAMED, DELETED BY A CLIENT -------
+
+# Name a client gives to the collection it creates, the last segment of its URL: a UUID, upper-case as Apple Calendar
+# writes it, lower-case as DAVx5 does.
+new_key() { python3 -c 'import uuid; print(uuid.uuid4())'; }
+MKCOL_BOOK="<D:resourcetype><D:collection/><CR:addressbook/></D:resourcetype>"
+
+step "K1. Collections - a calendar created by Apple Calendar"
+info "MKCALENDAR creates a calendar under the name of its URL, kept as its key, with the properties of its body, read over DAV and REST: the components it names are accepted without being kept, a calendar holding events and tasks. It holds objects, is renamed by PROPPATCH, then deleted with them. A MKCALENDAR without body names the calendar as its key; an extended MKCOL creates one as well."
+
+K_CAL_KEY=$(new_key | tr 'a-z' 'A-Z')
+K_CAL="${HOME_PATH}${K_CAL_KEY}/"
+CODE=$(dav MKCALENDAR "$K_CAL" -H "Content-Type: application/xml" -A "macOS/15.1 (24B83) CalendarAgent/1000" --data-binary "<C:mkcalendar $XMLNS><D:set><D:prop><D:displayname>DAV calendar $RUN</D:displayname><IC:calendar-color>#63DA38FF</IC:calendar-color><IC:calendar-order>7</IC:calendar-order><C:supported-calendar-component-set><C:comp name=\"VEVENT\"/></C:supported-calendar-component-set><C:calendar-timezone>$NEW_YORK</C:calendar-timezone></D:prop></D:set></C:mkcalendar>")
+check_code "MKCALENDAR of Apple Calendar" "$CODE" "201"
+check_equal "Cache-Control" "$(header Cache-Control)" "no-cache"
+CODE=$(propfind "$HOME_PATH" 1 D:displayname)
+check_contains "listed in the home" "$(hrefs)" "$K_CAL"
+CODE=$(propfind "$K_CAL" 0 D:resourcetype D:displayname IC:calendar-color C:calendar-timezone C:supported-calendar-component-set)
+check_code "PROPFIND of the calendar created" "$CODE" "207"
+check_contains "resourcetype" "$(prop_names "$K_CAL" resourcetype)" "C:calendar"
+check_equal "displayname" "$(prop "$K_CAL" displayname)" "DAV calendar $RUN"
+check_equal "calendar-color" "$(prop "$K_CAL" calendar-color)" "#63DA38"
+check_contains "calendar-timezone" "$(prop "$K_CAL" calendar-timezone)" "TZID:America/New_York"
+check_contains "events and tasks, the components named not kept" "$(xpath "//*[local-name()='supported-calendar-component-set']")" 'name="VTODO"'
+CODE=$(req "$BASE/calendars/$K_CAL_KEY" -H "$H_AUTH")
+check_code "GET /calendars of the calendar created over DAV" "$CODE" "200"
+check_equal "name over REST" "$(extract '.data.name')" "DAV calendar $RUN"
+check_equal "time zone over REST" "$(extract '.data.timezone')" "America/New_York"
+CODE=$(dav MKCALENDAR "$K_CAL" -d "")
+check_code "MKCALENDAR of a calendar that exists" "$CODE" "405"
+check_contains "Allow" "$(header Allow)" "DELETE"
+CODE=$(put "${K_CAL}k-$RUN.ics" "BEGIN:VEVENT
+UID:k-$RUN
+DTSTAMP:20380401T000000Z
+DTSTART:20380401T080000Z
+DTEND:20380401T090000Z
+SUMMARY:In a calendar of a client
+END:VEVENT" -H "If-None-Match: *")
+check_code "PUT of an event in the calendar created" "$CODE" "201"
+CODE=$(dav PROPPATCH "$K_CAL" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>DAV calendar renamed</D:displayname></D:prop></D:set></D:propertyupdate>")
+check_contains "renamed" "$(prop_status "$K_CAL" displayname)" "200"
+CODE=$(req "$BASE/calendars/$K_CAL_KEY" -H "$H_AUTH")
+check_equal "new name over REST" "$(extract '.data.name')" "DAV calendar renamed"
+K_BARE_KEY=$(new_key)
+CODE=$(dav MKCALENDAR "${HOME_PATH}${K_BARE_KEY}/" -d "")
+check_code "MKCALENDAR without body" "$CODE" "201"
+CODE=$(propfind "${HOME_PATH}${K_BARE_KEY}/" 0 D:displayname)
+check_equal "named as its key" "$(prop "${HOME_PATH}${K_BARE_KEY}/" displayname)" "$K_BARE_KEY"
+K_MKCOL_KEY=$(new_key)
+CODE=$(dav MKCOL "${HOME_PATH}${K_MKCOL_KEY}/" -H "Content-Type: application/xml" -d "<D:mkcol $XMLNS><D:set><D:prop><D:resourcetype><D:collection/><C:calendar/></D:resourcetype><D:displayname>By MKCOL $RUN</D:displayname></D:prop></D:set></D:mkcol>")
+check_code "extended MKCOL of a calendar" "$CODE" "201"
+CODE=$(dav DELETE "$K_CAL" -H 'If-Match: "stale"')
+check_code "DELETE of a calendar with If-Match, which has no entity tag" "$CODE" "412"
+for path in "$K_CAL" "${HOME_PATH}${K_BARE_KEY}/" "${HOME_PATH}${K_MKCOL_KEY}/"; do
+    CODE=$(dav DELETE "$path")
+    check_code "DELETE of $path" "$CODE" "204"
+done
+CODE=$(propfind "$K_CAL" 0 D:displayname)
+check_code "PROPFIND of the calendar deleted" "$CODE" "404"
+CODE=$(dav GET "${K_CAL}k-$RUN.ics")
+check_code "GET of its event" "$CODE" "404"
+CODE=$(req "$BASE/calendars/$K_CAL_KEY" -H "$H_AUTH")
+check_code "GET /calendars of the calendar deleted over DAV" "$CODE" "404"
+CODE=$(propfind "$HOME_PATH" 1 D:displayname)
+check_not_contains "no longer in the home" "$(hrefs)" "$K_CAL"
+
+
+step "K2. Collections - creations refused"
+info "A calendar is created in the home of the calendars only, under letters, digits and \"-\" (403, calendar-collection-location-ok), below a parent that exists (409); a property refused leaves it uncreated (207, its status and 424 for the others); MKCOL of another type is refused (403, valid-resourcetype); a body that is not the element of the method is answered 400, one that is not XML 415."
+
+for path in "${HOME_PATH}My%20calendar/" "${HOME_PATH}with_underscore/" "${CAL_PATH}inner/" "${CAL_PATH}new.ics" "${CONTACTS_PATH}$(new_key)/"; do
+    CODE=$(dav MKCALENDAR "$path" -d "")
+    check_code "MKCALENDAR $path" "$CODE" "403"
+    check_contains "condition" "$(body)" "calendar-collection-location-ok"
+done
+CODE=$(dav MKCALENDAR "${HOME_PATH}no-parent-$RUN/inner/" -d "")
+check_code "MKCALENDAR below an unknown parent" "$CODE" "409"
+K_REFUSED="${HOME_PATH}$(new_key)/"
+CODE=$(dav MKCALENDAR "$K_REFUSED" -H "Content-Type: application/xml" -d "<C:mkcalendar $XMLNS><D:set><D:prop><D:displayname>Never created</D:displayname><IC:calendar-color>red</IC:calendar-color></D:prop></D:set></C:mkcalendar>")
+check_code "MKCALENDAR with a value refused" "$CODE" "207"
+check_contains "calendar-color refused" "$(prop_status "$K_REFUSED" calendar-color)" "409"
+check_contains "displayname, valid" "$(prop_status "$K_REFUSED" displayname)" "424"
+CODE=$(propfind "$K_REFUSED" 0 D:displayname)
+check_code "nothing created" "$CODE" "404"
+CODE=$(dav MKCOL "${HOME_PATH}$(new_key)/" -d "")
+check_code "MKCOL of a plain collection" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-resourcetype"
+CODE=$(dav MKCALENDAR "${HOME_PATH}$(new_key)/" -H "Content-Type: application/xml" -d "<D:mkcol $XMLNS/>")
+check_code "MKCALENDAR with the body of MKCOL" "$CODE" "400"
+CODE=$(dav MKCALENDAR "${HOME_PATH}$(new_key)/" -H "Content-Type: text/calendar" -d "BEGIN:VCALENDAR")
+check_code "MKCALENDAR with a body that is not XML" "$CODE" "415"
+
+
+step "K3. Collections - an address book created by DAVx5"
+info "An extended MKCOL creates an address book under the name of its URL, with its name and its description, read over DAV and REST; it holds contacts, is renamed, then deleted with them. MKCOL without the type of an address book, or with a property refused, creates nothing (403, mkcol-response); a directory is never deleted."
+
+K_BOOK_KEY=$(new_key)
+K_BOOK="${CONTACTS_PATH}${K_BOOK_KEY}/"
+CODE=$(dav MKCOL "$K_BOOK" -H "Content-Type: application/xml" -A "DAVx5/4.4.5-ose (2024/12/01; dav4jvm; okhttp/4.12.0) Android/14" -d "<D:mkcol $XMLNS_CR><D:set><D:prop>$MKCOL_BOOK<D:displayname>DAV book K $RUN</D:displayname><CR:addressbook-description>Created by a client</CR:addressbook-description></D:prop></D:set></D:mkcol>")
+check_code "MKCOL of DAVx5" "$CODE" "201"
+CODE=$(propfind "$K_BOOK" 0 D:resourcetype D:displayname)
+check_code "PROPFIND of the address book created" "$CODE" "207"
+check_contains "resourcetype" "$(prop_names "$K_BOOK" resourcetype)" "CR:addressbook"
+check_equal "displayname" "$(prop "$K_BOOK" displayname)" "DAV book K $RUN"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH")
+check_equal "name over REST" "$(body | jq -r --arg key "$K_BOOK_KEY" '[.data.addressbooks[]? // .data[]? | select(.key == $key)][0].name // empty')" "DAV book K $RUN"
+CODE=$(dav MKCOL "$K_BOOK" -d "")
+check_code "MKCOL of an address book that exists" "$CODE" "405"
+CODE=$(put_vcard "${K_BOOK}k-$RUN.vcf" "BEGIN:VCARD
+VERSION:3.0
+N:Client;Created;;;
+FN:Created by a client
+UID:k-$RUN
+END:VCARD
+" -H "If-None-Match: *")
+check_code "PUT of a contact in the address book created" "$CODE" "201"
+CODE=$(dav PROPPATCH "$K_BOOK" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS_CR><D:set><D:prop><D:displayname>DAV book K renamed</D:displayname></D:prop></D:set></D:propertyupdate>")
+check_contains "renamed" "$(prop_status "$K_BOOK" displayname)" "200"
+CODE=$(dav MKCOL "${CONTACTS_PATH}$(new_key)/" -H "Content-Type: application/xml" -d "<D:mkcol $XMLNS_CR><D:set><D:prop><D:displayname>No type</D:displayname></D:prop></D:set></D:mkcol>")
+check_code "MKCOL without the type of an address book" "$CODE" "403"
+check_contains "condition" "$(body)" "valid-resourcetype"
+K_BOOK_REFUSED="${CONTACTS_PATH}$(new_key)/"
+CODE=$(dav MKCOL "$K_BOOK_REFUSED" -H "Content-Type: application/xml" -d "<D:mkcol $XMLNS_CR><D:set><D:prop>$MKCOL_BOOK<D:displayname>Never created</D:displayname><CS:getctag>1</CS:getctag></D:prop></D:set></D:mkcol>")
+check_code "MKCOL with a property refused" "$CODE" "403"
+check_contains "mkcol-response" "$(body)" "mkcol-response"
+check_contains "getctag refused" "$(xpath "string(//*[local-name()='propstat'][*[local-name()='prop']/*[local-name()='getctag']]/*[local-name()='status'])")" "403"
+check_contains "displayname, valid" "$(xpath "string(//*[local-name()='propstat'][*[local-name()='prop']/*[local-name()='displayname']]/*[local-name()='status'])")" "424"
+CODE=$(propfind "$K_BOOK_REFUSED" 0 D:displayname)
+check_code "nothing created" "$CODE" "404"
+FIRST_DIRECTORY=$(printf '%s\n' $DIRECTORIES | head -1)
+if [ -n "$FIRST_DIRECTORY" ]; then
+    CODE=$(dav DELETE "$FIRST_DIRECTORY")
+    check_code "DELETE of a directory" "$CODE" "403"
+    check_contains "privilege lacking" "$(body)" "unbind"
+else
+    skip "DELETE of a directory: no directory"
+fi
+CODE=$(dav DELETE "$K_BOOK")
+check_code "DELETE of the address book" "$CODE" "204"
+CODE=$(dav GET "${K_BOOK}k-$RUN.vcf")
+check_code "GET of its contact" "$CODE" "404"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH")
+check_equal "gone over REST" "$(body | jq -r --arg key "$K_BOOK_KEY" '[.data.addressbooks[]? // .data[]? | select(.key == $key)] | length')" "0"
+
+
+step "K4. Collections - the default ones and the shared ones"
+info "The default calendar and address book (personal) are neither deleted nor renamed, over DAV (403; in a PROPPATCH, the name alone refused, the others 424) and over REST (403); their name written back unchanged is accepted. A calendar and an address book shared with the user, even with the right to erase their objects, are deleted by their owner only (403, unbind)."
+
+PERSONAL="${HOME_PATH}personal/"
+CODE=$(propfind "$PERSONAL" 0 D:displayname)
+PERSONAL_NAME=$(prop "$PERSONAL" displayname)
+CODE=$(dav DELETE "$PERSONAL")
+check_code "DELETE of the default calendar" "$CODE" "403"
+CODE=$(dav PROPPATCH "$PERSONAL" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>Not the default</D:displayname><IC:calendar-color>#112233</IC:calendar-color></D:prop></D:set></D:propertyupdate>")
+check_code "PROPPATCH renaming the default calendar" "$CODE" "207"
+check_contains "its name refused" "$(prop_status "$PERSONAL" displayname)" "403"
+check_contains "the others not written" "$(prop_status "$PERSONAL" calendar-color)" "424"
+CODE=$(dav PROPPATCH "$PERSONAL" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS><D:set><D:prop><D:displayname>$PERSONAL_NAME</D:displayname></D:prop></D:set></D:propertyupdate>")
+check_contains "its name written back unchanged" "$(prop_status "$PERSONAL" displayname)" "200"
+CODE=$(propfind "$PERSONAL" 0 D:displayname)
+check_equal "name kept" "$(prop "$PERSONAL" displayname)" "$PERSONAL_NAME"
+CODE=$(req "$BASE/calendars" -H "$H_AUTH")
+DEFAULT_CAL_KEY=$(body | jq -r '[.data.calendars[] | select(.is_default)][0].key')
+CODE=$(req -X DELETE "$BASE/calendars/$DEFAULT_CAL_KEY" -H "$H_AUTH")
+check_code "DELETE /calendars of the default calendar" "$CODE" "403"
+check_equal "error_code" "$(extract '.error_code')" "S000645"
+CODE=$(req -X PATCH "$BASE/calendars/$DEFAULT_CAL_KEY" -H "$H_JSON" -H "$H_AUTH" -d '{"name": "Not the default"}')
+check_code "PATCH /calendars renaming the default calendar" "$CODE" "403"
+check_equal "error_code" "$(extract '.error_code')" "S000646"
+PERSONAL_BOOK="${CONTACTS_PATH}personal/"
+CODE=$(dav DELETE "$PERSONAL_BOOK")
+check_code "DELETE of the default address book" "$CODE" "403"
+CODE=$(dav PROPPATCH "$PERSONAL_BOOK" -H "Content-Type: application/xml" -d "<D:propertyupdate $XMLNS_CR><D:set><D:prop><D:displayname>Not the default</D:displayname></D:prop></D:set></D:propertyupdate>")
+check_contains "its name refused" "$(prop_status "$PERSONAL_BOOK" displayname)" "403"
+CODE=$(req "$BASE/addressbooks" -H "$H_AUTH")
+DEFAULT_BOOK_KEY=$(body | jq -r '[.data.addressbooks[]? // .data[]? | select(.is_default)][0].key')
+CODE=$(req -X DELETE "$BASE/addressbooks/$DEFAULT_BOOK_KEY" -H "$H_AUTH")
+check_code "DELETE /addressbooks of the default address book" "$CODE" "403"
+check_equal "error_code" "$(extract '.error_code')" "S000724"
+CODE=$(req -X PATCH "$BASE/addressbooks/$DEFAULT_BOOK_KEY" -H "$H_JSON" -H "$H_AUTH" -d '{"name": "Not the default"}')
+check_code "PATCH /addressbooks renaming the default address book" "$CODE" "403"
+check_equal "error_code" "$(extract '.error_code')" "S000725"
+
+CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_OTHER" -d "{\"name\": \"Shared K $RUN\"}")
+check_code "POST /calendars of $OTHER" "$CODE" "201"
+K_SHARED_CAL_KEY=$(extract '.data.key')
+CODE=$(req -X PUT "$BASE/calendars/$K_SHARED_CAL_KEY/share" -H "$H_JSON" -H "$H_OTHER" -d "[{\"c_email\": \"$USER\", \"uid\": \"$USER\", \"user_class\": \"user\", \"subscribe\": true, \"rights\": {\"public\": \"modify\", \"confidential\": \"modify\", \"private\": \"modify\", \"can_create_objects\": true, \"can_erase_objects\": true}}]")
+check_code "PUT /calendars/share by $OTHER, subscribing the user" "$CODE" "200"
+K_SHARED_CAL="${HOME_PATH}$(sogo5_name "$OTHER")_${K_SHARED_CAL_KEY}/"
+CODE=$(dav DELETE "$K_SHARED_CAL")
+check_code "DELETE of a calendar shared with the user" "$CODE" "403"
+check_contains "privilege lacking" "$(body)" "unbind"
+CODE=$(req "$BASE/calendars/$K_SHARED_CAL_KEY" -H "$H_OTHER")
+check_code "the calendar kept for $OTHER" "$CODE" "200"
+CODE=$(req -X POST "$BASE/addressbooks" -H "$H_JSON" -H "$H_OTHER" -d "{\"name\": \"Shared book K $RUN\"}")
+check_code "POST /addressbooks of $OTHER" "$CODE" "201"
+K_SHARED_BOOK_KEY=$(extract '.data.key')
+CODE=$(req -X PUT "$BASE/addressbooks/$K_SHARED_BOOK_KEY/share" -H "$H_JSON" -H "$H_OTHER" -d "[{\"c_email\": \"$USER\", \"uid\": \"$USER\", \"user_class\": \"user\", \"subscribe\": true, \"rights\": {\"can_view\": true, \"can_create_objects\": true, \"can_edit_objects\": true, \"can_erase_objects\": true}}]")
+check_code "PUT /addressbooks/share by $OTHER, subscribing the user" "$CODE" "200"
+CODE=$(dav DELETE "${CONTACTS_PATH}$(sogo5_name "$OTHER")_${K_SHARED_BOOK_KEY}/")
+check_code "DELETE of an address book shared with the user" "$CODE" "403"
+check_contains "privilege lacking" "$(body)" "unbind"
+CODE=$(req -X DELETE "$BASE/calendars/$K_SHARED_CAL_KEY" -H "$H_OTHER")
+check_code "DELETE of the calendar by $OTHER" "$CODE" "200"
+CODE=$(req -X DELETE "$BASE/addressbooks/$K_SHARED_BOOK_KEY" -H "$H_OTHER")
+check_code "DELETE of the address book by $OTHER" "$CODE" "200"
 
 
 step "62. Delete - test calendar"

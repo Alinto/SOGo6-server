@@ -3,11 +3,14 @@ from typing import TYPE_CHECKING, final
 
 from abc import ABC, abstractmethod
 
-from app.dav.DavConst import DAV_COLLECTION_METHODS, DAV_OBJECT_METHODS, DAV_RESOURCE_REPORTS
+from app.dav.DavConst import DAV_COLLECTION_KEY, DAV_COLLECTION_METHODS, DAV_OBJECT_METHODS, DAV_RESOURCE_REPORTS
 from app.dav.DavPath import DavPath
 from app.manager.dav.protocol.DavPropertyException import DavPropertyException
 from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_CALENDAR,
+    CARDDAV_ADDRESSBOOK,
     DAV_ALLPROP_PROPERTIES,
+    DAV_COLLECTION,
     DAV_CURRENT_USER_PRINCIPAL,
     DAV_GETCONTENTLENGTH,
     DAV_RESOURCETYPE,
@@ -30,6 +33,7 @@ if TYPE_CHECKING:
     from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
     from app.manager.dav.protocol.model.DavQueryRequest import DavQueryRequest
+    from app.manager.dav.protocol.model.MkcolRequest import MkcolRequest
     from app.manager.dav.protocol.model.PropfindRequest import PropfindRequest
 
 
@@ -39,6 +43,13 @@ class DavResource(ABC):
     ``path`` is the absolute path of the resource, not percent-encoded, ending with "/" for a collection.
     ``account`` is the account of the request, whose tree the resource belongs to (see DavAccount).
     """
+
+    # Collections created by MKCALENDAR and extended MKCOL, by their types, and the error of their creation at a URL
+    # where none is created, which names its condition (see DavDispatcher)
+    _CREATED_COLLECTIONS: dict[frozenset[DavName], err.E] = {
+        frozenset({DAV_COLLECTION, CALDAV_CALENDAR}): err.ERROR_DAV_CALENDAR_LOCATION_INVALID,
+        frozenset({DAV_COLLECTION, CARDDAV_ADDRESSBOOK}): err.ERROR_DAV_ADDRESSBOOK_LOCATION_INVALID,
+    }
 
     def __init__(self, path: str, account: DavAccount) -> None:
         self.path: str = path
@@ -173,6 +184,41 @@ class DavResource(ABC):
         :raises RequestException: ERROR_DAV_PARENT_NOT_FOUND for a resource that is not a calendar
         """
         raise RequestException(error=err.ERROR_DAV_PARENT_NOT_FOUND)
+
+    @final
+    def create_collection(self, name: str, mkcol: MkcolRequest) -> None:
+        """
+        Create a member collection of the resource from a MKCALENDAR or an extended MKCOL (RFC 4791 section 5.3.1,
+        RFC 5689 section 3): a calendar in the home of the calendars, an address book in the home of the address
+        books, under a name made of letters, digits and "-" (see DAV_COLLECTION_KEY), kept as its key. A property
+        refused leaves the collection uncreated.
+
+        :param name: The name of the collection, the last segment of its path
+        :type name: str
+        :param mkcol: The types and the properties of the collection
+        :type mkcol: MkcolRequest
+        :raises RequestException: ERROR_DAV_RESOURCETYPE_INVALID for types no resource creates, the error of their
+            location (see _CREATED_COLLECTIONS) for a resource that does not create them or another name, or the error
+            of the creation
+        :raises DavPropertyException: naming each property refused, nothing being created
+        """
+        location_error: err.E | None = DavResource._CREATED_COLLECTIONS.get(mkcol.resource_types)
+        if location_error is None:
+            raise RequestException(error=err.ERROR_DAV_RESOURCETYPE_INVALID)
+        if mkcol.resource_types != self._member_collection_types() or not DAV_COLLECTION_KEY.fullmatch(name):
+            raise RequestException(error=location_error)
+        if mkcol.refused:
+            raise DavPropertyException(refused=mkcol.refused)
+        self._create_collection(name=name, props=mkcol.props)
+
+    def _member_collection_types(self) -> frozenset[DavName]:
+        """Return the types of the collections created in the resource (see create_collection): none but in a home."""
+        return frozenset()
+
+    def _create_collection(self, name: str, props: DavProps) -> None:
+        """Create a member collection with its properties, for a resource whose _member_collection_types() are not
+        empty."""
+        raise BugException(f"Collection created in {self.path}, which creates none")
 
     def post(self, body: bytes, media_type: str, charset: str | None) -> bytes:
         """Return the answer to a body posted to the resource, for a resource whose methods() hold POST: the

@@ -137,3 +137,24 @@ def test_delete_checked_and_deleted_under_the_lock():
         DavDeleteHandler(authenticator=None).process(request, context=None)
 
     assert steps == ["read", "locked", "read", "deleted", "released"]
+
+
+class FakeCollection(FakeResource):
+    """A calendar or an address book, which has no entity tag."""
+
+    def properties(self, names=None):
+        return {}
+
+
+def test_delete_collection():
+    collection = FakeCollection(methods=frozenset({"DELETE", "PROPFIND"}))
+    assert _process(collection).status == HTTPStatus.NO_CONTENT
+    assert collection.deleted
+
+
+def test_delete_collection_with_if_match():
+    collection = FakeCollection(methods=frozenset({"DELETE", "PROPFIND"}))
+    with pytest.raises(RequestException) as ex:
+        _process(collection, headers={"if-match": '"v1"'})
+    assert ex.value.error is err.ERROR_DAV_PRECONDITION_FAILED
+    assert not collection.deleted

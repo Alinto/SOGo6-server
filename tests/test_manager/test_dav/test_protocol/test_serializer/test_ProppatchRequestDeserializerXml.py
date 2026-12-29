@@ -88,6 +88,16 @@ def test_value_refused_not_taken_again():
     assert proppatch.props == DavProps()
 
 
+def test_value_refused_not_removed_afterwards():
+    body = _body(
+        b"<D:set><D:prop><C:schedule-calendar-transp/></D:prop></D:set>"
+        b"<D:remove><D:prop><C:schedule-calendar-transp/></D:prop></D:remove>"
+    )
+    proppatch = _deserializer.deserialize(body)
+    assert proppatch.refused == {TRANSP: err.ERROR_DAV_PROPERTY_VALUE_INVALID}
+    assert proppatch.props == DavProps()
+
+
 def test_cdata_value():
     body = _body(
         b"<D:set><D:prop><C:calendar-timezone><![CDATA[BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n]]></C:calendar-timezone>"

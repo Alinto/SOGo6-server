@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 
 
 class DavDeleteHandler(DavHandler):
-    """Answer DELETE by deleting the resource of the path, a calendar object: 204 (RFC 4918 section 9.6). A
-    collection is not deleted: 405."""
+    """Answer DELETE by deleting the resource of the path, a calendar object, an address object, a calendar or an
+    address book: 204 (RFC 4918 section 9.6). Another collection is not deleted: 405."""
 
     def __init__(self, authenticator: DavAuthenticator) -> None:
         super().__init__(method="DELETE", authenticator=authenticator)
@@ -42,10 +42,13 @@ class DavDeleteHandler(DavHandler):
         return DavResponse(status=HTTPStatus.NO_CONTENT)
 
     def _delete(self, request: DavRequest, resource: DavResource) -> None:
-        """Delete a resource when its entity tag meets the conditions of the request.
+        """Delete a resource when its entity tag meets the conditions of the request: a collection has none, so that
+        an If-Match fails on it.
 
         :raises RequestException: ERROR_DAV_PRECONDITION_FAILED when a condition fails, or the error of the deletion
         """
-        self._check_conditions(request=request, etag=self._etag(resource), schedule_tag=self._schedule_tag(resource))
+        self._check_conditions(
+            request=request, etag=self._etag_if_any(resource), schedule_tag=self._schedule_tag(resource)
+        )
         # Schedule-Reply: F asks an attendee removing its copy not to reply to the organizer (RFC 6638 section 8.1)
         resource.delete(reply=request.headers.get("schedule-reply", "T").strip().upper() != "F")

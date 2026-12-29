@@ -32,9 +32,12 @@ from app.manager.dav.protocol.DavProtocolConst import (
     CARDDAV_SUPPORTED_ADDRESS_DATA_CONVERSION,
     CARDDAV_SUPPORTED_COLLATION,
     CARDDAV_VALID_ADDRESS_DATA,
+    CALDAV_CALENDAR_COLLECTION_LOCATION_OK,
+    CARDDAV_ADDRESSBOOK_COLLECTION_LOCATION_OK,
     DAV_NEED_PRIVILEGES,
     DAV_PROPFIND_FINITE_DEPTH,
     DAV_SUPPORTED_REPORT,
+    DAV_VALID_RESOURCETYPE,
 )
 from app.manager.dav.protocol.model.DavError import DavError
 from app.manager.dav.protocol.serializer.DavErrorSerializerXml import DavErrorSerializerXml
@@ -104,6 +107,10 @@ class DavDispatcher:
         err.ERROR_CONTACT_DUPLICATE: CARDDAV_NO_UID_CONFLICT,
         err.ERROR_CONTACT_LIST_DUPLICATE: CARDDAV_NO_UID_CONFLICT,
         err.ERROR_CONTACT_ACCESS_DENIED: DAV_NEED_PRIVILEGES,
+        # The creation of a calendar or an address book (RFC 5689 section 3.1, RFC 4791 section 5.3.1)
+        err.ERROR_DAV_RESOURCETYPE_INVALID: DAV_VALID_RESOURCETYPE,
+        err.ERROR_DAV_CALENDAR_LOCATION_INVALID: CALDAV_CALENDAR_COLLECTION_LOCATION_OK,
+        err.ERROR_DAV_ADDRESSBOOK_LOCATION_INVALID: CARDDAV_ADDRESSBOOK_COLLECTION_LOCATION_OK,
     }
     # Errors of the calendar module refusing the data of a client, the end of an event before its start, a text over
     # its limit or a busy time request over its attendees included: a failed precondition, answered with 403 rather

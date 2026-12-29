@@ -7,6 +7,7 @@ from app.dav.resource.DavCalendarResource import DavCalendarResource
 from app.dav.resource.DavResource import DavResource
 from app.dav.resource.DavScheduleOutboxResource import DavScheduleOutboxResource
 from app.manager.dav.protocol.DavProtocolConst import (
+    CALDAV_CALENDAR,
     CALDAV_MANAGED_ATTACHMENTS_SERVER_URL,
     DAV_COLLECTION,
     DAV_DISPLAYNAME,
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from app.interface.calendar.InterfaceDavCalendar import InterfaceDavCalendar
     from app.manager.dav.protocol.model.DavName import DavName
     from app.manager.dav.protocol.model.DavPropResponse import DavPropValue
+    from app.manager.dav.protocol.model.DavProps import DavProps
 
 
 class DavCalendarHomeResource(DavResource):
@@ -49,6 +51,13 @@ class DavCalendarHomeResource(DavResource):
                 DavScheduleOutboxResource(account=self._account, calendar_interface=self._calendar_interface)
             )
         return children
+
+    def _member_collection_types(self) -> frozenset[DavName]:
+        return frozenset({DAV_COLLECTION, CALDAV_CALENDAR})
+
+    def _create_collection(self, name: str, props: DavProps) -> None:
+        """Create a calendar of the user (see InterfaceDavCalendar.create_calendar)."""
+        self._calendar_interface.create_calendar(name=name, props=props)
 
     def _own_properties(self) -> dict[DavName, DavPropValue]:
         return {DAV_DISPLAYNAME: DavText(value=DAV_CALENDAR_HOME)}

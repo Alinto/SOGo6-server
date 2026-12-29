@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from app.auth.User import User
-from app.config.settings.UserSettings import UserCalendarGeneralSettings, UserGeneralSettings
+from app.config.settings.UserSettings import UserCalendarGeneralSettings
 from app.manager.dav.protocol.DavProtocolConst import (
     SCHEDULE_STATUS_INVALID_USER, SCHEDULE_STATUS_SUCCESS, SCHEDULE_STATUS_UNAVAILABLE,
 )
@@ -191,7 +191,6 @@ class InterfaceDavCalendarFreeBusy(InterfaceDavCalendarBase):
     def _freebusy_prefs(self, uid: str) -> FreeBusyPrefs:
         """Return the free/busy preferences of a user, read in its own preferences: its working hours, whether the
         time out of them is busy, and its time zone."""
-        general: dict = self._user_module.get_partial_user_preferences(uid, UserGeneralSettings.subparent.lower())
         calendar: dict = self._user_module.get_partial_user_preferences(
             uid, UserCalendarGeneralSettings.subparent.lower()
         )
@@ -200,5 +199,5 @@ class InterfaceDavCalendarFreeBusy(InterfaceDavCalendarBase):
             busy_off_hours=calendar_prefs.get("SOGO_U_BUSY_OFF_HOURS", False),
             workday_start=calendar_prefs.get("SOGO_U_WORKDAY_START_TIME", "09:00"),
             workday_end=calendar_prefs.get("SOGO_U_WORKDAY_END_TIME", "18:00"),
-            timezone=general.get(UserGeneralSettings.subparent, {}).get("SOGO_U_TIMEZONE", "UTC"),
+            timezone=self._user_timezone(uid),
         )

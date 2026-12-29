@@ -339,6 +339,48 @@ def test_update_addressbook_by_owner_renames_book():
     source.update_addressbook.assert_called_once()
 
 
+def test_delete_default_addressbook_refused():
+    module = _build_module()
+    source = _fake_source(_book(is_default=True))
+    module._sources.get_by_key.return_value = source
+    with pytest.raises(RequestException) as exc:
+        module.delete_addressbook(_user(), "ab-k")
+    assert exc.value.error == err.ERROR_CONTACT_DEFAULT_NOT_DELETABLE
+    source.delete_addressbook.assert_not_called()
+
+
+def test_update_default_addressbook_rename_refused():
+    module = _build_module()
+    source = _fake_source(_book(is_default=True))
+    module._sources.get_by_key.return_value = source
+    with pytest.raises(RequestException) as exc:
+        module.update_addressbook(_user(), "ab-k", {"name": "Renamed"})
+    assert exc.value.error == err.ERROR_CONTACT_DEFAULT_NOT_RENAMABLE
+    source.update_addressbook.assert_not_called()
+
+
+def test_update_default_addressbook_description():
+    module = _build_module()
+    source = _fake_source(_book(is_default=True))
+    module._sources.get_by_key.return_value = source
+    assert module.update_addressbook(_user(), "ab-k", {"name": "Personal", "description": "Mine"}).description == "Mine"
+    source.update_addressbook.assert_called_once()
+
+
+def test_create_addressbook_keeps_given_key():
+    module = _build_module()
+    module._sources.get.return_value.save_addressbook.side_effect = lambda book: book
+    created = module.create_addressbook(_user(), CardAddressBook(user_uid="", name="Work", key="A1-B2"))
+    assert created.key == "A1-B2"
+    assert created.user_uid == "alice@example.com"
+
+
+def test_create_addressbook_generates_key():
+    module = _build_module()
+    module._sources.get.return_value.save_addressbook.side_effect = lambda book: book
+    assert module.create_addressbook(_user(), CardAddressBook(user_uid="", name="Work")).key
+
+
 def test_delete_addressbook_by_owner_removes_book_and_shares():
     module = _build_module()
     share = MagicMock()

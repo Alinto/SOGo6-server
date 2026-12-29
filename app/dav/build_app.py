@@ -10,6 +10,8 @@ from app.dav.handler.DavAclHandler import DavAclHandler
 from app.dav.handler.DavDeleteHandler import DavDeleteHandler
 from app.dav.handler.DavGetHandler import DavGetHandler
 from app.dav.handler.DavHeadHandler import DavHeadHandler
+from app.dav.handler.DavMkcalendarHandler import DavMkcalendarHandler
+from app.dav.handler.DavMkcolHandler import DavMkcolHandler
 from app.dav.handler.DavNotAllowedHandler import DavNotAllowedHandler
 from app.dav.handler.DavOptionsHandler import DavOptionsHandler
 from app.dav.handler.DavPostHandler import DavPostHandler
@@ -50,6 +52,8 @@ def build_app(require_secure: bool = True) -> Flask:
         DavDeleteHandler(authenticator=authenticator),
         get_handler,
         DavHeadHandler(authenticator=authenticator),
+        DavMkcalendarHandler(authenticator=authenticator),
+        DavMkcolHandler(authenticator=authenticator),
         DavOptionsHandler(authenticator=authenticator),
         DavPostHandler(authenticator=authenticator),
         DavPropfindHandler(authenticator=authenticator),
