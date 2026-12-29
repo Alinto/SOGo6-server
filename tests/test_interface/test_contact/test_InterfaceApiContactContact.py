@@ -117,7 +117,26 @@ def test_get_contacts_translates_pagination_and_sort():
     assert kwargs == {
         "addressbook_key": None, "search": "bob",
         "offset": 10, "limit": 10, "sort_by": "last_name", "order": Order.DESC,
+        "categories": None,
     }
+
+
+def test_get_contacts_forwards_categories():
+    inter = _build_interface()
+    inter.module.get_contacts.return_value = ([], 0)
+    inter.get_contacts("ab-k", CollectionPaginateArgs(page=1, page_size=10), categories=["CONTACT_FRIEND"])
+    assert inter.module.get_contacts.call_args.kwargs["categories"] == ["CONTACT_FRIEND"]
+
+
+def test_get_contacts_global_book_with_categories_is_empty():
+    # A directory (global) address book has no label: nothing matches, the directory is not queried.
+    inter = _build_interface()
+    inter._user_source_module.get_user_source_by_uid.return_value = {"uid": "gab"}
+    total, body, status = inter.get_contacts("gab", CollectionPaginateArgs(page=1, page_size=10),
+                                             categories=["CONTACT_FRIEND"])
+    assert (total, status) == (0, 200)
+    assert body["data"]["contacts"] == []
+    inter._user_source_module.search_for_one_us.assert_not_called()
 
 
 def test_create_contact_deserializes_and_returns_201():

@@ -74,7 +74,15 @@ def test_get_tasks_does_not_pass_subscriptions():
     inter = _build_interface(subs={"a": True})
     inter.module.get_all_tasks.return_value = []
     inter.get_tasks(None, {})
-    assert len(inter.module.get_all_tasks.call_args.args) == 5  # calendar_user, start, end, search, key
+    assert len(inter.module.get_all_tasks.call_args.args) == 6  # calendar_user, start, end, search, key, subscribed_keys
+    assert inter.module.get_all_tasks.call_args.args[5] is None
+
+
+def test_get_tasks_only_subscribe_passes_displayed_calendars():
+    inter = _build_interface(subs={"a": True})
+    inter.module.get_all_tasks.return_value = []
+    inter.get_tasks(None, {"only_subscribe": True})
+    assert inter.module.get_all_tasks.call_args.args[5] == {"mine", "a"}
 
 
 # ========== discovery ==========

@@ -804,6 +804,15 @@ class MailboxSearchSchema(Schema):
     folders = fields.List(fields.String(), required=False, allow_none=True, load_default=None, metadata={"description": "Folders to search in (use ['all'] for entire mailbox)"})
     include_subfolders = fields.Boolean(required=False, allow_none=True, load_default=True, metadata={"description": "If True (default), also search in the subfolders of each folder listed in 'folders'. If False, search only in the exact folders listed"})
     labels = fields.List(fields.String(), required=False, allow_none=True, load_default=None, metadata={"description": "Filter by IMAP keyword labels"})
+    labels_operator = fields.String(
+        required=False,
+        allow_none=True,
+        load_default=None,
+        validate=validate.OneOf(["AND", "OR"]),
+        metadata={"description": "How the labels combine with each other: 'AND' requires every label, 'OR' any of them. "
+                                 "The labels then form one criterion, combined with the others by 'operator'. "
+                                 "Absent or null: the labels follow 'operator'"}
+    )
     size = fields.Nested(SizeFilterSchema, required=False, allow_none=True, load_default=None, metadata={"description": "Filter by mail size"})
 
     @classmethod

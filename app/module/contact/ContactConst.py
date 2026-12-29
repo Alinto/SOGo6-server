@@ -28,3 +28,7 @@ IMPORT_BOOK_NAME_PREFIX: str = "Import"
 ALLOWED_FILE_MIME_TYPES: frozenset[str] = frozenset({
     "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/tiff",
 })
+
+# Labels of a contact (vCard CATEGORIES): most characters in one label and most labels on one contact.
+MAX_CONTACT_CATEGORY_LENGTH: int = 100
+MAX_CONTACT_CATEGORIES: int = 20

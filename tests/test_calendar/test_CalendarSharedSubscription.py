@@ -120,6 +120,26 @@ def test_get_all_tasks_without_listed_keys_scans_every_calendar():
     source.get_all_tasks.assert_called_once()
 
 
+def test_get_all_tasks_skips_calendars_not_displayed():
+    sources = _build_sources()
+    shown, hidden = MagicMock(), MagicMock()
+    shown.calendar = _cal("shown", _ME)
+    hidden.calendar = _cal("hidden", _ME)
+    shown.get_all_tasks.return_value = []
+    sources.get_all = MagicMock(return_value=[shown, hidden])
+    sources.get_all_tasks(_ME, subscribed_keys={"shown"})
+    shown.get_all_tasks.assert_called_once()
+    hidden.get_all_tasks.assert_not_called()
+
+
+def test_get_all_tasks_of_a_calendar_not_displayed_is_empty():
+    sources = _build_sources()
+    source = MagicMock()
+    sources.get_by_key = MagicMock(return_value=source)
+    assert sources.get_all_tasks(_ME, calendar_key="hidden", subscribed_keys={"shown"}) == []
+    source.get_all_tasks.assert_not_called()
+
+
 # ========== CalendarSources.get_shared_calendars ==========
 
 def test_get_shared_calendars_asks_the_share_once():
@@ -296,7 +316,7 @@ def test_get_all_events_with_key_relies_on_acl_only():
 def test_get_all_tasks_without_key_spans_subscribed_calendars():
     module = _build_listing_module()
     module.get_all_tasks(_calendar_user(subs={"a": True}), None, None, None)
-    assert module._sources.get_all_tasks.call_args.args[5] == ["a"]
+    assert module._sources.get_all_tasks.call_args.args[6] == ["a"]
 
 
 def test_get_shared_calendars_includes_anyone_shares():

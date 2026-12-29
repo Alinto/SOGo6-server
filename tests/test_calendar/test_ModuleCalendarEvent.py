@@ -1,4 +1,5 @@
 """Unit tests for ModuleCalendar event CRUD methods."""
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -488,6 +489,64 @@ def test_get_events_applies_acl_masking():
     module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars, **_kwargs: []  # ACL hides everything
     results = module.get_all_events(_fake_user(), None, None, None, "cal-key")
     assert results == []
+
+
+# ========== labels (categories) ==========
+
+def _labelled_module():
+    events = [
+        _make_event(key="meeting", uid="m@example.com", calendar_key="cal-a", categories=["CAL_MEETING"]),
+        _make_event(key="perso", uid="p@example.com", calendar_key="cal-a", categories=["Été", "CAL_CALLS"]),
+        _make_event(key="none", uid="n@example.com", calendar_key="cal-b"),
+        _make_event(key="other", uid="o@example.com", calendar_key="cal-b", categories=["Affaire", "cal_meeting"]),
+    ]
+    return _build_module({
+        "cal-a": _make_source("cal-a", events=events[:2]),
+        "cal-b": _make_source("cal-b", events=events[2:]),
+    })
+
+
+@pytest.mark.parametrize("categories", [None, []])
+def test_get_events_without_categories_keeps_all(categories):
+    results = _labelled_module().get_all_events(_fake_user(), None, None, None, categories=categories)
+    assert {e.key for e in results} == {"meeting", "perso", "none", "other"}
+
+
+def test_get_events_categories_or():
+    results = _labelled_module().get_all_events(_fake_user(), None, None, None, categories=["CAL_MEETING", "Affaire"])
+    assert {e.key for e in results} == {"meeting", "other"}
+
+
+def test_get_events_categories_ignore_case_and_accents():
+    results = _labelled_module().get_all_events(_fake_user(), None, None, None, categories=["ete"])
+    assert {e.key for e in results} == {"perso"}
+
+
+def test_get_events_categories_no_match():
+    assert _labelled_module().get_all_events(_fake_user(), None, None, None, categories=["Unknown"]) == []
+
+
+def test_get_events_categories_combined_with_calendar():
+    results = _labelled_module().get_all_events(_fake_user(), None, None, None, "cal-a", categories=["CAL_MEETING"])
+    assert {e.key for e in results} == {"meeting"}
+
+
+def test_get_events_categories_filtered_after_acl_masking():
+    module = _labelled_module()
+    # The ACL masks every event: their labels are cleared, so none can match a label filter.
+    module._acl.sanitize_listing.side_effect = lambda calendar_user, items, calendars, **_kwargs: [
+        replace(e, categories=[]) for e in items
+    ]
+    assert module.get_all_events(_fake_user(), None, None, None, categories=["CAL_MEETING"]) == []
+
+
+def test_get_events_categories_ignore_spaces_of_stored_labels():
+    # A label stored by an import or a CalDAV client may keep surrounding spaces.
+    module = _build_module({"cal-a": _make_source("cal-a", events=[
+        _make_event(key="spaced", uid="s@example.com", calendar_key="cal-a", categories=[" Perso "]),
+    ])})
+    results = module.get_all_events(_fake_user(), None, None, None, categories=["Perso"])
+    assert [e.key for e in results] == ["spaced"]
 
 
 # ========== clean ==========

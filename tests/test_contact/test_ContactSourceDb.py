@@ -161,3 +161,20 @@ def test_delete_list_clears_members_and_bumps_ctag():
     source._repo_list.delete_by_key.assert_called_once_with("ab-k", "lst-1")
     source._repo_list.delete_members.assert_called_once_with("lst-1")
     assert source._addressbook.ctag == 3
+
+
+# ========== label filter (categories) ==========
+
+def test_directory_source_has_no_labelled_contact():
+    from app.module.contact.source.ContactSourceDirectory import ContactSourceDirectory
+    source = ContactSourceDirectory.__new__(ContactSourceDirectory)  # no directory needed: no query is made
+    assert source.get_contacts(categories=["CONTACT_FRIEND"]) == []
+    assert source.count_contacts(categories=["CONTACT_FRIEND"]) == 0
+
+
+def test_db_source_forwards_categories_to_the_repository():
+    source = _build_source(_book(key="ab-k"))
+    source.get_contacts(categories=["CONTACT_FRIEND"])
+    source.count_contacts(categories=["CONTACT_FRIEND"])
+    assert source._repo_contact.find_by_addressbook.call_args.args[6] == ["CONTACT_FRIEND"]
+    source._repo_contact.count_by_addressbook.assert_called_once_with("ab-k", None, ["CONTACT_FRIEND"])
