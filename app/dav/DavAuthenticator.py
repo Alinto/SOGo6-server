@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 from base64 import b64decode
 
 from app.auth.User import ModuleAccess, User, UserAnonymous
-from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
+from app.config.init_config import init_get_request_settings, init_get_user_domain_settings
 from app.config.settings.DomainSettings import (
     AuthSettings,
     AuthSettingsObj,
@@ -81,7 +81,7 @@ class DavAuthenticator:
             # directories grant without checking anything
             raise RequestException(error=err.ERROR_LOGIN_FAILED)
 
-        system_settings, default_domain_settings = init_get_system_and_default_domain_settings()
+        system_settings, default_domain_settings, _ = init_get_request_settings()
         DavAuthenticator._check_login_domain(login, SystemSettingsObj(system_settings[SystemSettings.subparent]))
         user: User = User(login, password)
         user_domain_settings: dict = init_get_user_domain_settings(user, default_domain_settings)
@@ -161,7 +161,7 @@ class DavAuthenticator:
         """
         try:
             login: str = DavAuthenticator._normalize_login(address)
-            system_settings, default_domain_settings = init_get_system_and_default_domain_settings()
+            system_settings, default_domain_settings, _ = init_get_request_settings()
             DavAuthenticator._check_login_domain(login, SystemSettingsObj(system_settings[SystemSettings.subparent]))
         except RequestException as ex:
             raise RequestException(error=err.ERROR_DAV_RESOURCE_NOT_FOUND) from ex

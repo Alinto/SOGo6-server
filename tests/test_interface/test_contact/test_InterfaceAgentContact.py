@@ -69,7 +69,7 @@ def test_load_user_with_the_settings_of_its_domain():
     module = "app.interface.contact.InterfaceAgentContact"
     # autospec: a change of signature of the settings functions must fail here, not in the worker
     with (
-        patch(f"{module}.init_get_system_and_default_domain_settings", autospec=True, return_value=({}, default)),
+        patch(f"{module}.init_get_request_settings", autospec=True, return_value=({}, default, {})),
         patch(f"{module}.init_get_user_domain_settings", autospec=True, return_value=domain) as user_domain,
         patch(f"{module}.ModuleUserProfile") as profile,
     ):

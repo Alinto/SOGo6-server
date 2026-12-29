@@ -32,6 +32,21 @@ from marshmallow.constants import _Missing
 from app.config.settings.SogoSchema import SogoSchema
 from app.utils.logger.logger import logger
 
+def get_dump_default(field: fields.Field) -> Any:
+    """
+    Return the default value of a field for the dynamic form, None if it has none.
+    A callable default (e.g. dump_default=list) is called, the form needs a value
+
+    :param field: field of a settings schema
+    :type field: fields.Field
+    :return: the default value
+    :rtype: Any
+    """
+    default = field.dump_default
+    if isinstance(default, _Missing):
+        return None
+    return default() if callable(default) else default
+
 def fetch_inner_data_type(list_field: fields.List) -> str|None:
     """
     Fetch the inner field of a list and return the correct value
@@ -172,7 +187,7 @@ def create_dynamic_dict_for_settings(settings_schema: SogoSchema) -> dict:
                 data_type = DATA_TYPE.get(type(field), None)
 
         #Get default value if any
-        default = field.dump_default if not isinstance(field.dump_default, _Missing) else None
+        default = get_dump_default(field)
 
         #Get required value
         required = field.required
@@ -230,7 +245,7 @@ def create_values_dict_for_settings(settings_schema: SogoSchema) -> dict:
     schema_fields = settings_schema.fields
     for field_name, field in schema_fields.items():
         #Get default value if any
-        default = field.dump_default if not isinstance(field.dump_default, _Missing) else None
+        default = get_dump_default(field)
         dynamic_fields[field_name] = default
     if settings_schema.is_duplicable:
         dynamic_form[subparent] = [dynamic_fields]

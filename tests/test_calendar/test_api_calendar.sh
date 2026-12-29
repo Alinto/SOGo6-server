@@ -37,9 +37,10 @@ EXAMPLES:
   # Interactive run against a remote server
   ./tfa_tests_sogo_calendar.sh -d -i https://sogo.example.org/api/user/v1 alice secret
 
-The export of the calendars needs "calendar" out of SOGO_D_FOLDER_DISABLE_EXPORT: it is taken out of it
-through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), and given back
-when the run ends.
+The export and the shares of the calendars need "calendar" out of SOGO_D_FOLDER_DISABLE_EXPORT,
+SOGO_D_FOLDER_DISABLE_SHARING and SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH, which the domains hold by default: it is
+taken out of them through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the
+devcontainer), and the three lists given back when the run ends.
 
 TEST COVERAGE:
    1  Authentication (login, token extraction)
@@ -352,45 +353,55 @@ info "Token: ${TOKEN:0:40}..."
 H_AUTH="Authorization: Bearer $TOKEN"
 H_JSON="Content-Type: application/json"
 
-# The export of the calendars is refused while "calendar" is in SOGO_D_FOLDER_DISABLE_EXPORT, which the
-# domains hold by default. It is taken out of it through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default:
-# admin, admin, of the devcontainer), and given back when the run ends.
+# The export of the calendars, and their shares to users and to anyone, are refused while "calendar" is in
+# SOGO_D_FOLDER_DISABLE_EXPORT, SOGO_D_FOLDER_DISABLE_SHARING and SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH, which the
+# domains hold by default. It is taken out of them through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default:
+# admin, admin, of the devcontainer), and the three lists given back when the run ends.
 ADMIN_BASE="${BASE%/user/v1}/admin/v1"
 ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
-EXPORT_SAVED=""
+MODULE_SETTINGS='["SOGO_D_FOLDER_DISABLE_EXPORT", "SOGO_D_FOLDER_DISABLE_SHARING", "SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH"]'
+MODULE_SAVED=""
 
-# Sets SOGO_D_FOLDER_DISABLE_EXPORT through the admin API: in the own configuration of the domain of the user, else in
-# the configuration every domain without one takes. Argument: the JSON list.
-set_disable_export() {
-    req -X PATCH "$EXPORT_TARGET" -H "$H_ADMIN" -H "Content-Type: application/json" \
-        -d "{\"settings\": {\"USER_MODULE_SETTINGS\": {\"SOGO_D_FOLDER_DISABLE_EXPORT\": $1}}}"
+# Sets settings of USER_MODULE_SETTINGS through the admin API: in the own configuration of the domain of the user, else
+# in the configuration every domain without one takes. Argument: the JSON object of the settings.
+set_module_settings() {
+    req -X PATCH "$MODULE_TARGET" -H "$H_ADMIN" -H "Content-Type: application/json" \
+        -d "{\"settings\": {\"USER_MODULE_SETTINGS\": $1}}"
 }
 
-# Gives SOGO_D_FOLDER_DISABLE_EXPORT back its value from before the run.
-restore_disable_export() {
-    [ -n "$EXPORT_SAVED" ] && set_disable_export "$EXPORT_SAVED" > /dev/null
-    EXPORT_SAVED=""
+# Logs in to the admin API, the header of its token in H_ADMIN and the HTTP code in ADMIN_CODE: a token lasts 30
+# minutes, which an interactive run can outlast.
+admin_login() {
+    ADMIN_CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
+        -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
+    H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
 }
 
-CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
-    -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
-check_code "POST admin /auth/login" "$CODE" "200"
-H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
-EXPORT_DOMAIN="${USER#*@}"
-req "$ADMIN_BASE/config/domains/$EXPORT_DOMAIN" -H "$H_ADMIN" > /dev/null
-if [ "$(extract '.data.domain_name')" = "$EXPORT_DOMAIN" ]; then
-    EXPORT_TARGET="$ADMIN_BASE/config/domains/$EXPORT_DOMAIN"
-    EXPORT_PATH='.data.settings.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+# Gives the three lists back their values from before the run, with a new token of the admin API.
+restore_module_settings() {
+    admin_login
+    [ -n "$MODULE_SAVED" ] && set_module_settings "$MODULE_SAVED" > /dev/null
+    MODULE_SAVED=""
+}
+
+admin_login
+check_code "POST admin /auth/login" "$ADMIN_CODE" "200"
+MODULE_DOMAIN="${USER#*@}"
+req "$ADMIN_BASE/config/domains/$MODULE_DOMAIN" -H "$H_ADMIN" > /dev/null
+if [ "$(extract '.data.domain_name')" = "$MODULE_DOMAIN" ]; then
+    MODULE_TARGET="$ADMIN_BASE/config/domains/$MODULE_DOMAIN"
+    MODULE_PATH='.data.settings.USER_MODULE_SETTINGS'
 else
-    EXPORT_TARGET="$ADMIN_BASE/config/domain-default"
-    req "$EXPORT_TARGET" -H "$H_ADMIN" > /dev/null
-    EXPORT_PATH='.data.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+    MODULE_TARGET="$ADMIN_BASE/config/domain-default"
+    req "$MODULE_TARGET" -H "$H_ADMIN" > /dev/null
+    MODULE_PATH='.data.USER_MODULE_SETTINGS'
 fi
-EXPORT_SAVED=$(body | jq -c "$EXPORT_PATH // []")
-trap 'restore_disable_export; rm -f "$TMPFILE"' EXIT
-CODE=$(set_disable_export "$(jq -c '. - ["calendar"]' <<< "$EXPORT_SAVED")")
-check_code "PATCH admin domain: calendar export allowed (SOGO_D_FOLDER_DISABLE_EXPORT)" "$CODE" "200"
+MODULE_SAVED=$(body | jq -c --argjson names "$MODULE_SETTINGS" \
+    "($MODULE_PATH // {}) as \$s | reduce \$names[] as \$n ({}; .[\$n] = (\$s[\$n] // []))")
+trap 'restore_module_settings; rm -f "$TMPFILE"' EXIT
+CODE=$(set_module_settings "$(jq -c 'map_values(. - ["calendar"])' <<< "$MODULE_SAVED")")
+check_code "PATCH admin domain: calendar export and shares allowed (SOGO_D_FOLDER_DISABLE_*)" "$CODE" "200"
 
 # -- 2. CALENDAR CRUD ---------------------------------------------------------
 
@@ -2556,7 +2567,7 @@ info "GET /export enqueues an Agent job; poll GET /jobs/<id> until success, then
 
 EXP_ICS_FILE=$(mktemp)
 # Keep the original TMPFILE cleanup: a bare EXIT trap here would replace it, not add to it.
-trap 'restore_disable_export; rm -f "$TMPFILE" "$EXP_ICS_FILE"' EXIT
+trap 'restore_module_settings; rm -f "$TMPFILE" "$EXP_ICS_FILE"' EXIT
 
 # 1. Enqueue the export - returns a job_id (202), not the ICS.
 CODE=$(req "$BASE/calendars/$EXP_CAL_KEY/export" -H "$H_AUTH")
@@ -3082,7 +3093,7 @@ F_FILE=$(mktemp)
 F_BIG=$(mktemp)
 printf 'hello' > "$F_FILE"
 # Every temporary file of the run so far: an EXIT trap replaces the previous one
-trap 'restore_disable_export; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$FILE_HDRS" "$F_FILE" "$F_BIG"' EXIT
+trap 'restore_module_settings; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$FILE_HDRS" "$F_FILE" "$F_BIG"' EXIT
 
 # Checks a header of the last download made with -D "$FILE_HDRS": check_header <name> <value>
 check_header() {
@@ -3598,7 +3609,7 @@ ACL_TO="2037-09-30T23:59:59Z"
 ACL_BUSY="Busy"
 ACL_LIST=$(mktemp)
 # Every temporary file of the run, the export one included: an EXIT trap replaces the previous one
-trap 'restore_disable_export; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST"' EXIT
+trap 'restore_module_settings; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST"' EXIT
 
 # Replaces every share of a calendar of LOGIN_1 by one for LOGIN_2 and prints the HTTP code:
 # acl_share <calendar> <public> <confidential> <private> <can_create> <can_erase> [subscribe]
@@ -3832,7 +3843,7 @@ info "A file follows its event: LOGIN_2 sees and downloads the file of an event 
 
 SF_FILE=$(mktemp)
 printf 'shared' > "$SF_FILE"
-trap 'restore_disable_export; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST" "$SF_FILE"' EXIT
+trap 'restore_module_settings; rm -f "$TMPFILE" "${EXP_ICS_FILE:-}" "$ACL_LIST" "$SF_FILE"' EXIT
 
 # Adds a file to an event as LOGIN_1 and prints its key: sf_add <event key>
 sf_add() {

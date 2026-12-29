@@ -48,8 +48,8 @@ def _patches(mail):
 
 @pytest.fixture(autouse=True)
 def default_settings():
-    with patch(f"{_IFACE}.init_get_system_and_default_domain_settings", autospec=True) as read:
-        read.return_value = ({}, {"default": True})
+    with patch(f"{_IFACE}.init_get_request_settings", autospec=True) as read:
+        read.return_value = ({}, {"default": True}, {})
         yield read
 
 

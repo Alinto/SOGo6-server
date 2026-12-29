@@ -19,7 +19,7 @@ from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.db.Condition import EqualCondition
 from app.utils.exceptions import AggravatedException, BugException, RequestException
-from app.utils.logger.logger import logger_mfa
+from app.utils.logger.logger import logger_audit, logger_mfa
 
 if TYPE_CHECKING:
     from app.auth.User import User
@@ -298,7 +298,7 @@ class ModuleMfa:
             reserved.append((counter, value))
             if value > counter.max:
                 self._release_attempt(cache, reserved)
-                logger_mfa.warning("event=rate_limited uid=%s ip=%s counter=%s", uid, ip, counter.key)
+                logger_audit.warning("event=rate_limited uid=%s ip=%s counter=%s", uid, ip, counter.key)
                 raise RequestException(err.ERROR_MFA_TOO_MANY_ATTEMPTS.m, err.ERROR_MFA_TOO_MANY_ATTEMPTS)
         return reserved
 
@@ -351,13 +351,13 @@ class ModuleMfa:
             self._release_attempt(cache, reserved)
             return
 
-        logger_mfa.warning("event=%s uid=%s ip=%s", event, uid, ip)
+        logger_audit.warning("event=%s uid=%s ip=%s", event, uid, ip)
         for counter, value in reserved:
             if counter.key.startswith(cs.MFA_RL_USER_DAY_PREFIX) and value >= counter.max:
-                logger_mfa.warning("event=daily_limit_reached uid=%s ip=%s failures=%s", uid, ip, value)
+                logger_audit.warning("event=daily_limit_reached uid=%s ip=%s failures=%s", uid, ip, value)
         if voucher_service is not None and mfa_session is not None and attempts >= max_attempts:
             voucher_service.delete(mfa_session)
-            logger_mfa.warning("event=mfa_session_killed uid=%s attempts=%s", mfa_session.uid, attempts)
+            logger_audit.warning("event=mfa_session_killed uid=%s attempts=%s", mfa_session.uid, attempts)
             raise RequestException(err.ERROR_MFA_SESSION_KILLED.m, err.ERROR_MFA_SESSION_KILLED)
         raise RequestException(invalid_error.m, invalid_error)
 
@@ -379,7 +379,7 @@ class ModuleMfa:
         the MFA change must not survive it.
         """
         revoked = cache.revoke_user_sessions_by_uid([uid], exclude_keys=[keep_session_key] if keep_session_key else None)
-        logger_mfa.info("event=sessions_revoked uid=%s revoked=%s", uid, revoked)
+        logger_audit.info("event=sessions_revoked uid=%s revoked=%s", uid, revoked)
         return revoked
 
     def _touch_last_used(self, uid: str, method: dict) -> None:
@@ -449,7 +449,7 @@ class ModuleMfa:
             public, pending = provider.begin_enrollment()
             cache.set(f"{cs.MFA_ENROLL_PREFIX}{ctx.uid}", pending, self._setting("SOGO_D_LOGIN_MFA_ENROLL_TTL"))
 
-        logger_mfa.info("event=enrollment_started uid=%s ip=%s provider=%s", ctx.uid, ip, provider_id)
+        logger_audit.info("event=enrollment_started uid=%s ip=%s provider=%s", ctx.uid, ip, provider_id)
         return public
 
     def confirm_enrollment(self, ctx: MfaContext, code: str, ip: str | None = None,  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -499,7 +499,7 @@ class ModuleMfa:
             cache.delete(enroll_key)
             self._revoke_other_sessions(cache, ctx.uid, keep_session_key)
 
-        logger_mfa.info("event=enrollment_confirmed uid=%s ip=%s provider=%s", ctx.uid, ip, method["provider"])
+        logger_audit.info("event=enrollment_confirmed uid=%s ip=%s provider=%s", ctx.uid, ip, method["provider"])
         return self._status(method)
 
     def disable(self, ctx: MfaContext, code: str, ip: str | None = None, keep_session_key: str | None = None) -> None:
@@ -524,7 +524,7 @@ class ModuleMfa:
             self._set_method(ctx.uid, None)
             self._revoke_other_sessions(cache, ctx.uid, keep_session_key)
 
-        logger_mfa.info("event=disabled uid=%s ip=%s provider=%s", ctx.uid, ip, method["provider"])
+        logger_audit.info("event=disabled uid=%s ip=%s provider=%s", ctx.uid, ip, method["provider"])
 
     def admin_reset(self, uid: str) -> bool:
         """
@@ -542,7 +542,7 @@ class ModuleMfa:
             cache.delete(f"{cs.MFA_ENROLL_PREFIX}{uid}",
                          f"{cs.MFA_RL_USER_PREFIX}{uid}",
                          f"{cs.MFA_RL_USER_DAY_PREFIX}{uid}")
-        logger_mfa.info("event=admin_reset uid=%s had_method=%s", uid, had_method)
+        logger_audit.info("event=admin_reset uid=%s had_method=%s", uid, had_method)
         return had_method
 
     # ----- Login ----------------------------------------------------------
@@ -571,12 +571,12 @@ class ModuleMfa:
                 challenge = provider.start_challenge(decision.method)
             token = voucher_service.create(user, cs.MFA_STAGE_VERIFY, self._setting("SOGO_D_LOGIN_MFA_VERIFY_TTL"),
                                            provider=decision.provider, challenge=challenge)
-            logger_mfa.info("event=challenge_started uid=%s ip=%s provider=%s", user.uid, ip, decision.provider)
+            logger_audit.info("event=challenge_started uid=%s ip=%s provider=%s", user.uid, ip, decision.provider)
             return {"mfa_required": True, "provider": decision.provider, "mfa_token": token}
 
         token = voucher_service.create(user, cs.MFA_STAGE_ENROLL, self._setting("SOGO_D_LOGIN_MFA_ENROLL_TTL"),
                                        allowed_methods=decision.allowed_methods)
-        logger_mfa.info("event=enrollment_required uid=%s ip=%s", user.uid, ip)
+        logger_audit.info("event=enrollment_required uid=%s ip=%s", user.uid, ip)
         return {"enrollment_required": True, "allowed_methods": decision.allowed_methods, "mfa_token": token}
 
     def verify_login(self, mfa_session: MfaSession, code: str, ip: str | None = None) -> User:
@@ -607,7 +607,7 @@ class ModuleMfa:
 
         user = voucher_service.consume(mfa_session)
         self._touch_last_used(ctx.uid, method)
-        logger_mfa.info("event=login_success uid=%s ip=%s provider=%s", ctx.uid, ip, mfa_session.provider)
+        logger_audit.info("event=login_success uid=%s ip=%s provider=%s", ctx.uid, ip, mfa_session.provider)
         return user
 
     def finish_enrollment_login(self, mfa_session: MfaSession) -> dict:
@@ -620,7 +620,7 @@ class ModuleMfa:
         :rtype: dict
         """
         user = VoucherMfaService(self.process_settings).consume(mfa_session)
-        logger_mfa.info("event=login_success_after_enrollment uid=%s", user.uid)
+        logger_audit.info("event=login_success_after_enrollment uid=%s", user.uid)
         return self.issue_user_voucher(user)
 
     def issue_user_voucher(self, user: User) -> dict:

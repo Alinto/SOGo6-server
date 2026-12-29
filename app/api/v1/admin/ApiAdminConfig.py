@@ -119,6 +119,32 @@ class ApiAdminConfigUserDefault(MethodView):
         interface_api : InterfaceApiAdminConfig = g.inter
         return interface_api.update_all_setting_user_default(new_data["settings"])
 
+@blp.route("/debug")
+class ApiAdminConfigDebug(MethodView):
+    """
+    Singleton, can't be created, only modified
+
+    Endpoint for the debug settings: level of each logger and traced users.
+    Applied by every worker at its next request, without restart
+    """
+    @blp.response(200, sch.AdminConfigDebugGetRetSchema, example=sch.AdminConfigDebugGetRetSchema.example())
+    def get(self,) -> ResponseReturnValue:
+        """
+        Singleton, fetch the debug settings
+        """
+        interface_api : InterfaceApiAdminConfig = g.inter
+        return interface_api.get_all_setting_debug()
+
+    @blp.arguments(sch.AdminConfigDebugPatchSchema, example=sch.AdminConfigDebugPatchSchema.example(), error_status_code=400)
+    @blp.response(200, sch.AdminConfigDebugGetRetSchema, example=sch.AdminConfigDebugGetRetSchema.example())
+    def patch(self, new_data: dict) -> ResponseReturnValue:
+        """
+        Singleton, update the debug settings (JSON merge patch).
+        A trace is keyed by the uid of the user and ends after 24 hours unless SOGO_DBG_TRACE_EXPIRES_AT is given
+        """
+        interface_api : InterfaceApiAdminConfig = g.inter
+        return interface_api.update_all_setting_debug(new_data["settings"], g.admin.uid)
+
 @blp.route("/domains")
 class ApiAdminConfigDomain(MethodView):
     """

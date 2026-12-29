@@ -23,7 +23,9 @@ from app.agent.jobs.JobStatus import JobStatus
 _UTC = timezone.utc
 _PERSISTENCY: MagicMock = MagicMock()
 _CACHE: MagicMock = MagicMock()
-agent.register_lifecycle_hooks(_PERSISTENCY, _CACHE)
+_ON_JOB_START: MagicMock = MagicMock()
+_ON_JOB_END: MagicMock = MagicMock()
+agent.register_lifecycle_hooks(_PERSISTENCY, _CACHE, on_job_start=_ON_JOB_START, on_job_end=_ON_JOB_END)
 
 
 def _state(status=JobStatus.PENDING, max_concurrent=0) -> JobState:
@@ -141,3 +143,14 @@ def test_terminal_hook_skips_release_when_no_concurrency_gate(persistency, cache
     persistency.get.return_value = _state(status=JobStatus.STARTED, max_concurrent=0)
     task_postrun.send(sender=None, task_id="t-1", state="SUCCESS", retval={})
     cache.delete.assert_not_called()
+
+
+def test_job_log_hooks_get_the_job_user(persistency):
+    """on_job_start gets the uid of the job before the state hooks, on_job_end runs at the end."""
+    _ON_JOB_START.reset_mock()
+    _ON_JOB_END.reset_mock()
+    persistency.get.return_value = _state(status=JobStatus.STARTED)
+    task_prerun.send(sender=None, task_id="t-1", kwargs={"payload": {}, "user_uid": "alice"})
+    _ON_JOB_START.assert_called_once_with("alice")
+    task_postrun.send(sender=None, task_id="t-1", state="SUCCESS", retval=None)
+    _ON_JOB_END.assert_called_once_with()

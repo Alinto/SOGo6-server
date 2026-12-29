@@ -27,9 +27,10 @@ POSITIONAL ARGUMENTS:
   username    Test account  (default: sogo-tests1@example.org)
   password    Password      (default: sogo)
 
-The export of the address books needs "contact" out of SOGO_D_FOLDER_DISABLE_EXPORT: it is taken out of it
-through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), and given back
-when the run ends.
+The export and the shares of the address books need "contact" out of SOGO_D_FOLDER_DISABLE_EXPORT,
+SOGO_D_FOLDER_DISABLE_SHARING and SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH, which the domains hold by default: it is
+taken out of them through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the
+devcontainer), and the three lists given back when the run ends.
 
 TEST COVERAGE:
    1  Authentication (login, token extraction)
@@ -258,45 +259,55 @@ ok "Token obtained"
 H_AUTH="Authorization: Bearer $TOKEN"
 H_JSON="Content-Type: application/json"
 
-# The export of the address books is refused while "contact" is in SOGO_D_FOLDER_DISABLE_EXPORT, which the
-# domains hold by default. It is taken out of it through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default:
-# admin, admin, of the devcontainer), and given back when the run ends.
+# The export of the address books, and their shares to users and to anyone, are refused while "contact" is in
+# SOGO_D_FOLDER_DISABLE_EXPORT, SOGO_D_FOLDER_DISABLE_SHARING and SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH, which the
+# domains hold by default. It is taken out of them through the admin API, as ADMIN_LOGIN with ADMIN_PASSWORD (default:
+# admin, admin, of the devcontainer), and the three lists given back when the run ends.
 ADMIN_BASE="${BASE%/user/v1}/admin/v1"
 ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
-EXPORT_SAVED=""
+MODULE_SETTINGS='["SOGO_D_FOLDER_DISABLE_EXPORT", "SOGO_D_FOLDER_DISABLE_SHARING", "SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH"]'
+MODULE_SAVED=""
 
-# Sets SOGO_D_FOLDER_DISABLE_EXPORT through the admin API: in the own configuration of the domain of the user, else in
-# the configuration every domain without one takes. Argument: the JSON list.
-set_disable_export() {
-    req -X PATCH "$EXPORT_TARGET" -H "$H_ADMIN" -H "Content-Type: application/json" \
-        -d "{\"settings\": {\"USER_MODULE_SETTINGS\": {\"SOGO_D_FOLDER_DISABLE_EXPORT\": $1}}}"
+# Sets settings of USER_MODULE_SETTINGS through the admin API: in the own configuration of the domain of the user, else
+# in the configuration every domain without one takes. Argument: the JSON object of the settings.
+set_module_settings() {
+    req -X PATCH "$MODULE_TARGET" -H "$H_ADMIN" -H "Content-Type: application/json" \
+        -d "{\"settings\": {\"USER_MODULE_SETTINGS\": $1}}"
 }
 
-# Gives SOGO_D_FOLDER_DISABLE_EXPORT back its value from before the run.
-restore_disable_export() {
-    [ -n "$EXPORT_SAVED" ] && set_disable_export "$EXPORT_SAVED" > /dev/null
-    EXPORT_SAVED=""
+# Logs in to the admin API, the header of its token in H_ADMIN and the HTTP code in ADMIN_CODE: a token lasts 30
+# minutes, which an interactive run can outlast.
+admin_login() {
+    ADMIN_CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
+        -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
+    H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
 }
 
-CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
-    -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
-check_code "POST admin /auth/login" "$CODE" "200"
-H_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
-EXPORT_DOMAIN="${USER#*@}"
-req "$ADMIN_BASE/config/domains/$EXPORT_DOMAIN" -H "$H_ADMIN" > /dev/null
-if [ "$(extract '.data.domain_name')" = "$EXPORT_DOMAIN" ]; then
-    EXPORT_TARGET="$ADMIN_BASE/config/domains/$EXPORT_DOMAIN"
-    EXPORT_PATH='.data.settings.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+# Gives the three lists back their values from before the run, with a new token of the admin API.
+restore_module_settings() {
+    admin_login
+    [ -n "$MODULE_SAVED" ] && set_module_settings "$MODULE_SAVED" > /dev/null
+    MODULE_SAVED=""
+}
+
+admin_login
+check_code "POST admin /auth/login" "$ADMIN_CODE" "200"
+MODULE_DOMAIN="${USER#*@}"
+req "$ADMIN_BASE/config/domains/$MODULE_DOMAIN" -H "$H_ADMIN" > /dev/null
+if [ "$(extract '.data.domain_name')" = "$MODULE_DOMAIN" ]; then
+    MODULE_TARGET="$ADMIN_BASE/config/domains/$MODULE_DOMAIN"
+    MODULE_PATH='.data.settings.USER_MODULE_SETTINGS'
 else
-    EXPORT_TARGET="$ADMIN_BASE/config/domain-default"
-    req "$EXPORT_TARGET" -H "$H_ADMIN" > /dev/null
-    EXPORT_PATH='.data.USER_MODULE_SETTINGS.SOGO_D_FOLDER_DISABLE_EXPORT'
+    MODULE_TARGET="$ADMIN_BASE/config/domain-default"
+    req "$MODULE_TARGET" -H "$H_ADMIN" > /dev/null
+    MODULE_PATH='.data.USER_MODULE_SETTINGS'
 fi
-EXPORT_SAVED=$(body | jq -c "$EXPORT_PATH // []")
-trap 'restore_disable_export; rm -f "$TMPFILE" "$HDRFILE"' EXIT
-CODE=$(set_disable_export "$(jq -c '. - ["contact"]' <<< "$EXPORT_SAVED")")
-check_code "PATCH admin domain: contact export allowed (SOGO_D_FOLDER_DISABLE_EXPORT)" "$CODE" "200"
+MODULE_SAVED=$(body | jq -c --argjson names "$MODULE_SETTINGS" \
+    "($MODULE_PATH // {}) as \$s | reduce \$names[] as \$n ({}; .[\$n] = (\$s[\$n] // []))")
+trap 'restore_module_settings; rm -f "$TMPFILE" "$HDRFILE"' EXIT
+CODE=$(set_module_settings "$(jq -c 'map_values(. - ["contact"])' <<< "$MODULE_SAVED")")
+check_code "PATCH admin domain: contact export and shares allowed (SOGO_D_FOLDER_DISABLE_*)" "$CODE" "200"
 
 # 2. ADDRESS BOOK CRUD
 step "2. Address book - create"

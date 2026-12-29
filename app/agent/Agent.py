@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timezone
-from typing import Any, TYPE_CHECKING
+from typing import Any, Callable, TYPE_CHECKING
 
 from celery import Celery
 from celery.schedules import crontab
@@ -183,7 +183,9 @@ class Agent:
             len(self._job_handlers), sorted(self._job_handlers.keys()),
         )
 
-    def register_lifecycle_hooks(self, persistency: JobPersistency, cache: ClientRedis) -> None:  # pylint: disable=too-many-statements
+    def register_lifecycle_hooks(self, persistency: JobPersistency, cache: ClientRedis,  # pylint: disable=too-many-statements
+                                 on_job_start: Callable[[str | None], None] | None = None,
+                                 on_job_end: Callable[[], None] | None = None) -> None:
         """Wire Celery signals to JobPersistency and release the concurrency lock.
 
         Connects five signals - prerun, postrun, retry, failure, revoked - so that
@@ -202,7 +204,18 @@ class Agent:
         :type persistency: JobPersistency
         :param cache: ClientRedis used to release the concurrency lock.
         :type cache: ClientRedis
+        :param on_job_start: called with the uid of the job's user (None for a system job)
+            before the other prerun hooks, e.g. to set the log context.
+        :type on_job_start: Callable[[str | None], None] | None
+        :param on_job_end: called after the other postrun hooks.
+        :type on_job_end: Callable[[], None] | None
         """
+
+        if on_job_start is not None:
+            # Connected first so the other prerun hooks already log with the job's context
+            @task_prerun.connect(weak=False)
+            def _on_job_start(kwargs: dict[str, Any] | None = None, **_: Any) -> None:
+                on_job_start((kwargs or {}).get("user_uid"))
 
         def _release_concurrency_lock(state: JobState) -> None:
             # Only jobs that took a lock (max_concurrent > 0) have one to release.
@@ -265,6 +278,12 @@ class Agent:
                 "job_postrun: job_id=%s name=%s status=%s duration=%.3fs",
                 job_id, current.name, current.status.value, current.duration_seconds or 0.0,
             )
+
+        if on_job_end is not None:
+            # Connected after _on_postrun so its log line still has the job's context
+            @task_postrun.connect(weak=False)
+            def _on_job_end(**_: Any) -> None:
+                on_job_end()
 
         @task_retry.connect(weak=False)
         def _on_retry(

@@ -7,14 +7,14 @@ from email import message_from_bytes
 from email.message import EmailMessage
 from email import policy
 import imaplib
-from logging import WARNING
+from logging import DEBUG
 import re
 import time
 from socket import timeout as sock_timeout, gaierror
 from ssl import SSLError
 
 from app.utils.exceptions import RequestException, BugException
-from app.utils.logger.logger import logger_imap
+from app.utils.logger.logger import log_protocol, logger_imap
 from app.manager.mail.ClientMailServer import ClientMailServer
 from app.module.mail.mime_cid import find_named_part
 from app.utils import errors as err
@@ -27,11 +27,9 @@ _EXCLUDED_SYSTEM_TAGS: frozenset[str] = frozenset(
     flag.lower() for flag in ('\\Deleted', '\\Draft', '\\Flagged', '\\Seen', '\\Answered')
 )
 
-# Maximum debug output from imaplib
-if logger_imap.level < WARNING:
-    imaplib.Debug = 4  # type: ignore[attr-defined]
-else:
-    imaplib.Debug = 0 # type: ignore[attr-defined]
+# imaplib protocol dump: off by default (it writes to stderr, outside logging). A connection turns it on only when
+# logger_imap is at DEBUG, and sends it to logger_imap (see _enable_protocol_log). Off during LOGIN/AUTHENTICATE.
+imaplib.Debug = 0  # type: ignore[attr-defined]
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -547,6 +545,17 @@ class ClientImap(ClientMailServer):
         self.other_users: list[tuple[str, str | None]] = []
         self.shared: list[tuple[str, str | None]] = [] #Careful this is the "public namespace" not the shared between user one
 
+    @staticmethod
+    def _enable_protocol_log(connection: imaplib.IMAP4) -> None:
+        """
+        If logger_imap is at DEBUG for this request (level or user trace), write every command and answer
+        of this connection to it. The greeting, read when the connection is created, is not written
+        """
+        if not logger_imap.isEnabledFor(DEBUG):
+            return
+        setattr(connection, "_mesg", lambda s, secs=None: log_protocol(logger_imap, s))
+        connection.debug = 4
+
     def connect(self) -> None:
         """
         Connect to the IMAP sImapFoldererver according to the encryption.
@@ -555,14 +564,17 @@ class ClientImap(ClientMailServer):
         try:
             if self.encryption == cs.SOCKET_ENC_PLAIN:
                 self.connection = imaplib.IMAP4(self.server, self.port, timeout=self.timeout)
+                self._enable_protocol_log(self.connection)
 
             elif self.encryption == cs.SOCKET_ENC_EXPLICIT_TLS:
                 self.connection = imaplib.IMAP4(self.server, self.port, timeout=self.timeout)
+                self._enable_protocol_log(self.connection)
                 self.connection.starttls(ssl_context=create_ssl_context(self.check_cert, self.ca_path))
 
             elif self.encryption == cs.SOCKET_ENC_IMPLICIT_TLS:
                 self.connection = imaplib.IMAP4_SSL(self.server, self.port, timeout=self.timeout,
                                                     ssl_context=create_ssl_context(self.check_cert, self.ca_path))
+                self._enable_protocol_log(self.connection)
             else:
                 raise BugException(f"Unknown encryption given {self.encryption}")
             self.connected = True

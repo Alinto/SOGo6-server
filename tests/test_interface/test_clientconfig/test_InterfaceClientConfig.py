@@ -58,7 +58,7 @@ def read_domains(monkeypatch):
         return DOMAINS[user.domain]
 
     monkeypatch.setattr(
-        interface_module, "init_get_system_and_default_domain_settings", lambda: (SYSTEM, DEFAULT_DOMAIN)
+        interface_module, "init_get_request_settings", lambda: (SYSTEM, DEFAULT_DOMAIN, {})
     )
     monkeypatch.setattr(interface_module, "init_get_user_domain_settings", domain_settings)
     return read

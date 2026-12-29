@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from app.auth.User import User
-from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
+from app.config.init_config import init_get_request_settings, init_get_user_domain_settings
 from app.config.settings.DomainSettings import MailSettings, MailSettingsObj
 from app.module.calendar.CalendarConst import (REMINDER_EMAIL_DEFAULT_TITLE,
                                                REMINDER_EMAIL_DEFAULT_WINDOW_MINUTES,
@@ -139,7 +139,7 @@ class InterfaceAgentCalendar:
                 by_owner.setdefault(reminder.user_uid, []).append(reminder)
 
         # The same for every owner: read once, and only when there is a mail to send
-        default_domain_settings: dict = init_get_system_and_default_domain_settings()[1] if by_owner else {}
+        default_domain_settings: dict = init_get_request_settings()[1] if by_owner else {}
         for owner_uid, owner_reminders in by_owner.items():
             try:
                 user, domain_settings = self._load_user_with_settings(
@@ -206,7 +206,7 @@ class InterfaceAgentCalendar:
     @staticmethod
     def _load_user(process_setting: ProcessSetting, user_uid: str) -> User:
         """Rehydrate a User from its uid. Same shape as the Flask before_request gives."""
-        _, default_domain_settings = init_get_system_and_default_domain_settings()
+        _, default_domain_settings, _ = init_get_request_settings()
         user, _ = InterfaceAgentCalendar._load_user_with_settings(
             process_setting=process_setting, user_uid=user_uid, default_domain_settings=default_domain_settings
         )

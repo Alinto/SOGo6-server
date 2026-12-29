@@ -70,7 +70,7 @@ def cache(monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch, cache):
-    monkeypatch.setattr(create_app_module, "init_get_system_and_default_domain_settings", lambda: ({}, {}))
+    monkeypatch.setattr(create_app_module, "init_get_request_settings", lambda: ({}, {}, {}))
     domains = []
     def fake_domain_settings(domain, default):
         domains.append(domain)

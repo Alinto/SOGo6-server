@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.auth.User import UserAnonymous
-from app.config.init_config import init_get_system_and_default_domain_settings, init_get_user_domain_settings
+from app.config.init_config import init_get_request_settings, init_get_user_domain_settings
 from app.config.settings.DomainSettings import (
     AuthSettings,
     AuthSettingsObj,
@@ -89,7 +89,7 @@ class InterfaceClientConfig:
         """Return the configuration a mail client discovers from an address: the mail account of its domain, the login
         being the address. None for an address refused (see _login), a domain that does not configure the clients
         (see _domain_refusal) or without mail account."""
-        system_settings, default_domain_settings = init_get_system_and_default_domain_settings()
+        system_settings, default_domain_settings, _ = init_get_request_settings()
         login: str | None = self._login(address, SystemSettingsObj(system_settings.get(SystemSettings.subparent, {})))
         domain: str | None = get_domain_from_mail(login) if login is not None else None
         if login is None or not domain:

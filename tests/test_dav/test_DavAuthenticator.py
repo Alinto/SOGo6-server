@@ -84,7 +84,7 @@ def env():
         patch("app.dav.DavAuthenticator.InterfaceAuthUser", return_value=interface) as interface_class,
         patch("app.dav.DavAuthenticator.DavLoginLimiter", return_value=limiter) as limiter_class,
         patch("app.dav.DavAuthenticator.DavLoginCache", return_value=login_cache),
-        patch("app.dav.DavAuthenticator.init_get_system_and_default_domain_settings", return_value=(SYSTEM, {})),
+        patch("app.dav.DavAuthenticator.init_get_request_settings", return_value=(SYSTEM, {}, {})),
         patch("app.dav.DavAuthenticator.init_get_user_domain_settings", return_value=USER_DOMAIN),
     ):
         yield SimpleNamespace(
@@ -185,8 +185,8 @@ def test_login_altering_queries_refused(env, login):
 )
 def test_login_refused_by_domain_rules(env, system, login):
     with patch(
-        "app.dav.DavAuthenticator.init_get_system_and_default_domain_settings",
-        return_value=({SystemSettings.subparent: system}, {}),
+        "app.dav.DavAuthenticator.init_get_request_settings",
+        return_value=({SystemSettings.subparent: system}, {}, {}),
     ):
         with pytest.raises(RequestException) as ex:
             _authenticator().authenticate(_request(credentials=login + ":secret"), CACHE)
@@ -197,8 +197,8 @@ def test_login_refused_by_domain_rules(env, system, login):
 def test_known_domain_with_other_case_allowed(env):
     system = {"SOGO_S_REJECT_UNKNOWN_DOMAIN": True, "SOGO_S_KNOWN_DOMAIN": ["Example.ORG"]}
     with patch(
-        "app.dav.DavAuthenticator.init_get_system_and_default_domain_settings",
-        return_value=({SystemSettings.subparent: system}, {}),
+        "app.dav.DavAuthenticator.init_get_request_settings",
+        return_value=({SystemSettings.subparent: system}, {}, {}),
     ):
         _authenticator().authenticate(_request(credentials="alice@example.org:secret"), CACHE)
     assert env.interface.checked == [("alice@example.org", "secret")]
@@ -206,8 +206,8 @@ def test_known_domain_with_other_case_allowed(env):
 
 def test_domainless_login_allowed(env):
     with patch(
-        "app.dav.DavAuthenticator.init_get_system_and_default_domain_settings",
-        return_value=({SystemSettings.subparent: {"SOGO_S_DOMAINLESS_LOGIN": True}}, {}),
+        "app.dav.DavAuthenticator.init_get_request_settings",
+        return_value=({SystemSettings.subparent: {"SOGO_S_DOMAINLESS_LOGIN": True}}, {}, {}),
     ):
         _authenticator().authenticate(_request(credentials="alice:secret"), CACHE)
     assert env.interface.checked == [("alice", "secret")]
@@ -356,8 +356,8 @@ def test_account_alias_failure_counted_for_login(env):
 
 def test_account_alias_split_on_first_separator(env):
     with patch(
-        "app.dav.DavAuthenticator.init_get_system_and_default_domain_settings",
-        return_value=({SystemSettings.subparent: {"SOGO_S_DOMAINLESS_LOGIN": True}}, {}),
+        "app.dav.DavAuthenticator.init_get_request_settings",
+        return_value=({SystemSettings.subparent: {"SOGO_S_DOMAINLESS_LOGIN": True}}, {}, {}),
     ):
         context = _authenticator().authenticate(_request(credentials="alice!x@example.org:secret"), CACHE)
     assert env.interface.checked == [("alice", "secret")]

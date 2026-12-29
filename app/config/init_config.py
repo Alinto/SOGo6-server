@@ -5,6 +5,7 @@ from copy import deepcopy
 import importlib
 import json
 import os
+from time import monotonic
 from marshmallow import ValidationError
 
 import app.module
@@ -14,8 +15,9 @@ from app.agent.jobs.JobPersistency import JobPersistency
 from app.manager.agent.ClientAgent import ClientAgent
 from app.module.ModuleInitSogo import ModuleInitSogo
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
-from app.utils.exceptions import AggravatedException, BugException
-from app.utils.logger.logger import logger
+from app.utils.exceptions import AggravatedException, BugException, RequestException
+from app.config.settings.DebugSettings import apply_debug_settings
+from app.utils.logger.logger import logger, set_log_context, clear_log_context
 from app.utils.dict import merge_patch
 from app.utils import constants as cs
 
@@ -230,15 +232,52 @@ def init_sogo() -> tuple[int, ClientRedis, ClientAgent]:
 
     return sogo_state, cache_client, agent_client
 
-def init_get_system_and_default_domain_settings() -> tuple[dict, dict]:
+def init_get_request_settings() -> tuple[dict, dict, dict]:
     """
-    Return the sysem and default domain settings
+    Return the system, default domain and debug settings, read in one query on every request
 
-    :return: (system_settings, default_dimain_settings)
-    :rtype: tuple[dict, dict]
+    :return: (system_settings, default_domain_settings, debug_settings)
+    :rtype: tuple[dict, dict, dict]
     """
     config_module = ModuleAdminConfig(process_config)
-    return config_module.get_both_system_and_default_domain_settings()
+    return config_module.get_request_settings()
+
+
+class JobLogContext:
+    """
+    Log context of the agent jobs: applies the debug settings, read at most every max_age seconds
+    as jobs do not read the settings like requests do, then sets the user of the job.
+    """
+    def __init__(self, max_age: float = 30.0) -> None:
+        self.max_age = max_age
+        self._read_at: float | None = None
+
+    def start(self, user_uid: str | None) -> None:
+        """
+        Called before each job
+
+        :param user_uid: uid of the user of the job, None for a system job
+        :type user_uid: str | None
+        """
+        now = monotonic()
+        if self._read_at is None or now - self._read_at >= self.max_age:
+            self._read_at = now
+            config_module = ModuleAdminConfig(process_config)
+            try:
+                apply_debug_settings(config_module.get_debug_settings())
+            except (AggravatedException, RequestException) as e:
+                #The job must run even if the debug settings can't be read
+                logger.warning("Debug settings could not be read, keeping the current ones: %s", e)
+            finally:
+                config_module.close()
+        set_log_context(user_uid or "")
+
+    @staticmethod
+    def end() -> None:
+        """
+        Called after each job
+        """
+        clear_log_context()
 
 def init_get_user_domain_settings(user: User, default_domain_settings: dict) -> dict:
     """

@@ -201,9 +201,12 @@ TB_PID=""
 
 # Whether step F8 or 61c changed the settings of the domain, given back at exit
 DOMAIN_CHANGED=""
+# The lists of USER_MODULE_SETTINGS step 1 changes to put the domain in test state, given back at exit
+MODULE_SAVED=""
 cleanup() {
     # The domain settings steps F8 and 61c change, given back whatever the outcome of the run
     [ -n "$DOMAIN_CHANGED" ] && restore_domain_settings
+    [ -n "$MODULE_SAVED" ] && restore_module_settings
     if [ -n "$TB_PID" ]; then
         kill "$TB_PID" 2>/dev/null || true
         wait "$TB_PID" 2>/dev/null || true
@@ -506,6 +509,54 @@ if [ -z "$TOKEN" ]; then
 fi
 H_AUTH="Authorization: Bearer $TOKEN"
 H_JSON="Content-Type: application/json"
+
+# The shares of the calendars and of the address books, to users and to anyone, and their export are refused while
+# "calendar" and "contact" are in SOGO_D_FOLDER_DISABLE_SHARING, SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH and
+# SOGO_D_FOLDER_DISABLE_EXPORT, which the domains hold by default. They are taken out of them through the admin API, as
+# ADMIN_LOGIN with ADMIN_PASSWORD (default: admin, admin, of the devcontainer), and the three lists given back at exit.
+ADMIN_BASE="${BASE%/user/v1}/admin/v1"
+ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
+MODULE_SETTINGS='["SOGO_D_FOLDER_DISABLE_EXPORT", "SOGO_D_FOLDER_DISABLE_SHARING", "SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH"]'
+
+# Sets settings of USER_MODULE_SETTINGS through the admin API: in the own configuration of the domain of the user, else
+# in the configuration every domain without one takes. Argument: the JSON object of the settings.
+set_module_settings() {
+    req -X PATCH "$MODULE_TARGET" -H "$H_MODULE_ADMIN" -H "Content-Type: application/json" \
+        -d "{\"settings\": {\"USER_MODULE_SETTINGS\": $1}}"
+}
+
+# Logs in to the admin API, the header of its token in H_MODULE_ADMIN and the HTTP code in ADMIN_CODE: a token lasts 30
+# minutes, which an interactive run can outlast.
+admin_login() {
+    ADMIN_CODE=$(req -X POST "$ADMIN_BASE/auth/login" -H "Content-Type: application/json" \
+        -d "{\"username\":\"$ADMIN_LOGIN\",\"password\":\"$ADMIN_PASSWORD\"}")
+    H_MODULE_ADMIN="Authorization: Bearer $(extract '.data.jwt_token')"
+}
+
+# Gives the three lists back their values from before the run, with a new token of the admin API.
+restore_module_settings() {
+    admin_login
+    set_module_settings "$MODULE_SAVED" > /dev/null
+    MODULE_SAVED=""
+}
+
+admin_login
+check_code "POST admin /auth/login" "$ADMIN_CODE" "200"
+MODULE_DOMAIN="${USER#*@}"
+req "$ADMIN_BASE/config/domains/$MODULE_DOMAIN" -H "$H_MODULE_ADMIN" > /dev/null
+if [ "$(extract '.data.domain_name')" = "$MODULE_DOMAIN" ]; then
+    MODULE_TARGET="$ADMIN_BASE/config/domains/$MODULE_DOMAIN"
+    MODULE_PATH='.data.settings.USER_MODULE_SETTINGS'
+else
+    MODULE_TARGET="$ADMIN_BASE/config/domain-default"
+    req "$MODULE_TARGET" -H "$H_MODULE_ADMIN" > /dev/null
+    MODULE_PATH='.data.USER_MODULE_SETTINGS'
+fi
+MODULE_SAVED=$(body | jq -c --argjson names "$MODULE_SETTINGS" \
+    "($MODULE_PATH // {}) as \$s | reduce \$names[] as \$n ({}; .[\$n] = (\$s[\$n] // []))")
+CODE=$(set_module_settings "$(jq -c 'map_values(. - ["calendar", "contact"])' <<< "$MODULE_SAVED")")
+check_code "PATCH admin domain: calendar and contact shares and export allowed (SOGO_D_FOLDER_DISABLE_*)" "$CODE" "200"
 
 CODE=$(req -X POST "$BASE/calendars" -H "$H_JSON" -H "$H_AUTH" -d '{
         "name": "DAV tests & <checks>",
@@ -3338,9 +3389,6 @@ info "The invitation carries the files of the event as attachments of its mail, 
   going again, without them; changed here through the admin API and given back at the end. Needs a mailbox for
   $OTHER, read with the REST API."
 
-ADMIN_BASE="${BASE%/user/v1}/admin/v1"
-ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
 DOMAIN="${USER#*@}"
 
 # Changes the settings of the files of the invitations through the admin API: of the own configuration of the domain
