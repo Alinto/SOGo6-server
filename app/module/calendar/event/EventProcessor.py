@@ -556,6 +556,40 @@ class EventProcessor:
             nothing, or, accepted, the start of the event already; ERROR_CALENDAR_JSON_PARSE_FAILED when the event would
             end after 9999; the errors of update_event.
         """
+        source, target = self._proposal_target(
+            calendar_user=calendar_user, event_key=event_key, recurrence_id=recurrence_id
+        )
+        proposing: CalAttendee = AttendanceEngine.require_proposal(target, attendee_email)
+        if not accept:
+            return AttendanceEngine.decline_proposal(source=source, event=target, proposing=proposing)
+        return self.update_event(
+            calendar_user=calendar_user,
+            event_key=target.require_key,
+            event_update=AttendanceEngine.accepted_proposal(event=target, proposing=proposing),
+            organizer=target.organizer or CalOrganizer(email=calendar_user.owner.mail),
+            resources=resources,
+        )
+
+    def get_proposal_target(
+        self, calendar_user: CalendarUser, event_key: str, recurrence_id: datetime | None = None
+    ) -> CalEvent:
+        """Return the event, or with recurrence_id its detached occurrence, whose proposals the owner answers (see
+        answer_proposal), with its own attendees.
+
+        :raises RequestException: the errors of answer_proposal before it reads the proposal
+        """
+        _, target = self._proposal_target(calendar_user=calendar_user, event_key=event_key, recurrence_id=recurrence_id)
+        return target
+
+    def _proposal_target(
+        self, calendar_user: CalendarUser, event_key: str, recurrence_id: datetime | None
+    ) -> tuple[CalendarSource, CalEvent]:
+        """Return the calendar and the event, or its detached occurrence with recurrence_id, an organizer answers the
+        proposals of, once the owner organizes it and the user may modify it.
+
+        :raises RequestException: ERROR_CALENDAR_EVENT_NOT_FOUND for a task; ERROR_CALENDAR_NOT_ORGANIZER when the owner
+            does not organize the event; ERROR_CALENDAR_NO_PROPOSAL for an occurrence not detached
+        """
         source, event = self._sources.require_event(calendar_user.owner.uid, event_key)
         if event.component_type == ComponentType.TASK:
             raise RequestException(error=err.ERROR_CALENDAR_EVENT_NOT_FOUND)
@@ -573,16 +607,7 @@ class EventProcessor:
             self._acl.check_permission(
                 perms, CalendarPermissionAction.MODIFY, event=target, calendar_user=calendar_user
             )
-        proposing: CalAttendee = AttendanceEngine.require_proposal(target, attendee_email)
-        if not accept:
-            return AttendanceEngine.decline_proposal(source=source, event=target, proposing=proposing)
-        return self.update_event(
-            calendar_user=calendar_user,
-            event_key=target.require_key,
-            event_update=AttendanceEngine.accepted_proposal(event=target, proposing=proposing),
-            organizer=target.organizer or CalOrganizer(email=calendar_user.owner.mail),
-            resources=resources,
-        )
+        return source, target
 
     def clean(self, user_uid: str | None = None, calendar_key: str | None = None) -> int:
         """Physically remove soft-deleted event and reminder rows.
@@ -598,7 +623,7 @@ class EventProcessor:
             total += repo_event.purge_deleted(calendar_key)
             total += repo_reminder.purge_deleted()
         elif user_uid is not None:
-            keys: list[str] = [s.calendar.require_key for s in self._sources.get_all(user_uid)]
+            keys: list[str] = [s.calendar.require_key for s in self._sources.get_all_owned(user_uid)]
             total += sum(repo_event.purge_deleted(k) for k in keys)
             total += repo_reminder.purge_deleted()
         return total

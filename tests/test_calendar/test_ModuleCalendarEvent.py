@@ -742,11 +742,26 @@ def test_clean_by_user_uid_aggregates_across_calendars():
     source1 = _make_source("cal-1")
     source2 = _make_source("cal-2")
     module = _build_module({"cal-1": source1, "cal-2": source2})
+    module._sources.get_all_owned.return_value = [source1, source2]
     module._db.delete_row_in_table.return_value = 2
     count = module.clean(user_uid="user@example.com")
     # 2 events per calendar (2*2=4) + 2 reminders purged = 6
     assert count == 6
     assert module._db.delete_row_in_table.call_count == 3
+
+
+def test_clean_by_user_uid_leaves_the_calendars_shared_with_the_user():
+    """Only the calendars the user owns are purged: the deleted rows of a calendar another owner shares with them
+    stay theirs."""
+    own, shared = _make_source("cal-own"), _make_source("cal-shared")
+    module = _build_module({"cal-own": own, "cal-shared": shared})
+    module._sources.get_all_owned.return_value = [own]
+    module._db.delete_row_in_table.return_value = 1
+    module.clean(user_uid="user@example.com")
+    purged = [repr(call.kwargs.get("condition", call.args[-1] if call.args else None))
+              for call in module._db.delete_row_in_table.call_args_list]
+    assert any("cal-own" in condition for condition in purged)
+    assert not any("cal-shared" in condition for condition in purged)
 
 
 def test_clean_no_args_returns_zero():

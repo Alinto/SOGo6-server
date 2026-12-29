@@ -457,6 +457,18 @@ def test_propose_new_time_for_an_occurrence_keeps_its_answer():
     )
 
 
+def test_proposal_target_of_an_occurrence():
+    """The proposal answered for an occurrence is the one of that detached occurrence, with its own attendees."""
+    event = _organized_with_a_proposal()
+    occurrence = _make_event(key="occ-key", organizer=_organizer("attendee@example.com"),
+                             attendees=[CalAttendee(email="room@example.com")], recurrence_id=_dt(2026, 6, 8, 9))
+    source = _make_source(events=[event])
+    source.get_event_by_recurrence_id = lambda uid, recurrence_id: occurrence
+    module = _build_module({"cal-key": source})
+    assert module.get_proposal_target(_fake_user(), "evt-key") is event
+    assert module.get_proposal_target(_fake_user(), "evt-key", recurrence_id=_dt(2026, 6, 8, 9)) is occurrence
+
+
 def test_decline_new_time_without_proposal():
     """Nothing proposed: nothing to decline, no DECLINECOUNTER."""
     event = _make_event(

@@ -302,6 +302,14 @@ class ModuleCalendar:  # pylint: disable=too-many-public-methods,too-many-instan
             recurrence_id=recurrence_id,
         )
 
+    def get_proposal_target(
+        self, calendar_user: CalendarUser, event_key: str, recurrence_id: datetime | None = None
+    ) -> CalEvent:
+        """See EventProcessor.get_proposal_target."""
+        return self._events.get_proposal_target(
+            calendar_user=calendar_user, event_key=event_key, recurrence_id=recurrence_id
+        )
+
     def answer_proposal(  # pylint: disable=too-many-arguments
         self, calendar_user: CalendarUser, event_key: str, attendee_email: str, accept: bool,
         recurrence_id: datetime | None = None, resources: list[CalResource] | None = None,

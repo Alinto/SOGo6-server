@@ -698,7 +698,7 @@ def test_answering_an_invitation_books_no_resource(status):
 
 def test_accept_new_time_books_resources_and_does_not_mail_them():
     module = MagicMock()
-    module.get_event.return_value = _make_event(
+    module.get_proposal_target.return_value = _make_event(
         organizer=CalOrganizer(email="user@example.com"),
         attendees=[CalAttendee(email="bob@example.com"), CalAttendee(email="Room1@example.com")],
     )
@@ -718,13 +718,27 @@ def test_accept_new_time_books_resources_and_does_not_mail_them():
 
 def test_accept_new_time_refused_booking_returns_conflicts():
     module = MagicMock()
-    module.get_event.return_value = _make_event(attendees=[CalAttendee(email="Room1@example.com")])
+    module.get_proposal_target.return_value = _make_event(attendees=[CalAttendee(email="Room1@example.com")])
     module.answer_proposal.side_effect = ResourceBookingException(err.ERROR_CALENDAR_RESOURCE_MAX_BOOKINGS, [])
     inter = _resource_interface(module)
     response, status = inter.accept_new_time("evt-key", {"attendee": "bob@example.com"})
     assert (status, response["error_code"]) == (409, err.ERROR_CALENDAR_RESOURCE_MAX_BOOKINGS.c)
     assert response["conflicts"] == []
     inter._mail_outgoing.send_raw_message.assert_not_called()
+
+
+def test_accept_new_time_of_an_occurrence_books_its_own_resources():
+    """A room invited to the occurrence alone is looked up among the attendees of that occurrence."""
+    module = MagicMock()
+    module.get_proposal_target.return_value = _make_event(attendees=[CalAttendee(email="Room1@example.com")])
+    module.answer_proposal.return_value = _make_event(organizer=CalOrganizer(email="user@example.com"), sequence=2)
+    inter = _resource_interface(module)
+    recurrence_id = _dt(2026, 3, 8, 9)
+
+    inter.accept_new_time("evt-key", {"attendee": "bob@example.com", "recurrence_id": recurrence_id})
+
+    assert module.get_proposal_target.call_args.kwargs["recurrence_id"] == recurrence_id
+    assert [r.uid for r in module.answer_proposal.call_args.kwargs["resources"]] == ["room1"]
 
 
 def _freebusy_interface(module):

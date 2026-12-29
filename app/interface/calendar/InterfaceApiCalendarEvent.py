@@ -238,9 +238,13 @@ class InterfaceApiCalendarEvent(InterfaceApiCalendarBase):
         """
         try:
             calendar_user: CalendarUser = self._event_user_for(event_key)
+            # The resources of the event moved, the occurrence alone with recurrence_id: its attendees are its own
             resources: list[CalResource] = (
                 self._find_resources(
-                    attendee.email for attendee in self.module.get_event(calendar_user, event_key).attendees
+                    attendee.email
+                    for attendee in self.module.get_proposal_target(
+                        calendar_user=calendar_user, event_key=event_key, recurrence_id=body.get("recurrence_id")
+                    ).attendees
                 )
                 if self._user_source_module.has_resource_source()
                 else []
