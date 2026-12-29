@@ -106,6 +106,8 @@ class InterfaceApiAdminConfig:
             _, ret_values = self.module.update_domain_default_settings(new_param)
         except ValidationError as ex:
             return create_api_base_response(ex.messages, err.ERROR_VALIDATION_ERROR)
+        except RequestException as ex:
+            return create_api_base_response(str(ex), ex.error)
         return create_api_base_response(ret_values)
 
     def get_all_setting_user_default(self) -> tuple[dict, int]:
@@ -245,3 +247,4 @@ class InterfaceApiAdminConfig:
         except ValidationError as ex:
             return create_api_base_response(ex.messages, err.ERROR_VALIDATION_ERROR)
         return create_api_base_response(ret_values)
+

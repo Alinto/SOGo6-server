@@ -80,6 +80,7 @@ class UserProfileGetRetSchema(ApiBaseResponse):
             "USER_SECURITY": {}
             },
             "ui": {
+            "HAS_RESOURCES": False,
             "SOGO_D_ALLOW_EXT_MAIL_ACCOUNT": True,
             "SOGO_D_AUTOCOMPLETION_MIN_LEN": 2,
             "SOGO_D_CALDAV_ENABLED": True,

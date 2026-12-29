@@ -132,6 +132,37 @@ class RepositoryEvent:
         )
         return [self._row_to_event(row) for row in rows]
 
+    def find_rows_for_admin(
+        self, calendar_key: str, start: datetime, end: datetime, include_deleted: bool,
+    ) -> list[tuple[CalEvent, bool]]:
+        """Return the stored rows of a calendar (events and tasks, masters and detached occurrences)
+        overlapping [start, end], with their soft-delete flag, for the administration.
+
+        Rows are not expanded: a series is its master row (date_start is its first occurrence) plus its
+        detached occurrences. A series is kept when it started before end, whatever its last occurrence.
+        """
+        in_range = AndCondition(
+            LessOrEqualCondition(tbl.COL_EVT_DATE_START.name, end),
+            OrCondition(
+                EqualCondition(tbl.COL_EVT_IS_RECURRING.name, True),
+                OrCondition(
+                    IsNullCondition(tbl.COL_EVT_DATE_END.name),
+                    GreaterOrEqualCondition(tbl.COL_EVT_DATE_END.name, start),
+                ),
+            ),
+        )
+        condition = AndCondition(EqualCondition(tbl.COL_EVT_CALENDAR_KEY.name, calendar_key), in_range)
+        if not include_deleted:
+            condition = AndCondition(condition, EqualCondition(tbl.COL_EVT_IS_DELETED.name, False))
+        rows = self._db.select_from_table(
+            table=tbl.TABLE_EVENT,
+            columns=tbl.TABLE_EVENT.columns,
+            condition=condition,
+            sort_by=tbl.COL_EVT_DATE_START.name,
+        )
+        is_deleted_index: int = _ALL_COLS_NAME.index(tbl.COL_EVT_IS_DELETED.name)
+        return [(self._row_to_event(row), bool(row[is_deleted_index])) for row in rows]
+
     def find_by_key(self, calendar_key: str, key: str) -> CalEvent | None:
         """Return a single event by key within the given calendar, or None."""
         condition = AndCondition(

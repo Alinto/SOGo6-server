@@ -1,3 +1,4 @@
+import re
 from math import log, ceil
 from secrets import token_hex, choice
 from string import ascii_letters, digits
@@ -80,9 +81,15 @@ def generate_uuid() -> str:
     return str(uuid4())
 
 
-def generate_uuid() -> str:
-    """Return a UUID v4 string for use as an opaque resource key."""
-    return str(uuid4())
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def is_uuid(value: str) -> bool:
+    """True if value has the form of a key made by generate_uuid (lowercase, with dashes).
+
+    Check an id coming from a request with it before using it in a Redis key or a query.
+    """
+    return isinstance(value, str) and _UUID_RE.fullmatch(value) is not None
 
 
 def get_unique_token(size: int) -> str:

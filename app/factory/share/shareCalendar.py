@@ -1,17 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from app.factory.share.share import Share
 from app.module.calendar.model.CalendarPermissions import CalendarPermissions
 from app.module.calendar.model.enums.CalendarPermissionAction import CalendarPermissionAction
 from app.module.calendar.model.enums.CalendarShareLevel import CalendarShareLevel
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
-from app.utils import constants as cs
-from app.utils.strings import get_domain_from_mail
-
-if TYPE_CHECKING:
-    from app.factory.share.RepositoryAcl import AclEntry
 
 # Discriminant stored in sogo6_acl.type for calendar shares.
 CALENDAR_RESOURCE_TYPE: str = "calendar"
@@ -54,23 +47,6 @@ class ShareCalendar(Share):
     """
 
     resource_type: str = CALENDAR_RESOURCE_TYPE
-
-    def get_user_or_anyone(self, for_user_uid: str, owner_uid: str, on_key: str) -> AclEntry | None:
-        """Resolve the ACL entry granting for_user_uid access to on_key.
-
-        Priority: an entry addressed specifically to for_user_uid; failing that, the "anyone"
-        pseudo entry (``cs.ANYONE_TO_USER``, "<default>") - but only when for_user_uid and
-        owner_uid belong to the same mail domain, since an "anyone" share only ever means
-        "anyone in the owner's domain".
-        """
-        entry: AclEntry | None = self.get_entry(for_user_uid, on_key)
-        if entry is not None:
-            return entry
-        user_domain: str | None = get_domain_from_mail(for_user_uid)
-        owner_domain: str | None = get_domain_from_mail(owner_uid)
-        if not user_domain or user_domain != owner_domain:
-            return None
-        return self.get_entry(cs.ANYONE_TO_USER, on_key)
 
     @staticmethod
     def level_for_visibility(rights: dict, visibility: EventVisibility) -> CalendarShareLevel:

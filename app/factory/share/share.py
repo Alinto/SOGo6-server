@@ -7,8 +7,10 @@ from app.factory.share.RepositoryAcl import AclEntry, RepositoryAcl
 from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
+from app.utils.logger.logger import logger
 
 if TYPE_CHECKING:
+    from app.factory.share.anyone_scope import AnyoneScope
     from app.manager.db.ClientSQL import ClientSQL
 
 
@@ -18,6 +20,11 @@ class Share(ABC):
     Backed by the single, decentralized ``sogo6_acl`` table (see
     ``app.config.db.tables.TABLE_ACL``): one row per ``(resource_type, key, to_user)``, storing
     that user's rights as a JSON blob whose shape is defined by each concrete subclass.
+
+    "anyone" (``cs.ANYONE_TO_USER``, "<default>") means every user who can see the owner in the
+    address book, when the owner's domain allows sharing with anyone. Checked live per owner by the
+    viewer's scope (see app.factory.share.anyone_scope and set_anyone_scope), so the "anyone" entries
+    are found per owner (get_shared_by), never all at once (get_shared_with lists the named ones).
 
     Concrete subclasses (one per shareable resource type) must:
     - set the ``resource_type`` class attribute (the discriminant stored in the "type" column)
@@ -29,6 +36,76 @@ class Share(ABC):
 
     def __init__(self, db: ClientSQL) -> None:
         self._repo: RepositoryAcl = RepositoryAcl(db)
+        # Scope of the user of the request, set by an interface (the user sources are not reachable
+        # from the modules). None: "anyone" grants nothing.
+        self._anyone_scope: AnyoneScope | None = None
+
+    def set_anyone_scope(self, scope: AnyoneScope | None) -> None:
+        """
+        Give the scope of the user of the request: which owners' "anyone" rows apply to them.
+
+        :param scope: The scope, None: "anyone" grants nothing
+        :type scope: AnyoneScope | None
+        """
+        self._anyone_scope = scope
+
+    def _anyone_applies(self, for_user_uid: str, owner_uid: str) -> bool:
+        """
+        True when the "anyone" rows of owner_uid reach for_user_uid. Only the user of the scope can be answered:
+        for another user nothing is known about what they can see.
+        """
+        scope: AnyoneScope | None = self._anyone_scope
+        if scope is None:
+            return False
+        if scope.viewer_uid != for_user_uid:
+            logger.warning("Share %s: 'anyone' asked for %s with the scope of %s, granting nothing",
+                           self.resource_type, for_user_uid, scope.viewer_uid)
+            return False
+        return scope.applies(owner_uid)
+
+    def get_user_or_anyone(self, for_user_uid: str, on_key: str) -> AclEntry | None:
+        """Resolve the ACL entry granting for_user_uid access to on_key.
+
+        Priority: an entry addressed specifically to for_user_uid; failing that, the "anyone"
+        entry when it reaches for_user_uid (see set_anyone_scope): one check of its owner, cached.
+        """
+        entry: AclEntry | None = self.get_entry(for_user_uid, on_key)
+        if entry is not None:
+            return entry
+        anyone: AclEntry | None = self._repo.find_one(self.resource_type, on_key, cs.ANYONE_TO_USER)
+        if anyone is None or not self._anyone_applies(for_user_uid, anyone.owner):
+            return None
+        return anyone
+
+    def get_shared_with(self, for_user_uid: str) -> list[AclEntry]:
+        """Return the entries granted to for_user_uid by name, one per resource.
+
+        The "anyone" entries are not listed: deciding which ones reach for_user_uid takes one check per owner.
+        They are found per owner (get_shared_by). Resources owned by for_user_uid are left out.
+        """
+        return [entry for entry in self._repo.find_all_for_to_user(self.resource_type, for_user_uid)
+                if entry.owner != for_user_uid]
+
+    def get_shared_by(self, owner_uid: str, for_user_uid: str) -> list[AclEntry]:
+        """Return the entries granting for_user_uid access to the resources of owner_uid, one per resource.
+
+        owner_uid is matched exactly (the uid as the directory gives it). Its own entries win over the "anyone" ones, kept only when they
+        reach for_user_uid (one check per owner, with the uid stored on the entry).
+        """
+        seen: set[str] = set()
+        result: list[AclEntry] = []
+        anyone_applies: dict[str, bool] = {}
+        for entry in self._repo.find_all_of_owner_for(self.resource_type, owner_uid, for_user_uid):
+            if entry.key in seen or entry.owner == for_user_uid:
+                continue
+            if entry.to_user == cs.ANYONE_TO_USER:
+                if entry.owner not in anyone_applies:
+                    anyone_applies[entry.owner] = self._anyone_applies(for_user_uid, entry.owner)
+                if not anyone_applies[entry.owner]:
+                    continue
+            seen.add(entry.key)
+            result.append(entry)
+        return result
 
     @abstractmethod
     def _rights_satisfy(self, rights: dict, rights_needed: Any) -> bool:
@@ -61,21 +138,6 @@ class Share(ABC):
         """Return the single ACL entry for (for_user, on_key), or None if never shared."""
         return self._repo.find_one(self.resource_type, on_key, for_user)
 
-    def get_keys_shared_with(self, for_user: str) -> list[AclEntry]:
-        """Return every ACL entry (one per resource) granted to for_user, across all resources.
-
-        Used to resolve the resources shared *with* a user (as opposed to get_permissions, which
-        resolves the users a given resource is shared *with*).
-        """
-        return self._repo.find_all_for_to_user(self.resource_type, for_user)
-
-    def get_keys_shared_with_anyone_in_domain(self, owner_domain: str) -> list[AclEntry]:
-        """Return every "anyone" ACL entry on a resource whose owner belongs to owner_domain.
-
-        The domain filter is a SQL prefilter: callers must still compare the owner's exact domain.
-        """
-        return self._repo.find_all_for_to_user_by_owner_domain(self.resource_type, cs.ANYONE_TO_USER, owner_domain)
-
     def add_permissions(self, for_user: str, on_key: str, owner: str, rights: dict) -> None:
         """Grant (or overwrite) for_user's rights on the resource identified by on_key.
 
@@ -87,7 +149,8 @@ class Share(ABC):
         """
         if for_user == owner:
             raise RequestException(error=err.ERROR_SHARE_CANNOT_SHARE_WITH_SELF)
-        self._repo.upsert(AclEntry(resource_type=self.resource_type, key=on_key, owner=owner, to_user=for_user, rights=rights))
+        self._repo.upsert(AclEntry(resource_type=self.resource_type, key=on_key, owner=owner, to_user=for_user,
+                                   rights=rights))
 
     def update_permissions(self, for_user: str, on_key: str, rights: dict) -> None:
         """Update for_user's existing rights on the resource identified by on_key.

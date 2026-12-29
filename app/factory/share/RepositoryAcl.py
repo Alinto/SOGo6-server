@@ -3,11 +3,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.db import tables as tbl
-from app.utils.db.Condition import AndCondition, EqualCondition, LikeCondition
+from app.utils import constants as cs
+from app.utils.db.Condition import AndCondition, EqualCondition, OrCondition
 from app.utils.exceptions import BugException
 
 if TYPE_CHECKING:
     from app.manager.db.ClientSQL import ClientSQL
+    from app.utils.db.Condition import Condition
 
 
 # Columns in ALL_ACL_COL order (used for SELECT and row mapping)
@@ -48,74 +50,55 @@ class RepositoryAcl:
             rights=d["rights"] or {},
         )
 
-    def find_all_for_key(self, resource_type: str, key: str) -> list[AclEntry]:
-        """Return every ACL entry (one per to_user) granted on a given resource."""
-        condition = AndCondition(
-            EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
-            EqualCondition(tbl.COL_ACL_KEY.name, key),
-        )
+    def _select(self, condition: Condition, limit: int = 0) -> list[AclEntry]:
         rows = self._db.select_from_table(
             table=tbl.TABLE_ACL,
             columns=tbl.TABLE_ACL.columns,
             condition=condition,
+            limit=limit,
         )
         return [self._row_to_entry(row) for row in rows]
+
+    def find_all_for_key(self, resource_type: str, key: str) -> list[AclEntry]:
+        """Return every ACL entry (one per to_user) granted on a given resource."""
+        return self._select(AndCondition(
+            EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
+            EqualCondition(tbl.COL_ACL_KEY.name, key),
+        ))
 
     def find_one(self, resource_type: str, key: str, to_user: str) -> AclEntry | None:
         """Return the ACL entry for a single (resource, to_user) pair, or None."""
-        condition = AndCondition(
-            AndCondition(
-                EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
-                EqualCondition(tbl.COL_ACL_KEY.name, key),
-            ),
+        entries = self._select(AndCondition(
+            EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
+            EqualCondition(tbl.COL_ACL_KEY.name, key),
             EqualCondition(tbl.COL_ACL_TO_USER.name, to_user),
-        )
-        rows = list(self._db.select_from_table(
-            table=tbl.TABLE_ACL,
-            columns=tbl.TABLE_ACL.columns,
-            condition=condition,
-            limit=1,
-        ))
-        if not rows:
-            return None
-        return self._row_to_entry(rows[0])
+        ), limit=1)
+        return entries[0] if entries else None
 
     def find_all_for_to_user(self, resource_type: str, to_user: str) -> list[AclEntry]:
-        """Return every resource key shared with to_user, for a given resource type."""
-        condition = AndCondition(
+        """Return the entries granted to to_user by name (not the "anyone" ones)."""
+        return self._select(AndCondition(
             EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
             EqualCondition(tbl.COL_ACL_TO_USER.name, to_user),
-        )
-        rows = self._db.select_from_table(
-            table=tbl.TABLE_ACL,
-            columns=tbl.TABLE_ACL.columns,
-            condition=condition,
-        )
-        return [self._row_to_entry(row) for row in rows]
+        ))
 
-    def find_all_for_to_user_by_owner_domain(self, resource_type: str, to_user: str, owner_domain: str) -> list[AclEntry]:
-        """Return every resource shared with to_user whose owner belongs to owner_domain.
+    def find_all_of_owner_for(self, resource_type: str, owner: str, to_user: str) -> list[AclEntry]:
+        """Return the entries of owner's resources granted to to_user or to "anyone", to_user's ones first.
 
-        Used for the "anyone" pseudo-user: the domain is filtered in SQL so a lookup never loads
-        every other domain's "anyone" shares. LIKE is a coarse prefilter only (``_`` is a LIKE
-        wildcard): callers must still compare the owner's exact domain.
+        owner is the uid as the directory gives it, matched exactly (served by idx_acl_type_owner). A resource
+        may come twice (its entry for to_user and its "anyone" one): the caller keeps the first per key.
         """
-        condition = AndCondition(
-            AndCondition(
-                EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
-                EqualCondition(tbl.COL_ACL_TO_USER.name, to_user),
-            ),
-            LikeCondition(tbl.COL_ACL_OWNER.name, f"%@{owner_domain}"),
-        )
-        rows = self._db.select_from_table(
-            table=tbl.TABLE_ACL,
-            columns=tbl.TABLE_ACL.columns,
-            condition=condition,
-        )
-        return [self._row_to_entry(row) for row in rows]
+        entries = self._select(AndCondition(
+            EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
+            EqualCondition(tbl.COL_ACL_OWNER.name, owner),
+            OrCondition(EqualCondition(tbl.COL_ACL_TO_USER.name, to_user),
+                        EqualCondition(tbl.COL_ACL_TO_USER.name, cs.ANYONE_TO_USER)),
+        ))
+        entries.sort(key=lambda entry: entry.to_user != to_user)
+        return entries
 
     def upsert(self, entry: AclEntry) -> None:
-        """Insert a new ACL entry, or update its rights if one already exists for (type, key, to_user)."""
+        """Insert a new ACL entry, or update its rights if one exists for (type, key, to_user)."""
         existing: AclEntry | None = self.find_one(entry.resource_type, entry.key, entry.to_user)
         if existing is None:
             self._db.insert_in_table(
@@ -126,10 +109,8 @@ class RepositoryAcl:
             return
 
         condition = AndCondition(
-            AndCondition(
-                EqualCondition(tbl.COL_ACL_TYPE.name, entry.resource_type),
-                EqualCondition(tbl.COL_ACL_KEY.name, entry.key),
-            ),
+            EqualCondition(tbl.COL_ACL_TYPE.name, entry.resource_type),
+            EqualCondition(tbl.COL_ACL_KEY.name, entry.key),
             EqualCondition(tbl.COL_ACL_TO_USER.name, entry.to_user),
         )
         updated = self._db.update_in_table(
@@ -144,10 +125,8 @@ class RepositoryAcl:
     def delete(self, resource_type: str, key: str, to_user: str) -> int:
         """Physically delete a single ACL entry. Returns the number of rows deleted (0 or 1)."""
         condition = AndCondition(
-            AndCondition(
-                EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
-                EqualCondition(tbl.COL_ACL_KEY.name, key),
-            ),
+            EqualCondition(tbl.COL_ACL_TYPE.name, resource_type),
+            EqualCondition(tbl.COL_ACL_KEY.name, key),
             EqualCondition(tbl.COL_ACL_TO_USER.name, to_user),
         )
         return self._db.delete_row_in_table(table_name=tbl.TABLE_ACL.name, condition=condition)

@@ -5,6 +5,7 @@ from datetime import datetime, time, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from app.module.calendar.booking.ResourceBookingEngine import ResourceBookingEngine
 from app.module.calendar.model.CalFreeBusyPeriod import CalFreeBusyPeriod
 from app.module.calendar.model.enums.EventStatus import EventStatus
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
@@ -129,6 +130,55 @@ class FreeBusyEngine:
             current_date += timedelta(days=1)
 
         return periods
+
+    def compute_resource(
+        self,
+        events: list[CalEvent],
+        start: datetime,
+        end: datetime,
+        max_bookings: int,
+        resource_email: str,
+    ) -> list[CalFreeBusyPeriod]:
+        """Return the busy periods of a resource, from its maximum simultaneous bookings (SOGo 5 rules).
+
+        - max_bookings = 0: no limit, the resource is always free;
+        - max_bookings > 0: busy only where max_bookings bookings overlap (it cannot take one more);
+        - max_bookings < 0: busy from the first booking.
+        Bookings counted are the ones holding a slot, as for the booking check (ResourceBookingEngine.holds_slot):
+        cancelled and transparent events, and bookings the resource declined or delegated, are left out.
+        Titles are never given: who booked a resource and for what is not shown.
+
+        :param resource_email: The resource's address, to find its own status in each booking
+        """
+        if max_bookings == 0:
+            return []
+        threshold: int = 1 if max_bookings < 0 else max_bookings
+        resource_email = resource_email.lower()
+        points: list[tuple[datetime, int]] = []
+        for event in events:
+            if not ResourceBookingEngine.holds_slot(event, resource_email):
+                continue
+            clipped_start = max(event.require_date_start, start)
+            clipped_end = min(event.require_date_end, end)
+            if clipped_start >= clipped_end:
+                continue
+            points.append((clipped_start, 1))
+            points.append((clipped_end, -1))
+        # At the same instant a booking ending frees its place before the next one starts
+        points.sort(key=lambda point: (point[0], point[1]))
+
+        periods: list[CalFreeBusyPeriod] = []
+        current: int = 0
+        busy_since: datetime | None = None
+        for instant, delta in points:
+            current += delta
+            if current >= threshold and busy_since is None:
+                busy_since = instant
+            elif current < threshold and busy_since is not None:
+                if busy_since < instant:
+                    periods.append(CalFreeBusyPeriod(busy_since, instant, FreeBusyType.BUSY))
+                busy_since = None
+        return self._merge(periods)
 
     @staticmethod
     def _merge(periods: list[CalFreeBusyPeriod]) -> list[CalFreeBusyPeriod]:

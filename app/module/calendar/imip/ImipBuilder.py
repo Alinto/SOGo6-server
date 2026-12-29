@@ -8,6 +8,8 @@ from app.module.calendar.imip.ImipMethod import ImipMethod
 from app.module.calendar.serializer.CalEventSerializerIcal import CalEventSerializerIcal
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.module.calendar.model.CalEvent import CalEvent
     from app.module.calendar.model.CalendarUser import CalendarUser
 
@@ -18,38 +20,53 @@ class ImipBuilder:
     """Builds outgoing iMIP email payloads from CalEvent objects (RFC 6047)."""
 
     @staticmethod
-    def build_request(event: CalEvent) -> ImipMessage | None:
+    def _recipients(event: CalEvent, exclude_emails: Iterable[str] | None) -> list[str]:
+        """Attendee addresses to send to, without the excluded ones (compared without case)."""
+        excluded: set[str] = {email.lower() for email in exclude_emails or ()}
+        return [a.email for a in event.attendees if a.email.lower() not in excluded]
+
+    @staticmethod
+    def build_request(event: CalEvent, exclude_emails: Iterable[str] | None = None) -> ImipMessage | None:
         """Build a METHOD:REQUEST message addressed to all attendees.
 
         Sent when an organizer creates or updates an event with attendees.
-        Returns None if the event has no organizer or no attendees.
+        exclude_emails are never addressed (resources: they answer by themselves and get no email),
+        but stay in the attendee list of the iCalendar payload.
+        Returns None if the event has no organizer or nobody to send to.
         """
         if not event.organizer or not event.attendees:
+            return None
+        to_emails: list[str] = ImipBuilder._recipients(event, exclude_emails)
+        if not to_emails:
             return None
         ical = _serializer.build_imip(event, "REQUEST")
         return ImipMessage(
             method=ImipMethod.REQUEST,
             event=event,
             from_email=event.organizer.email,
-            to_emails=[a.email for a in event.attendees],
+            to_emails=to_emails,
             ical_content=ical,
         )
 
     @staticmethod
-    def build_cancel(event: CalEvent) -> ImipMessage | None:
+    def build_cancel(event: CalEvent, exclude_emails: Iterable[str] | None = None) -> ImipMessage | None:
         """Build a METHOD:CANCEL message addressed to all attendees.
 
         Sent when an organizer deletes an event that has attendees.
-        Returns None if the event has no organizer or no attendees.
+        exclude_emails are never addressed (resources), as for build_request.
+        Returns None if the event has no organizer or nobody to send to.
         """
         if not event.organizer or not event.attendees:
+            return None
+        to_emails: list[str] = ImipBuilder._recipients(event, exclude_emails)
+        if not to_emails:
             return None
         ical = _serializer.build_imip(event, "CANCEL")
         return ImipMessage(
             method=ImipMethod.CANCEL,
             event=event,
             from_email=event.organizer.email,
-            to_emails=[a.email for a in event.attendees],
+            to_emails=to_emails,
             ical_content=ical,
         )
 

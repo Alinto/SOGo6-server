@@ -1038,6 +1038,20 @@ class FakeRefreshCache:
         self.locks_taken.append(key)
         return True
 
+    def lock_acquire(self, keys, token, ttl_ms):
+        if any(key in self.data for key in keys):
+            return False
+        for key in keys:
+            self.data[key] = token
+            self.locks_taken.append(key)
+        return True
+
+    def lock_release(self, keys, token):
+        released = [key for key in keys if self.data.get(key) == token]
+        for key in released:
+            del self.data[key]
+        return len(released)
+
     def get(self, key, expected_type):
         return self.data.get(key)
 

@@ -303,6 +303,62 @@ def test_autocomplete_below_min_length_returns_empty_without_querying():
     inter.module.search_all_lists.assert_not_called()
 
 
+def _room_found() -> dict:
+    return {"us_uid": "ldap", "us_name": "Directory", "uid": "room1", "name": "Room 1", "email": "room1@x.com",
+            "description": "2nd floor", "kind": "location", "max_bookings": 2}
+
+
+def test_autocomplete_type_resource_suggests_the_directory_resources_only():
+    inter = _build_interface()
+    inter._user_source_module.search_resources.return_value = [
+        _room_found(), {**_room_found(), "uid": "beamer", "name": "beamer", "email": "beamer@x.com", "max_bookings": 0}]
+    with patch.object(ModuleUserSource, "search_for_all_us") as mock_search:
+        data, _ = inter.autocomplete(" roo ", "resource")
+    mock_search.assert_not_called()
+    inter.module.get_contacts.assert_not_called()
+    inter.module.search_all_lists.assert_not_called()
+    assert inter._user_source_module.search_resources.call_args.args[0] == "roo"
+    assert inter._user_source_module.search_resources.call_args.kwargs["limit"] == 25
+    suggestions = data["data"]["suggestions"]
+    assert [s["contact_key"] for s in suggestions] == ["beamer", "room1"]    # sorted by name
+    assert suggestions[1] == {"type": "contact", "name": "Room 1", "email": "room1@x.com", "contact_key": "room1",
+                              "list_key": None, "member_count": None, "members": None,
+                              "address_book": {"key": "ldap", "name": "Directory"},
+                              "resource": {"description": "2nd floor", "kind": "location", "max_bookings": 2}}
+
+
+def test_autocomplete_type_user_leaves_the_directory_resources_out():
+    inter = _build_interface()
+    inter.module.get_contacts.return_value = ([], 0)
+    inter.module.search_all_lists.return_value = []
+    with patch.object(ModuleUserSource, "search_for_all_us", return_value=[]) as mock_search:
+        inter.autocomplete("ali", "user")
+        assert mock_search.call_args.kwargs["exclude_resources"] is True
+        inter.autocomplete("ali")
+        assert mock_search.call_args.kwargs["exclude_resources"] is False
+    inter._user_source_module.search_resources.assert_not_called()
+
+
+def test_gab_autocomplete_type_filters_the_same_way():
+    inter = _build_interface()
+    inter._user_source_module.search_resources.return_value = [_room_found()]
+    with patch.object(ModuleUserSource, "search_for_all_us", return_value=[]) as mock_search:
+        data, _ = inter.gab_autocomplete("roo", "resource")
+        mock_search.assert_not_called()
+        assert [s["contact_key"] for s in data["data"]["suggestions"]] == ["room1"]
+        inter.gab_autocomplete("ali", "user")
+        assert mock_search.call_args.kwargs["exclude_resources"] is True
+        inter.gab_autocomplete("ali")
+        assert mock_search.call_args.kwargs["exclude_resources"] is False
+
+
+def test_autocomplete_type_resource_below_min_length_searches_nothing():
+    inter = _build_interface()
+    data, _ = inter.autocomplete("r", "resource")
+    assert data["data"]["suggestions"] == []
+    inter._user_source_module.search_resources.assert_not_called()
+
+
 # ========== Export (async enqueue) ==========
 
 def test_export_addressbook_enqueues_with_negotiated_format():

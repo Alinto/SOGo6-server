@@ -224,6 +224,7 @@ class FakeUser:
         self.mail = uid
         self.domain = uid.split("@")[-1]
         self.source_id = "source1"
+        self.user_class = "user"
         self.authenticated = authenticated
         self.domain = uid.split("@")[1] if "@" in uid else ""
 
@@ -1125,3 +1126,43 @@ def test_plain_login_mfa_uses_the_picked_domain(monkeypatch):
     interface.plain_login({"username": "testuser", "password": "secret123", "domain": "example.com"})
 
     assert fake_auth.auth_settings_login_domain == "example.com"
+
+
+# ========== Onboarding of a resource ==========
+
+def _resource_onboarding(monkeypatch, found):
+    """A resource logs in for the first time; found: what its user sources return for its uid."""
+    from unittest.mock import MagicMock  # pylint: disable=import-outside-toplevel
+    user_sources = MagicMock()
+    user_sources.find_resources_by_uid.return_value = found
+    monkeypatch.setattr("app.interface.auth.InterfaceAuthUser.ModuleUserSource.init_from_domain_settings",
+                        lambda _settings: user_sources)
+    interface = object.__new__(InterfaceAuthUser)
+    interface._module_calendar = MagicMock()
+    interface._module_calendar.ensure_resource_calendar.return_value = (FakeCalendarObject("room-cal"), True)
+    interface._module_calendar.create_personal_calendar.return_value = FakeCalendarObject("plain-cal")
+    resource = FakeUser("room1@example.com", "secret")
+    resource.uid = "room1"
+    calendar = interface._onboard_resource_calendar(resource, USER_DOMAIN_SETTINGS, "Europe/Paris")
+    return interface, user_sources, calendar
+
+
+def test_resource_logging_in_gets_its_resource_calendar(monkeypatch):
+    """Created as on a first booking: flagged and shared with its default ACL, so it can still be booked."""
+    from app.module.auth.model.UserSourceResource import UserSourceResource  # pylint: disable=import-outside-toplevel
+    found = UserSourceResource(uid="room1", email="room1@example.com", cn="Room 1", source_id="ldap",
+                               max_bookings=2, default_acl="view-date-time")
+    interface, user_sources, calendar = _resource_onboarding(monkeypatch, {"room1": found})
+
+    assert calendar.key == "room-cal"
+    assert user_sources.find_resources_by_uid.call_args.kwargs["apply_visibility"] is False
+    resource = interface._module_calendar.ensure_resource_calendar.call_args.args[0]
+    assert (resource.uid, resource.default_acl, resource.max_bookings) == ("room1", "view-date-time", 2)
+    interface._module_calendar.create_personal_calendar.assert_not_called()
+
+
+def test_resource_not_found_at_login_gets_a_flagged_calendar(monkeypatch):
+    interface, _, calendar = _resource_onboarding(monkeypatch, {})
+    assert calendar.key == "plain-cal"
+    interface._module_calendar.create_personal_calendar.assert_called_once_with(
+        "room1", tz="Europe/Paris", is_resource=True)

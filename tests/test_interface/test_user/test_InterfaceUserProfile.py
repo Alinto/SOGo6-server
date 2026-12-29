@@ -2,6 +2,8 @@
 Tests unitaires pour InterfaceUserProfile (Interface layer).
 Ces tests utilisent des fake modules pour tester la logique de l'interface.
 """
+import pytest
+
 from app.interface.user.InterfaceUserProfile import InterfaceUserProfile
 from app.utils.exceptions import RequestException
 from app.utils import errors as err
@@ -191,6 +193,33 @@ def test_get_user_profile_with_user_source_settings(monkeypatch):
     # Should use the user's source_id
     assert result["data"]["ui"]["ldap_server"] == "ldap.example.com"
     assert result["data"]["ui"]["ldap_port"] == 389
+    assert result["data"]["ui"]["HAS_RESOURCES"] is False
+
+
+@pytest.mark.parametrize("flags, expected", [
+    ((False, False), False),
+    ((False, True), True),   # another user source of the domain than the user's one
+    ((True, True), True),
+])
+def test_get_user_profile_has_resources(monkeypatch, flags, expected):
+    """HAS_RESOURCES is true when any user source of the domain has resources."""
+    class FakeUserSourceSettings:
+        """Fake UserSourceSettings class."""
+    FakeUserSourceSettings.__name__ = 'UserSourceSettings'
+    monkeypatch.setattr("app.interface.user.InterfaceUserProfile.UserSourceSettings", FakeUserSourceSettings)
+    fake_module = FakeModuleUserProfile(None, None)
+    patch_modules_on_interface(monkeypatch, fake_module, [])
+    interface = InterfaceUserProfile(
+        process_settings={"test": "config"},
+        user_domain={"USER_SOURCE": {"ldap_source": {"US_HAS_RESOURCE": flags[0]},
+                                     "db_source": {"US_HAS_RESOURCE": flags[1]}}},
+        user=FakeUser("testuser@example.com", source_id="ldap_source"),
+    )
+
+    result, status_code = interface.get_user_profile()
+
+    assert status_code == 200
+    assert result["data"]["ui"]["HAS_RESOURCES"] is expected
 
 
 def test_get_user_profile_list_accounts_exception(monkeypatch):
@@ -325,7 +354,7 @@ def test_get_user_profile_empty_domain_schemas(monkeypatch):
     assert status_code == 200
     assert result["data"]["mailboxes"] == fake_module.list_accounts_result
     assert result["data"]["prefs"] == fake_module.get_user_preferences_result
-    assert result["data"]["ui"] == {}
+    assert result["data"]["ui"] == {"HAS_RESOURCES": False}
 
 
 def test_get_user_profile_empty_mailboxes(monkeypatch):

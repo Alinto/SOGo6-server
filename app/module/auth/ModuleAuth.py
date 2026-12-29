@@ -485,7 +485,7 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         got_lock = False
         cache = sogo_cache()
         try:
-            got_lock = cache.set(lock_key, lock_value, cs.SSO_REFRESH_LOCK_TTL, nx=True)
+            got_lock = cache.lock_acquire([lock_key], lock_value, cs.SSO_REFRESH_LOCK_TTL * 1000)
             if not got_lock:
                 self._wait_refresh_lock(cache, lock_key)
 
@@ -504,8 +504,8 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
             return False
         finally:
             try:
-                if got_lock and cache.get(lock_key, str) == lock_value:
-                    cache.delete(lock_key)
+                if got_lock:
+                    cache.lock_release([lock_key], lock_value)
             except (rexc.ConnectionError, rexc.TimeoutError) as e:
                 logger_auth.warning("Cannot release the SSO refresh lock %s, it expires in %ss: %s", lock_key, cs.SSO_REFRESH_LOCK_TTL, repr(e))
             cache.close()

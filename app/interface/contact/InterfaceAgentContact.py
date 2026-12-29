@@ -12,6 +12,8 @@ from typing import Any, Callable, TYPE_CHECKING
 
 from app.auth.User import User
 from app.config.init_config import init_get_user_domain_settings
+from app.interface.share.AnyoneChecker import AnyoneChecker
+from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.contact.ContactConst import IMPORT_BOOK_NAME_PREFIX
 from app.module.contact.jobs.ContactJobKind import ContactJobKind
 from app.module.contact.model.AddressBookContent import AddressBookContent
@@ -49,8 +51,13 @@ class InterfaceAgentContact:
     """
 
     def __init__(self, process_setting: ProcessSetting, user_uid: str) -> None:
-        self.user: User = self._load_user(process_setting, user_uid)
+        user_domain_settings: dict
+        self.user, user_domain_settings = self._load_user_with_settings(process_setting, user_uid)
         self.module: ModuleContact = ModuleContact(process_setting, cache=sogo_cache())
+        # The broker carries the uid only: no unit, so a unit rule (US_UNIT_FIELD) grants nothing here
+        self.module.set_anyone_scope(AnyoneChecker(
+            process_setting, user_domain_settings, self.user, ModuleUserSource.init_from_domain_settings(user_domain_settings),
+            "contact", sogo_cache(), cache_results=False).scope())
         # JSON has no dedicated serializer class: the dict <-> string step is done inline, so the
         # Dict (de)serializers are captured by the JSON closures rather than kept as instance state.
         dict_serializer: AddressBookContentSerializerDict = AddressBookContentSerializerDict()
@@ -154,11 +161,11 @@ class InterfaceAgentContact:
         return key
 
     @staticmethod
-    def _load_user(process_setting: ProcessSetting, user_uid: str) -> User:
+    def _load_user_with_settings(process_setting: ProcessSetting, user_uid: str) -> tuple[User, dict]:
         # pylint: disable=duplicate-code
-        """Rehydrate a User from its uid. Same shape as the Flask before_request gives."""
+        """Rehydrate a User and return it with its resolved domain settings. Same shape as the Flask before_request gives."""
         user: User = User(uid=user_uid)
         user.mail = user_uid
         user_domain_settings: dict = init_get_user_domain_settings(user)
         ModuleUserProfile(process_setting, user_domain_settings).get_user_profile(user)
-        return user
+        return user, user_domain_settings

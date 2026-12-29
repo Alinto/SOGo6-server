@@ -12,6 +12,7 @@ from yarl import URL
 from app.utils.exceptions import AggravatedException, BugException
 from app.utils import errors as err
 from app.utils import constants as cs
+from app.utils import redis_keys as rk
 from app.utils.logger.logger import logger_cache
 
 # Mapping from hash field name to the sorted set that indexes that field.
@@ -24,7 +25,7 @@ SORT_FIELD_TO_ZSET: dict[str, str] = {
 }
 
 #Values of these keys are never written in the logs (MFA secrets, pending enrollments, counters)
-_MASKED_KEY_PREFIXES: tuple[str, ...] = ("mfa:",)
+_MASKED_KEY_PREFIXES: tuple[str, ...] = (rk.MFA,)
 
 #Decrement a counter only if it still exists: a DECR on an expired counter would create it without TTL
 _LUA_DECR_IF_EXISTS = """
@@ -40,6 +41,41 @@ if redis.call('EXISTS', KEYS[1]) == 1 then
     return redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
 end
 return false
+"""
+
+#Locks (see RedisLock): the value of a lock key is the token of its holder, so only the holder releases or
+#extends it. All the keys are taken or none: two requests locking overlapping keys wait for each other, but never
+#forever (a request waiting for a key holds none of the others, so no deadlock).
+_LUA_LOCK_ACQUIRE = """
+for _, key in ipairs(KEYS) do
+    if redis.call('EXISTS', key) == 1 then
+        return 0
+    end
+end
+for _, key in ipairs(KEYS) do
+    redis.call('SET', key, ARGV[1], 'PX', ARGV[2])
+end
+return 1
+"""
+
+_LUA_LOCK_RELEASE = """
+local released = 0
+for _, key in ipairs(KEYS) do
+    if redis.call('GET', key) == ARGV[1] then
+        released = released + redis.call('DEL', key)
+    end
+end
+return released
+"""
+
+_LUA_LOCK_REFRESH = """
+local refreshed = 0
+for _, key in ipairs(KEYS) do
+    if redis.call('GET', key) == ARGV[1] then
+        refreshed = refreshed + redis.call('PEXPIRE', key, ARGV[2])
+    end
+end
+return refreshed
 """
 
 
@@ -602,6 +638,59 @@ class ClientRedis():
         logger_cache.info("Delete cached value for keys '%s'", keys)
 
         return ret
+
+    def lock_acquire(self, keys: list[str], token: str, ttl_ms: int) -> bool:
+        """
+        Take the locks of all the keys for ttl_ms milliseconds, or none if one is already held (atomic).
+
+        :param keys: Lock keys, at least one, all under rk.LOCK ("lock:"): a lock never touches a data key
+        :param token: Value identifying the holder, needed to release or refresh the locks
+        :param ttl_ms: Time to live of the locks, in milliseconds: they expire if the holder dies
+        :return: True if the locks were taken, False if one of them is held
+        """
+        if not keys or any(not key.startswith(rk.LOCK) or key == rk.LOCK for key in keys):
+            raise BugException(f"Lock keys must be under {rk.LOCK}: {keys}", err.ERROR_CACHE_LOCK_KEY_INVALID)
+        if ttl_ms < 1:
+            raise BugException(f"Lock needs a TTL above 0: {ttl_ms}", err.ERROR_CACHE_TTL_BELOW_0)
+        got = bool(self.redis.eval(_LUA_LOCK_ACQUIRE, len(keys), *keys, token, ttl_ms))  # type: ignore [no-untyped-call]
+        logger_cache.debug("Lock %s %s", keys, "taken" if got else "busy")
+        return got
+
+    def lock_release(self, keys: list[str], token: str) -> int:
+        """
+        Release the locks of the keys still held with token (atomic). A lock expired, or taken by someone else
+        since, is left alone.
+
+        :return: Number of locks released
+        """
+        if not keys:
+            return 0
+        released = int(cast(int, self.redis.eval(_LUA_LOCK_RELEASE, len(keys), *keys, token)))  # type: ignore [no-untyped-call]
+        logger_cache.debug("Lock %s released: %s", keys, released)
+        return released
+
+    def lock_refresh(self, keys: list[str], token: str, ttl_ms: int) -> int:
+        """
+        Extend to ttl_ms the locks of the keys still held with token (atomic), for a holder working longer than the TTL.
+
+        :return: Number of locks extended: fewer than the keys means some were lost
+        """
+        if not keys:
+            return 0
+        return int(cast(int, self.redis.eval(_LUA_LOCK_REFRESH, len(keys), *keys, token, ttl_ms)))  # type: ignore [no-untyped-call]
+
+    def exists_each(self, keys: list[str]) -> list[bool]:
+        """
+        Tell for each key if it exists, in one round trip
+
+        :return: One boolean per key, in the same order
+        """
+        if not keys:
+            return []
+        pipe = self.redis.pipeline(transaction=False)
+        for key in keys:
+            pipe.exists(key)
+        return [bool(found) for found in pipe.execute()]
 
 
     def revoke_user_sessions_by_uid(self, uids: list[str], exclude_keys: list[str] | None = None) -> int:

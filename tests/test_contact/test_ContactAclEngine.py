@@ -82,4 +82,4 @@ def test_erase_right_alone_grants_erase_only():
 def test_share_resolved_through_user_or_anyone():
     share = _share_with_rights({RIGHT_VIEW: True})
     ContactAclEngine(share=share).check_permission(_book("alice@x.org"), _user("bob@x.org"), RIGHT_VIEW)
-    share.get_user_or_anyone.assert_called_once_with("bob@x.org", "alice@x.org", "book-1")
+    share.get_user_or_anyone.assert_called_once_with("bob@x.org", "book-1")

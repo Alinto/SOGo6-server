@@ -1,4 +1,5 @@
 # pylint: disable=invalid-sequence-index
+from contextlib import contextmanager
 from app.interface.mail.InterfaceApiMailSend import InterfaceApiMailSend
 from app.config.settings.DomainSettings import MailSettingsObj
 from app.utils.exceptions import RequestException
@@ -34,7 +35,9 @@ class FakeModuleMail:
     def __init__(self):
         # --- Memorisation des args pour vérification ---
         self.save_draft_args = None
-        self.validate_tmp_draft_key_args = None
+        self.locked_draft_for_send_args = None
+        self.lock_held = False
+        self.lock_error: RequestException | None = None
         self.get_headers_from_tmp_draft_args = None
         self.get_attachments_from_tmp_draft_args = None
         self.save_mail_to_folder_args = None
@@ -57,8 +60,16 @@ class FakeModuleMail:
         self.save_draft_args = (account_id, mail_data, key, close)
         return self.save_draft_result
 
-    def validate_tmp_draft_key(self, key):
-        self.validate_tmp_draft_key_args = (key,)
+    @contextmanager
+    def locked_draft_for_send(self, key):
+        self.locked_draft_for_send_args = (key,)
+        if self.lock_error is not None:
+            raise self.lock_error
+        self.lock_held = True
+        try:
+            yield
+        finally:
+            self.lock_held = False
 
     def get_headers_from_tmp_draft(self, key):
         self.get_headers_from_tmp_draft_args = (key,)
@@ -101,9 +112,13 @@ class FakeModuleMailOutgoing:
     def __init__(self):
         self.send_mail_args = None
         self.send_mail_result = object()  # Opaque message object
+        self.lock_held_during_send = None
+        self.mail_module = None
 
     def send_mail(self, account_id, mail_data, extra_headers=None, crypto=None):
         self.send_mail_args = (account_id, mail_data, extra_headers)
+        if self.mail_module is not None:
+            self.lock_held_during_send = self.mail_module.lock_held
         return self.send_mail_result
 
 
@@ -238,7 +253,7 @@ def test_send_mail_success_with_key():
     result, status_code = interface.send_mail(account_id="0", mail_data=mail_data, key="abc123")
 
     assert status_code == 200
-    assert fake_mail.validate_tmp_draft_key_args == ("abc123",)
+    assert fake_mail.locked_draft_for_send_args == ("abc123",)
     assert fake_mail.get_headers_from_tmp_draft_args == ("abc123",)
     assert fake_mail.delete_tmp_draft_args == ("abc123", "0")
 
@@ -289,16 +304,14 @@ def test_send_mail_recipient_limit_exceeded_with_key_skips_draft_processing():
 
     assert result["error_code"] == "S000342"
     assert status_code == 403
-    assert fake_mail.validate_tmp_draft_key_args is None
+    assert fake_mail.locked_draft_for_send_args is None
     assert fake_outgoing.send_mail_args is None
 
 
 def test_send_mail_invalid_key_returns_error():
     """Test that an invalid tmp_draft key aborts sending."""
     fake_mail = FakeModuleMail()
-    fake_mail.validate_tmp_draft_key = lambda key: (_ for _ in ()).throw(
-        RequestException("Key not found", err.ERROR_TMP_DRAFT_NOT_FOUND)
-    )
+    fake_mail.lock_error = RequestException("Key not found", err.ERROR_TMP_DRAFT_NOT_FOUND)
     fake_outgoing = FakeModuleMailOutgoing()
     interface = make_interface(fake_mail_module=fake_mail, fake_outgoing_module=fake_outgoing)
 
@@ -307,6 +320,66 @@ def test_send_mail_invalid_key_returns_error():
     assert result["error_code"] == "S000370"
     assert status_code == 404
     assert fake_outgoing.send_mail_args is None  # send_mail must NOT have been called
+
+
+def test_send_mail_with_key_holds_the_draft_lock_during_the_send():
+    """The draft's lock is held while the mail is sent, and released afterwards."""
+    fake_mail = FakeModuleMail()
+    fake_outgoing = FakeModuleMailOutgoing()
+    fake_outgoing.mail_module = fake_mail
+    interface = make_interface(fake_mail_module=fake_mail, fake_outgoing_module=fake_outgoing)
+
+    _result, status_code = interface.send_mail(account_id="0", mail_data={"subject": "Hi"}, key="abc123")
+
+    assert status_code == 200
+    assert fake_outgoing.lock_held_during_send is True
+    assert fake_mail.lock_held is False
+
+
+def test_send_mail_without_key_takes_no_lock():
+    """A mail sent without a draft key takes no draft lock."""
+    fake_mail = FakeModuleMail()
+    fake_outgoing = FakeModuleMailOutgoing()
+    fake_outgoing.mail_module = fake_mail
+    interface = make_interface(fake_mail_module=fake_mail, fake_outgoing_module=fake_outgoing)
+
+    _result, status_code = interface.send_mail(account_id="0", mail_data={"subject": "Hi"})
+
+    assert status_code == 200
+    assert fake_mail.locked_draft_for_send_args is None
+    assert fake_outgoing.lock_held_during_send is False
+
+
+def test_send_mail_draft_locked_by_another_request_returns_409():
+    """A draft being saved by another request is not sent (409), nothing goes out."""
+    fake_mail = FakeModuleMail()
+    fake_mail.lock_error = RequestException(err.ERROR_TMP_DRAFT_LOCKED.m, err.ERROR_TMP_DRAFT_LOCKED)
+    fake_outgoing = FakeModuleMailOutgoing()
+    interface = make_interface(fake_mail_module=fake_mail, fake_outgoing_module=fake_outgoing)
+
+    result, status_code = interface.send_mail(account_id="0", mail_data={"subject": "Hi"}, key="abc123")
+
+    assert result["error_code"] == "S000371"
+    assert status_code == 409
+    assert fake_outgoing.send_mail_args is None
+    assert fake_mail.delete_tmp_draft_args is None
+
+
+def test_send_mail_with_key_smtp_error_releases_the_lock_and_keeps_the_draft():
+    """An SMTP failure returns the error, releases the lock and keeps the draft."""
+    fake_mail = FakeModuleMail()
+    fake_outgoing = FakeModuleMailOutgoing()
+    fake_outgoing.send_mail = lambda *a, **kw: (_ for _ in ()).throw(
+        RequestException("SMTP connection failed", err.ERROR_SMTP_CONNECTION_FAILED)
+    )
+    interface = make_interface(fake_mail_module=fake_mail, fake_outgoing_module=fake_outgoing)
+
+    result, status_code = interface.send_mail(account_id="0", mail_data={"subject": "Hi"}, key="abc123")
+
+    assert result["error_code"] == "S001400"
+    assert status_code >= 500
+    assert fake_mail.lock_held is False
+    assert fake_mail.delete_tmp_draft_args is None
 
 
 def test_send_mail_smtp_error():

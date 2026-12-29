@@ -40,6 +40,7 @@ from .schemas.addressbook import (
     SharedAddressBookResponseSchema,
     SharedAddressBookSubscribeSchema,
     SharedAddressBookUserListResponseSchema,
+    ResourceListResponseSchema,
 )
 from .schemas.contact import (
     ContactCreateSchema,
@@ -50,6 +51,7 @@ from .schemas.contact import (
     ContactAutocompleteQueryArgsSchema,
     ContactAutocompleteResponseSchema,
     SharedAddressBookQueryArgsSchema,
+    ResourceSearchQueryArgsSchema,
 )
 from .schemas.list import (
     ListCreateSchema,
@@ -217,7 +219,10 @@ class ApiSharedAddressBookUserList(MethodView):
     @blp.arguments(SharedAddressBookQueryArgsSchema, location="query", arg_name="query_args")
     @collection_paginate(blp, can_sort=False, can_filter=False)
     def get(self, query_args: dict, collection_param: CollectionPaginateArgs) -> CustomPaginateResponse:
-        """List the users sharing at least one address book with the user (directly or with anyone in their domain).
+        """List the users sharing at least one address book with the user by name.
+
+        The users sharing with "anyone" only are not listed: find the person in the address book, then list
+        their folders with GET on the owner (below).
 
         Each user carries ``mail`` and ``username``: the owner's complete name from the user source.
 
@@ -234,6 +239,34 @@ class ApiSharedAddressBookUserList(MethodView):
         return interface.get_shared_addressbook_users(collection_param, search=query_args.get("search"))
 
 
+@blp.route("/shared-addressbooks/resources")
+class ApiResourceSearch(MethodView):
+    """API to search the resources (rooms, equipment...) that can be invited to an event."""
+
+    @blp.response(200, ResourceListResponseSchema)
+    @blp.arguments(ResourceSearchQueryArgsSchema, location="query", arg_name="query_args")
+    @collection_paginate(blp, can_sort=False, can_filter=False)
+    def get(self, query_args: dict, collection_param: CollectionPaginateArgs) -> CustomPaginateResponse:
+        """Search the resources of the user sources of the domain (US_HAS_RESOURCE), never the users.
+
+        The address book search (GET /contacts/autocomplete...) is unchanged; this one feeds the resource
+        field of the event form, shown when ``ui.HAS_RESOURCES`` of GET /profile is true. The fields searched
+        are the user source's US_RESOURCE_SEARCH (uid, name and address when not set). Each resource carries
+        ``name``, ``email`` (to invite), ``description`` (US_RESOURCE_EXTRA_INFO), ``kind`` and ``max_bookings``.
+
+        Query parameters:
+        - ``search``: required, case-insensitive substring (minimum 2 non-whitespace characters, otherwise 422).
+          There is no listing of every resource (an administrator lists them with GET /calendar/resources of the admin API).
+        - ``page`` (default 1) / ``page_size`` (default 20, max 100): pagination.
+
+        Resources are ordered by ``name``, then ``email``. The total number of matching resources is
+        returned in the ``X-Pagination`` response header, not in the body.
+        """
+        logger_api.debug("GET /shared-addressbooks/resources user=%s args=%s params=%s", g.user.uid, query_args, collection_param)
+        interface: InterfaceApiContactContact = g.inter
+        return interface.search_resources(collection_param, search=query_args["search"])
+
+
 @blp.route("/shared-addressbooks/<string:key>")
 class ApiSharedAddressBookSubscribe(MethodView):
     """API to list the address books a user shares with the current user, and to subscribe to or unsubscribe from one.
@@ -243,7 +276,10 @@ class ApiSharedAddressBookSubscribe(MethodView):
 
     @blp.response(200, SharedAddressBookListResponseSchema)
     def get(self, key: str) -> ResponseReturnValue:
-        """List the address books the user ``key`` (owner's mail) shares with the user, and whether they subscribed.
+        """List the address books the user ``key`` (owner's uid as the directory gives it, matched exactly) shares with the user, and whether they subscribed.
+
+        Shared by name, or with "anyone" when the user finds the owner in the address book and the owner's domain
+        allows sharing with anyone (SOGO_D_FOLDER_DISABLE_SHARING, SOGO_D_FOLDER_DISABLE_SHARING_ANY_AUTH).
 
         Each address book carries ``username``: the owner's complete name from the user source.
         Address books are ordered by ``name``; the list is not paginated.
@@ -335,10 +371,16 @@ class ApiContactAutocomplete(MethodView):
         Contacts and lists are each capped to a fixed number of results. When ``q`` is shorter than the
         domain's minimum autocompletion length (``SOGO_D_AUTOCOMPLETION_MIN_LEN``), the endpoint returns
         an empty ``suggestions`` list rather than an error. The ``q`` parameter is required (422 if missing).
+
+        Optional ``type`` (422 for another value):
+        - omitted: everything above, the directory users and resources included;
+        - ``user``: the directory resources left out (participants of an event);
+        - ``resource``: the directory resources only, as GET /shared-addressbooks/resources finds them (no personal
+          contacts, no lists), each with ``resource`` (``description``, ``kind``, ``max_bookings``).
         """
-        logger_api.debug("GET /contacts/autocomplete user=%s q=%s", g.user.uid, query_args.get("q"))
+        logger_api.debug("GET /contacts/autocomplete user=%s q=%s type=%s", g.user.uid, query_args.get("q"), query_args.get("type"))
         interface: InterfaceApiContactContact = g.inter
-        return interface.autocomplete(query_args["q"])
+        return interface.autocomplete(query_args["q"], query_args.get("type"))
 
 @blp.route("/contacts/gab/autocomplete")
 class ApiContactGABAutocomplete(MethodView):
@@ -347,10 +389,14 @@ class ApiContactGABAutocomplete(MethodView):
     @blp.response(200, ContactAutocompleteResponseSchema)
     @blp.arguments(ContactAutocompleteQueryArgsSchema, location="query", arg_name="query_args")
     def get(self, query_args: dict) -> ResponseReturnValue:
-        """Return recipient suggestions for the ``q`` query string."""
-        logger_api.debug("GET /contacts/autocomplete user=%s q=%s", g.user.uid, query_args.get("q"))
+        """Suggest the people and resources of the directory (user sources only) for the ``q`` query string.
+
+        Same suggestions as GET /contacts/autocomplete for the directory, same ``type`` parameter: omitted for
+        everything, ``user`` without the resources, ``resource`` for the resources only.
+        """
+        logger_api.debug("GET /contacts/gab/autocomplete user=%s q=%s type=%s", g.user.uid, query_args.get("q"), query_args.get("type"))
         interface: InterfaceApiContactContact = g.inter
-        return interface.gab_autocomplete(query_args["q"])
+        return interface.gab_autocomplete(query_args["q"], query_args.get("type"))
 
 @blp.route("/addressbooks/<string:key>/contacts/<string:contact_key>")
 class ApiContactDetail(MethodView):

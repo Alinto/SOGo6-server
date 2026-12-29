@@ -62,14 +62,12 @@ class CalendarAclEngine:
     def _resolve_shared_permissions(self, calendar: CalCalendar, calendar_user: CalendarUser) -> CalendarPermissions:
         """Look up calendar_user.user's sogo6_acl entry on this calendar, or deny if none.
 
-        Falls back to the "anyone" share ("<default>") when calendar_user.user and the calendar
-        owner share the same mail domain - see ShareCalendar.get_user_or_anyone.
+        Falls back to the "anyone" share ("<default>") when calendar_user.user can see the calendar
+        owner in the address book, user or resource - see Share.get_user_or_anyone.
         """
         if self._share is None or calendar.key is None:
             return CalendarPermissions.denied()
-        entry: AclEntry | None = self._share.get_user_or_anyone(
-            calendar_user.user.uid, calendar_user.owner.uid, calendar.key,
-        )
+        entry: AclEntry | None = self._share.get_user_or_anyone(calendar_user.user.uid, calendar.key)
         if entry is None:
             return CalendarPermissions.denied()
         return self._share.to_calendar_permissions(entry.rights)

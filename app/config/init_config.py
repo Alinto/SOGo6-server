@@ -92,7 +92,7 @@ def check_basic_config() -> bool:
         errors.append(f"System settings invalid or could not be written: {e}")
 
     try:
-        config_module.update_domain_default_settings(domain_data["settings"])
+        config_module.update_domain_default_settings(domain_data["settings"], allow_new_user_sources=True)
         logger.info("Default domain settings written from %s", domain_path)
     except (ValidationError, AggravatedException, BugException) as e:
         errors.append(f"Default domain settings invalid or could not be written: {e}")

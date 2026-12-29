@@ -89,7 +89,10 @@ class ApiAdminConfigDefaultDomain(MethodView):
     @blp.response(200, sch.AdminConfigDefaultDomainGetSchema, example=sch.AdminConfigDefaultDomainGetSchema.example())
     def patch(self, new_data: dict) -> ResponseReturnValue:
         """
-        Singleton, update the default domain setting
+        Singleton, update the default domain setting.
+
+        USER_SOURCE: a new block (any key, no US_UID) gets a generated id, used as its key and US_UID in the
+        result; the US_UID of an existing block cannot change; null deletes a block (and its domain overrides)
         """
         interface_api : InterfaceApiAdminConfig = g.inter
         return interface_api.update_all_setting_domain_default(new_data["settings"])
@@ -160,11 +163,15 @@ class ApiAdminConfigDomain(MethodView):
         return interface_api.get_all_domain_settings(collection_param)
 
     @blp.arguments(sch.AdminConfigDomainPostSchema, example=sch.AdminConfigDomainPostSchema.example(), error_status_code=400)
-    @blp.response(200, sch.AdminConfigDomainGetSchema, example=sch.AdminConfigDomainGetSchema.example())
+    @blp.response(200, sch.AdminConfigDomainWriteRetSchema, example=sch.AdminConfigDomainWriteRetSchema.example())
     @blp.response(400, sch.ApiBaseResponse)
     def post(self, new_data: dict) -> ResponseReturnValue:
         """
-        Collection, create a new set of settings for a domain
+        Collection, create a new set of settings for a domain.
+
+        USER_SOURCE: as for the default domain (a new block gets a generated id, returned in data.settings).
+        data.warnings lists the user sources of the default domain whose connection (US_TYPE, host, port,
+        database, table, base DN) this domain overrides: saved anyway, but that id then names two directories.
         """
         interface_api : InterfaceApiAdminConfig = g.inter
         ret = interface_api.post_new_domain_settings(new_data)
@@ -186,10 +193,13 @@ class ApiAdminConfigDomainSettings(MethodView):
         return ret
 
     @blp.arguments(sch.AdminConfigDomainPatchSchema, example=sch.AdminConfigDomainPatchSchema.example(), error_status_code=400)
-    @blp.response(200)
+    @blp.response(200, sch.AdminConfigDomainWriteRetSchema, example=sch.AdminConfigDomainWriteRetSchema.example())
     def patch(self, new_data: dict, domain_name: str) -> ResponseReturnValue:
         """
-        Resource, update the specified domain settings
+        Resource, update the specified domain settings.
+
+        USER_SOURCE: as for the default domain; null deletes only a block created in this domain.
+        data.warnings: as for POST /domains.
         """
         interface_api : InterfaceApiAdminConfig = g.inter
         return interface_api.update_domain_settings(domain_name, new_data)

@@ -12,6 +12,7 @@ from app.manager.cache.ClientRedis import ClientRedis
 from app.module.admin.ModuleAdminConfig import ModuleAdminConfig
 from app.module.common_module import get_sogo6_database
 from app.update import get_versions_to_update, run_update
+from app.utils import redis_keys as rk
 from app.utils.exceptions import AggravatedException
 from app.utils.logger.logger import logger
 
@@ -65,7 +66,7 @@ class ModuleInitSogo:
         # Test connectivity
         cache_client.ping()
 
-        key = f"init:{getpid()}"
+        key = f"{rk.INIT}{getpid()}"
         # Test writting, reading and deleting
         cache_client.set(key, "simplestring", 60)
         if ret:= cache_client.get(key, str) != "simplestring":
