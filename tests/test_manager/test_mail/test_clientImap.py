@@ -470,6 +470,25 @@ class TestLogin:
         assert client.auth_mech == "login"
         assert fake_conn.logged_in is True
 
+    @pytest.mark.parametrize("password, mech", [("password", None), ("mot de passé", "PLAIN")])
+    def test_login_non_ascii_password(self, password, mech):
+        """The LOGIN command only takes ASCII: AUTHENTICATE PLAIN is used for the other passwords"""
+        fake_conn = FakeIMAPConnection()
+        fake_conn.state = "NONAUTH"
+        client = make_client()
+        client.connection = fake_conn
+
+        with mock.patch.object(client, "namespace"), \
+             mock.patch.object(fake_conn, "authenticate", wraps=fake_conn.authenticate) as authenticate:
+            client.login("user@example.com", password)
+
+        if mech is None:
+            authenticate.assert_not_called()
+        else:
+            sent_mech, response = authenticate.call_args.args
+            assert (sent_mech, response(b"")) == (mech, f"user@example.com\0user@example.com\0{password}")
+        assert fake_conn.logged_in is True
+
     def test_login_reads_capabilities_from_login_response(self):
         fake_conn = FakeIMAPConnection()
         fake_conn.state = "NONAUTH"

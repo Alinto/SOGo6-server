@@ -658,10 +658,14 @@ class ClientImap(ClientMailServer):
             #Disable imaplib logger as it prints the password
             cur_debug = self.connection.debug
             self.connection.debug = 0
-            if self.auth_mech == "login":
+            auth_mech = self.auth_mech
+            if auth_mech == "login" and not (username + password).isascii():
+                # The LOGIN command only takes ASCII, AUTHENTICATE PLAIN is in UTF-8 (RFC 4616)
+                auth_mech = "plain"
+            if auth_mech == "login":
                 logger_imap.info("> b'LOGIN %s <plain_password>", username)
                 success, datas = self._exec_imap4_method(self.connection.login, username, password)
-            elif self.auth_mech in ("plain", "xoauth2", "oauthbearer"):
+            elif auth_mech in ("plain", "xoauth2", "oauthbearer"):
                 if not authname:
                     authname = username
                 conn_by_mech = {
@@ -670,11 +674,10 @@ class ClientImap(ClientMailServer):
                     "oauthbearer": lambda _: f"n,a={username},\x01host={self.server}\x01port={self.port}\x01auth=Bearer {password}\x01\x01"
                 }
                 # The ignores comments are here because mypy is drunk and don't know what IMAP4.authenticate expects or returns
-                auth_mech = self.auth_mech.upper()
-                logger_imap.info("> b'AUTH %s %s <plain_password>", auth_mech, username)
+                logger_imap.info("> b'AUTH %s %s <plain_password>", auth_mech.upper(), username)
                 success, datas = self._exec_imap4_method(self.connection.authenticate, # type: ignore [arg-type]
-                                                         auth_mech,
-                                                         conn_by_mech[self.auth_mech]) # type: ignore [arg-type]
+                                                         auth_mech.upper(),
+                                                         conn_by_mech[auth_mech]) # type: ignore [arg-type]
             else:
                 raise BugException(f"Unsupported imap authentication mechanism: {self.auth_mech}", err.ERROR_IMAP_UNKNWON_AUTH_MECH)
             if not success:
