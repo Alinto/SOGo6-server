@@ -34,6 +34,8 @@ md5, ldap-md5, sha, sha256, sha512 and the salted smd5, ssha, ssha256, ssha512 a
 (hex digest instead of base64),
 e.g. "sha256.hex"; ".b64" / ".base64" means the default base64 (SOGo 5 syntax).
 
+encode_password_for_db and encode_password_for_ldap hash a new password (password change), see UNWRITABLE_PWD_ALGOS.
+
 Note: some databases store the hash with a leading "{SCHEME}" prefix
 (e.g. "{SSHA}xxxxx"). If present, that prefix wins over the configured algo,
 and may also be an alias from SOGo 5 / Dovecot (PWD_ALGO_ALIASES, e.g. {PLAIN-MD5}, {SHA1}).
@@ -48,15 +50,17 @@ import base64
 import os
 import hashlib
 import hmac
+import secrets
 from typing import Callable
 
-from passlib.hash import des_crypt, md5_crypt, sha256_crypt, sha512_crypt, bcrypt, argon2
+from argon2 import PasswordHasher, Type
+from passlib.hash import des_crypt, md5_crypt, nthash, sha256_crypt, sha512_crypt, bcrypt, argon2
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from app.utils.logger.logger import logger
 
 PBKDF2_SALT_LEN = 16
-PBKDF2_DEFAULT_ROUNDS = 5000  # only relevant if you ever need to *generate* a hash, not to verify one
+PBKDF2_DEFAULT_ROUNDS = 5000  # hashes written by SOGo; the rounds of an existing hash are read in it
 PBKDF2_KEY_SIZE_SHA1 = 20
 BCRYPT_MAX_BYTES = 72  # bcrypt ignores what comes after
 
@@ -215,8 +219,8 @@ _ALGOS: dict[str, Callable[..., bool]] = {
     "sha512-crypt":    lambda p, e, **_: sha512_crypt.verify(p, e),
     "ssha512":         lambda p, e, is_hex=False, **_: _check_salted_hash(p, e, hashlib.sha512, 64, is_hex),
     "blf-crypt":       lambda p, e, **_: _check_bcrypt(p, e),
-    "plain":           lambda p, e, **_: hmac.compare_digest(p, e),
-    "none":            lambda p, e, **_: hmac.compare_digest(p, e),
+    "plain":           lambda p, e, **_: hmac.compare_digest(p.encode(), e.encode()),
+    "none":            lambda p, e, **_: hmac.compare_digest(p.encode(), e.encode()),
     "pbkdf2":          lambda p, e, **_: _check_pbkdf2_sha1(p, e),
     "argon2i":         lambda p, e, **_: argon2.verify(p, e),
     "argon2id":        lambda p, e, **_: argon2.verify(p, e),
@@ -377,3 +381,150 @@ def check_password(password: str, encrypted_pwd: str, default_algo: str, sym_key
         # Malformed/unparseable stored hash -> treat as no match, don't crash.
 
         return False
+
+
+# --------------------------------------------------------------------------- #
+# Write a password (password change)
+# --------------------------------------------------------------------------- #
+
+# Verified for existing databases, never written: format unknown before reading a hash (crypt), only 16 bytes of
+# the password count (sym-aes-128-cbc), or secrets made for the mail server (cram-md5, scram-*).
+UNWRITABLE_PWD_ALGOS = frozenset({"crypt", "sym-aes-128-cbc", "cram-md5", "scram-sha-1", "scram-sha-256"})
+
+# rounds of $5$ and $6$: the default of crypt(3), like SOGo 5 and Dovecot. The hash is checked again at each
+# request, with a python implementation: the passlib default (over 500000) would take seconds.
+SHA_CRYPT_ROUNDS = 5000
+
+SALT_LEN = 8
+
+_HASH_FUNCS: dict[str, Callable] = {
+    "md5": hashlib.md5, "ldap-md5": hashlib.md5, "sha": hashlib.sha1, "sha256": hashlib.sha256, "sha512": hashlib.sha512,
+    "smd5": hashlib.md5, "ssha": hashlib.sha1, "ssha256": hashlib.sha256, "ssha512": hashlib.sha512,
+}
+_SALTED_ALGOS = frozenset({"smd5", "ssha", "ssha256", "ssha512"})
+
+# "{SCHEME}" of userPassword understood by LDAP servers (OpenLDAP names). {SHA256}, {SSHA256}, {SHA512}, {SSHA512}
+# need the pw-sha2 module on OpenLDAP, {ARGON2} the argon2 one. No scheme: pbkdf2 (SOGo format) and hex digests.
+LDAP_PWD_SCHEMES: dict[str, str] = {
+    "plain": "CLEARTEXT", "none": "CLEARTEXT",
+    "md5": "MD5", "ldap-md5": "MD5", "smd5": "SMD5", "sha": "SHA", "ssha": "SSHA",
+    "sha256": "SHA256", "ssha256": "SSHA256", "sha512": "SHA512", "ssha512": "SSHA512",
+    "md5-crypt": "CRYPT", "sha256-crypt": "CRYPT", "sha512-crypt": "CRYPT", "blf-crypt": "CRYPT",
+    "argon2i": "ARGON2", "argon2id": "ARGON2",
+}
+
+
+class PasswordTooLongError(ValueError):
+    """The algorithm ignores the end of this password (bcrypt: BCRYPT_MAX_BYTES bytes)"""
+
+
+def _hash_pbkdf2_sha1(password: str) -> str:
+    """Legacy SOGo `$1$<salt>$<rounds>$<hex_hash>`, see _check_pbkdf2_sha1"""
+    salt = secrets.token_hex(PBKDF2_SALT_LEN // 2)
+    derived = hashlib.pbkdf2_hmac("sha1", password.encode(), salt.encode(), PBKDF2_DEFAULT_ROUNDS,
+                                  dklen=PBKDF2_KEY_SIZE_SHA1)
+    return f"$1${salt}${PBKDF2_DEFAULT_ROUNDS}${derived.hex()}"
+
+
+_CRYPT_HASHERS: dict[str, Callable[[str], str]] = {
+    "md5-crypt":    md5_crypt.hash,
+    "sha256-crypt": sha256_crypt.using(rounds=SHA_CRYPT_ROUNDS).hash,
+    "sha512-crypt": sha512_crypt.using(rounds=SHA_CRYPT_ROUNDS).hash,
+    # $2y$: the prefix known by every bcrypt reader (Dovecot, PHP, libxcrypt). 10 rounds: checked at each request
+    "blf-crypt":    bcrypt.using(ident="2y", rounds=10).hash,
+    "argon2i":      PasswordHasher(type=Type.I).hash,
+    "argon2id":     PasswordHasher(type=Type.ID).hash,
+    "pbkdf2":       _hash_pbkdf2_sha1,
+}
+
+
+def is_pwd_algo_writable(value: str, for_ldap: bool = False) -> bool:
+    """
+    Tell if SOGo can write a password with this US_PWD_ALGO value
+
+    :param value: a US_PWD_ALGO value, e.g. "ssha256.hex"
+    :type value: str
+    :param for_ldap: True for the userPassword attribute, which needs a scheme known by the LDAP servers
+    :type for_ldap: bool
+    :rtype: bool
+    """
+    try:
+        algo, is_hex = parse_pwd_algo(value)
+    except ValueError:
+        return False
+    if for_ldap:
+        return not is_hex and algo in LDAP_PWD_SCHEMES
+    return algo not in UNWRITABLE_PWD_ALGOS
+
+
+def _hash_password(password: str, algo: str, is_hex: bool) -> str:
+    """
+    Hash a password, without any "{SCHEME}" prefix
+
+    :raises PasswordTooLongError: bcrypt and more than BCRYPT_MAX_BYTES bytes
+    """
+    if algo in ("plain", "none"):
+        return password
+    if algo in _CRYPT_HASHERS:
+        if algo == "blf-crypt" and len(password.encode()) > BCRYPT_MAX_BYTES:
+            raise PasswordTooLongError(f"bcrypt ignores what comes after {BCRYPT_MAX_BYTES} bytes")
+        return _CRYPT_HASHERS[algo](password)
+    salt = os.urandom(SALT_LEN) if algo in _SALTED_ALGOS else b""
+    raw = _HASH_FUNCS[algo](password.encode() + salt).digest() + salt
+    return raw.hex() if is_hex else base64.b64encode(raw).decode()
+
+
+def encode_password_for_db(password: str, value: str, with_scheme: bool) -> str:
+    """
+    Password as stored in a SQL user source, read back by check_password
+
+    :param password: the clear password
+    :type password: str
+    :param value: a US_PWD_ALGO value, e.g. "sha256.hex"
+    :type value: str
+    :param with_scheme: add the "{SCHEME}" prefix (US_DB_PREPEND_PWD_SCHEME)
+    :type with_scheme: bool
+    :raises PasswordTooLongError: the algorithm ignores the end of this password
+    :raises ValueError: SOGo does not write this algorithm
+    :rtype: str
+    """
+    if not is_pwd_algo_writable(value):
+        raise ValueError(f"SOGo does not write passwords with {value!r}")
+    algo, is_hex = parse_pwd_algo(value)
+    encoded = _hash_password(password, algo, is_hex)
+    # Clear text starting with "{": the prefix is needed, or the password would be read as a scheme
+    if with_scheme or encoded.startswith("{"):
+        # Names also read by Dovecot: its {MD5} is md5-crypt, and it has no {NONE}
+        scheme = {"none": "plain", "md5": "ldap-md5"}.get(algo, algo).upper()
+        encoded = f"{{{scheme}{'.HEX' if is_hex else ''}}}{encoded}"
+    return encoded
+
+
+def encode_password_for_ldap(password: str, value: str) -> str:
+    """
+    Password as stored in the userPassword attribute, with the scheme of LDAP_PWD_SCHEMES
+
+    :param password: the clear password
+    :type password: str
+    :param value: a US_PWD_ALGO value
+    :type value: str
+    :raises PasswordTooLongError: the algorithm ignores the end of this password
+    :raises ValueError: no LDAP scheme for this algorithm
+    :rtype: str
+    """
+    if not is_pwd_algo_writable(value, for_ldap=True):
+        raise ValueError(f"No LDAP password scheme for {value!r}")
+    algo, _ = parse_pwd_algo(value)
+    encoded = _hash_password(password, algo, False)
+    if algo in ("plain", "none"):
+        # Clear text is stored as is, unless it looks like it has a scheme
+        return f"{{CLEARTEXT}}{encoded}" if encoded.startswith("{") else encoded
+    return f"{{{LDAP_PWD_SCHEMES[algo]}}}{encoded}"
+
+
+def samba_nt_hash(password: str) -> str:
+    """
+    Value of sambaNTPassword: MD4 of the password in UTF-16LE, upper case hex
+    """
+    nt_hash: str = nthash.hash(password)
+    return nt_hash.upper()

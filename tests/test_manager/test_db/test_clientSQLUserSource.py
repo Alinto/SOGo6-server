@@ -8,6 +8,7 @@ import pytest
 
 from app.manager.db import ClientSQLUserSource as module_us
 from app.manager.db.ClientSQLUserSource import ClientSQLUserSource, clear_columns_cache
+from app.utils import errors as err
 from app.utils import exceptions as exc
 from app.utils.db.Condition import EqualCondition, TrueCondition
 
@@ -138,3 +139,59 @@ def test_missing_table(monkeypatch):
         next(client.search_user("", TrueCondition(), 10, 0, "", "asc", "", "", ""))
     # Not cached: the table may be created later
     assert module_us._columns_cache == {}  # pylint: disable=protected-access
+
+
+# ---- password change
+
+class FakeWritableSQL(FakeSQL):
+    """FakeSQL recording the updates"""
+    def __init__(self, rows, updated: int | Exception = 1):
+        super().__init__(TABLE_ORDER, rows)
+        self.updated = updated
+        self.updates: list[tuple] = []
+
+    def update_in_table(self, table_name, column_tuple, values_list, condition, secret=False):
+        self.updates.append((table_name, column_tuple, values_list, condition, secret))
+        if isinstance(self.updated, Exception):
+            raise self.updated
+        return self.updated
+
+
+def change_error(client, old="secret", new="new") -> tuple:
+    with pytest.raises(exc.PasswordChangeException) as e:
+        client.change_password("room@example.org", old, new, "example.org")
+    return e.value.error, e.value.data
+
+
+def test_change_password(monkeypatch):
+    fake = FakeWritableSQL([ROOM])
+    client = make_client(monkeypatch, fake)
+    client.prepend_pwd_scheme = True
+    client.db_filter = EqualCondition("ou", "example.org")
+    client.change_password("room@example.org", "secret", "new", "example.org")
+    [(table, columns, values, condition, secret)] = fake.updates
+    assert (table, columns, values, secret) == ("sogo_users", ("password",), ["{PLAIN}new"], True)
+    # The filter, and the value read before, are in the condition
+    user_condition, stored = condition.conditions
+    assert [c.param_name for c in user_condition.conditions] == ["uid", "ou"]
+    assert (stored.param_name, stored.param_value) == ("password", "secret")
+
+
+@pytest.mark.parametrize("updated, error", [
+    (0, err.ERROR_PWD_CHANGE_FAILED), (RuntimeError("lost"), err.ERROR_PWD_CHANGE_UNCERTAIN),
+])
+def test_change_password_not_written(monkeypatch, updated, error):
+    assert change_error(make_client(monkeypatch, FakeWritableSQL([ROOM], updated)))[0] is error
+
+
+def test_change_password_refused_before_writing(monkeypatch):
+    fake = FakeWritableSQL([ROOM])
+    client = make_client(monkeypatch, fake)
+    assert change_error(client, old="wrong")[0] is err.ERROR_PWD_WRONG_CURRENT
+    assert change_error(make_client(monkeypatch, FakeWritableSQL([])))[0] is err.ERROR_PWD_WRONG_CURRENT
+    monkeypatch.setattr(client, "_check_password", lambda *_: True)
+    client.pwd_algo = "crypt"
+    assert change_error(client)[0] is err.ERROR_PWD_ALGO_NOT_WRITABLE
+    client.pwd_algo = "blf-crypt"
+    assert change_error(client, new="x" * 73) == (err.ERROR_PWD_POLICY, {"violations": ["len_max_bytes"]})
+    assert not fake.updates

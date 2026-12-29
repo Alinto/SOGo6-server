@@ -9,9 +9,10 @@ from app.utils import constants as cs
 from app.utils import errors as err
 from app.utils import exceptions as exc
 from app.utils.db import Condition
-from app.utils.maths.crypto_common import check_password, load_sym_key
+from app.utils.maths.crypto_common import PasswordTooLongError, check_password, encode_password_for_db, load_sym_key
 from app.utils.module.importManager import import_and_instantiate_manager
-from app.utils.logger.logger import logger_sql
+from app.utils.logger.logger import logger_usersource
+from app.utils.password_policy import VIOLATION_LEN_MAX_BYTES
 from app.utils.strings import SecretString
 
 
@@ -70,7 +71,8 @@ class ClientSQLUserSource(ClientUserSource):
                     db_filter: Condition.Condition|None = None,
                     db_sim_key_type: str = "",
                     db_sim_key_value: str = "",
-                    db_extra_fields: list[str] | None = None):
+                    db_extra_fields: list[str] | None = None,
+                    db_prepend_pwd_scheme: bool = False):
         """
         db_sim_key_type / db_sim_key_value: key of the sym-aes-128-cbc password algorithm
         (US_SIM_KEY_TYPE / US_SIM_KEY_VALUE, see load_sym_key). Empty for the other algorithms.
@@ -90,6 +92,7 @@ class ClientSQLUserSource(ClientUserSource):
         self.pwd_field = db_pwd
         self.ou_field = db_ou
         self.pwd_algo = db_pwd_algo
+        self.prepend_pwd_scheme = db_prepend_pwd_scheme
         self.db_filter = db_filter
         self.db_search = db_search
         self.sim_key_type = db_sim_key_type
@@ -158,6 +161,47 @@ class ClientSQLUserSource(ClientUserSource):
                                                         offset=offset, sort_by=sort_column, order=order):
             yield dict(zip(columns_name, record))
 
+    def _user_condition(self, username: str) -> Condition.Condition:
+        """
+        Condition to find one user, US_FILTER included
+        """
+        cond: Condition.Condition = Condition.EqualCondition(self.uid_field, username)
+        return Condition.AndCondition(cond, self.db_filter) if self.db_filter else cond
+
+    def _get_user_row(self, username: str) -> dict[str, Any] | None:
+        """
+        Read the row of a user, with its stored password
+
+        :param username: The login of the user
+        :type username: str
+        :raises AggravatedException: several users found, or no password column in the table
+        :return: The row as {column: value}, None if the user is not found
+        :rtype: dict[str, Any] | None
+        """
+        rows = list(self._select_users(self._user_condition(username)))
+        if not rows:
+            return None
+        if len(rows) > 1:
+            raise exc.AggravatedException("More than one user returns for the login", err.ERROR_US_NOT_UNIQUE_USER)
+        if not self.pwd_field in rows[0]:
+            raise exc.AggravatedException(f"Column for password missing {self.pwd_field}", err.ERROR_US_DB_MISSING_PWD)
+        return rows[0]
+
+    def _check_password(self, password: str, stored_password: str) -> bool:
+        """
+        Compare a clear password with the stored one
+
+        :raises AggravatedException: the key of sym-aes-128-cbc cannot be loaded
+        """
+        sym_key: bytes | None = None
+        if self.sim_key_type:
+            try:
+                sym_key = load_sym_key(self.sim_key_type, self.sim_key_value)
+            except (OSError, ValueError) as e:
+                raise exc.AggravatedException(f"Cannot load the sym-aes-128-cbc key of the user source: {e}",
+                                              err.ERROR_CONFIG_ERROR) from e
+        return check_password(password, stored_password, self.pwd_algo, sym_key=sym_key)
+
     def check_login(self, username: str, password: str, domain:str, known_dn: str = "") -> tuple[bool, dict, dict[str, list[str]]]:
         """
         Check the credentials of a usermary
@@ -176,39 +220,45 @@ class ClientSQLUserSource(ClientUserSource):
         :return: _description_
         :rtype: tuple[bool, dict, dict[str, list[str]]]
         """
-        # Create the condition
-        cond: Condition.Condition = Condition.EqualCondition(self.uid_field, username)
-        if self.db_filter:
-            cond = Condition.AndCondition(cond, self.db_filter)
-
-        # Get the password in the database
-        ret = list(self._select_users(cond))
-
-        size = len(ret)
-        if size == 0:
+        user = self._get_user_row(username)
+        if user is None:
             return False, {}, {}
-        if size > 1:
-            raise exc.AggravatedException("More than one user returns for the login", err.ERROR_US_NOT_UNIQUE_USER)
 
-        user = ret[0]
-        #Get encrypted password
-        if not self.pwd_field in user:
-            raise exc.AggravatedException(f"Column for password missingn {self.pwd_field}", err.ERROR_US_DB_MISSING_PWD)
-        encrypted_password = user[self.pwd_field]
-
-        sym_key: bytes | None = None
-        if self.sim_key_type:
-            try:
-                sym_key = load_sym_key(self.sim_key_type, self.sim_key_value)
-            except (OSError, ValueError) as e:
-                raise exc.AggravatedException(f"Cannot load the sym-aes-128-cbc key of the user source: {e}",
-                                              err.ERROR_CONFIG_ERROR) from e
-
-        match = check_password(password, encrypted_password, self.pwd_algo, sym_key=sym_key)
+        match = self._check_password(password, user[self.pwd_field])
         if match:
             return True, {}, parse_db_user_record(user)
 
         return False, {}, {}
+
+    def change_password(self, username: str, old_password: str, new_password: str, domain: str, known_dn: str = "") -> None:
+        """
+        Change the password of a user, see ClientUserSource. The new one is hashed with US_PWD_ALGO.
+
+        The row is updated only if it still holds the hash checked here: of two simultaneous changes, one fails.
+        """
+        user = self._get_user_row(username)
+        if user is None or not self._check_password(old_password, user[self.pwd_field]):
+            raise exc.PasswordChangeException(err.ERROR_PWD_WRONG_CURRENT)
+        try:
+            encoded = encode_password_for_db(new_password, self.pwd_algo, self.prepend_pwd_scheme)
+        except PasswordTooLongError as e:
+            raise exc.PasswordChangeException(err.ERROR_PWD_POLICY, {"violations": [VIOLATION_LEN_MAX_BYTES]}) from e
+        except ValueError as e:
+            logger_usersource.error("Password change impossible in the table %s: %s", self.db_table, e)
+            raise exc.PasswordChangeException(err.ERROR_PWD_ALGO_NOT_WRITABLE) from e
+
+        condition = Condition.AndCondition(self._user_condition(username),
+                                           Condition.EqualCondition(self.pwd_field, user[self.pwd_field]))
+        try:
+            updated = self.client_sql.update_in_table(self.db_table, (self.pwd_field,), [encoded], condition, secret=True)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # The driver raises only when the commit fails (connection lost): it may have been done
+            logger_usersource.error("Password change of %s not confirmed by the database: %s", username, type(e).__name__)
+            raise exc.PasswordChangeException(err.ERROR_PWD_CHANGE_UNCERTAIN) from None
+        if updated != 1:
+            logger_usersource.error("Password of %s not updated in the table %s: UPDATE right missing, read-only view, "
+                                    "or password changed at the same time", username, self.db_table)
+            raise exc.PasswordChangeException(err.ERROR_PWD_CHANGE_FAILED)
 
     def search_user(self, search: str,
                     extra_condition: Condition.Condition,

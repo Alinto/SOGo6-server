@@ -66,6 +66,9 @@ class InterfaceUserProfile:
                 domain_sub = domain_sub[self.user.source_id]
             for setting_needed in domain_schema.is_needed_by_ui:
                 admin_param[setting_needed] = domain_sub.get(setting_needed, None)
+            if domain_schema == UserSourceSettings and domain_sub.get("US_TYPE") == "ldap":
+                # An LDAP server checks its own policy: US_DB_PWD_* must not be shown to its users
+                admin_param["US_DB_PWD_POLICY"] = False
         # Effective module list: the domain modules the user source (US_MODULE_ACCESS) does not refuse
         if admin_param.get("SOGO_D_MODULE_ACCESS"):
             admin_param["SOGO_D_MODULE_ACCESS"] = [module for module in admin_param["SOGO_D_MODULE_ACCESS"]

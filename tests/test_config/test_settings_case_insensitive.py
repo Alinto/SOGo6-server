@@ -46,6 +46,13 @@ def test_other_fields_stay_case_sensitive():
 # US_PWD_ALGO (user sources)
 # --------------------------------------------------------------------------- #
 
+LDAP_SOURCE = {
+    "US_UID": "ldap1", "US_NAME": "LDAP", "US_TYPE": "ldap",
+    "US_CAN_AUTH": True, "US_IS_ADDRESSBOOK": False, "US_HAS_RESOURCE": False, "US_MAIL": ["mail"],
+    "US_LDAP_HOSTNAME": "ldap.example.org", "US_LDAP_BIND_DN": "cn=admin,dc=example,dc=org",
+    "US_LDAP_BIND_DN_PWD": "secret", "US_LDAP_BASE_DN": "dc=example,dc=org",
+}
+
 DB_SOURCE = {
     "US_UID": "db1", "US_NAME": "DB", "US_TYPE": "db",
     "US_CAN_AUTH": True, "US_IS_ADDRESSBOOK": False, "US_HAS_RESOURCE": False, "US_MAIL": ["mail"],
@@ -118,3 +125,18 @@ def test_resources_need_an_address_book():
     data = UserSourceSettings().load({**DB_SOURCE, "US_PWD_ALGO": "plain", "US_HAS_RESOURCE": True,
                                       "US_IS_ADDRESSBOOK": True})
     assert data["US_HAS_RESOURCE"] is True
+
+
+@pytest.mark.parametrize("source, warned", [
+    ({**DB_SOURCE, "US_PWD_ALGO": "crypt"}, True),
+    ({**DB_SOURCE, "US_PWD_ALGO": "pbkdf2"}, False),
+    ({**LDAP_SOURCE, "US_PWD_ALGO": "pbkdf2"}, True),
+    ({**LDAP_SOURCE, "US_PWD_ALGO": "pbkdf2", "US_LDAP_PWD_POLICY": True}, False),
+    ({**LDAP_SOURCE, "US_PWD_ALGO": "blf-crypt"}, False),
+    (LDAP_SOURCE, False),
+])
+def test_unwritable_pwd_algo_logs_warning(caplog, source, warned):
+    """Accepted, or SOGo would not start anymore with the settings of an existing database"""
+    with caplog.at_level("WARNING"):
+        UserSourceSettings().load(source)
+    assert ("cannot write passwords with US_PWD_ALGO" in caplog.text) is warned

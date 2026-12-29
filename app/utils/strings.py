@@ -50,6 +50,13 @@ class SecretString(str):
             return self._censored
         return "SecretString('***')"
 
+class SecretBytes(bytes):
+    """
+    Same as SecretString for the values given as bytes (LDAP attributes): the repr hides them
+    """
+    def __repr__(self) -> str:
+        return "SecretBytes('***')"
+
 @functools.lru_cache(maxsize=256)
 def _compile_like_pattern(pattern: str) -> re.Pattern[str]:
     """Regex of a LIKE pattern: ``*`` any characters, ``?`` one character, the rest literal, case ignored."""

@@ -129,6 +129,7 @@ def test_expired_mfa_session(client, cache):
     ("post", "/mfa/confirm"),
     ("delete", "/mfa"),
     ("post", "/auth/logout"),
+    ("post", "/password"),
 ])
 def test_verify_token_refused_elsewhere(client, method, path):
     resp = getattr(client, method)(f"{BASE}{path}", json={"code": "123456"}, headers=bearer(mfa_token(cs.MFA_STAGE_VERIFY)))

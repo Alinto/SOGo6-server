@@ -260,3 +260,73 @@ def test_pbkdf2_sogo_dovecot_format():
     assert check_password(PWD, stored, "pbkdf2") is True
     assert check_password("x" + PWD, stored, "pbkdf2") is False
     assert check_password(PWD, "$1$ZylJTIPzEB8da8q7$notanumber$00", "pbkdf2") is False
+
+
+# --------------------------------------------------------------------------- #
+# Write a password (password change)
+# --------------------------------------------------------------------------- #
+
+WRITABLE = [algo for algo in PWD_ALGO_CHOICES if cc.is_pwd_algo_writable(algo)]
+
+
+def test_writable_algos():
+    refused = {"crypt", "sym-aes-128-cbc", "cram-md5", "scram-sha-1", "scram-sha-256"}
+    assert set(PWD_ALGO_CHOICES) - set(WRITABLE) == refused
+    assert not cc.is_pwd_algo_writable("whatever")
+
+
+@pytest.mark.parametrize("with_scheme", [True, False])
+@pytest.mark.parametrize("algo", WRITABLE)
+def test_encode_for_db_read_back(algo, with_scheme):
+    for password in ("Été 1!", "{abc}x"):
+        encoded = cc.encode_password_for_db(password, algo, with_scheme)
+        assert check_password(password, encoded, algo)
+        assert not check_password(password + "x", encoded, algo)
+        assert encoded.startswith("{") or not with_scheme
+
+
+def test_encode_for_db_scheme_names():
+    """Names read by Dovecot too"""
+    assert cc.encode_password_for_db("x", "none", True) == "{PLAIN}x"
+    assert cc.encode_password_for_db("x", "md5", True).startswith("{LDAP-MD5}")
+    assert cc.encode_password_for_db("x", "ssha256.hex", True).startswith("{SSHA256.HEX}")
+    assert cc.encode_password_for_db("x", "blf-crypt", False).startswith("$2y$")
+
+
+@pytest.mark.parametrize("algo", sorted(cc.UNWRITABLE_PWD_ALGOS))
+def test_encode_refuses_unwritable(algo):
+    with pytest.raises(ValueError):
+        cc.encode_password_for_db("x", algo, False)
+
+
+@pytest.mark.parametrize("encode", [lambda p: cc.encode_password_for_db(p, "blf-crypt", False),
+                                    lambda p: cc.encode_password_for_ldap(p, "blf-crypt")])
+def test_bcrypt_refuses_more_than_72_bytes(encode):
+    encode("é" * 36)
+    with pytest.raises(cc.PasswordTooLongError):
+        encode("é" * 37)
+
+
+@pytest.mark.parametrize("algo, prefix", [
+    ("ssha", "{SSHA}"), ("sha512-crypt", "{CRYPT}$6$"), ("blf-crypt", "{CRYPT}$2y$"), ("argon2id", "{ARGON2}$argon2id$"),
+])
+def test_encode_for_ldap(algo, prefix):
+    encoded = cc.encode_password_for_ldap("secret", algo)
+    assert encoded.startswith(prefix)
+    assert check_password("secret", encoded.split("}", 1)[1], algo)
+
+
+def test_encode_for_ldap_clear_text():
+    assert cc.encode_password_for_ldap("secret", "plain") == "secret"
+    assert cc.encode_password_for_ldap("{a}b", "plain") == "{CLEARTEXT}{a}b"
+
+
+@pytest.mark.parametrize("algo", ["pbkdf2", "ssha.hex", "crypt"])
+def test_encode_for_ldap_without_scheme(algo):
+    with pytest.raises(ValueError):
+        cc.encode_password_for_ldap("secret", algo)
+
+
+def test_samba_nt_hash():
+    # Well known value of "password"
+    assert cc.samba_nt_hash("password") == "8846F7EAEE8FB117AD06BDD830B7586C"

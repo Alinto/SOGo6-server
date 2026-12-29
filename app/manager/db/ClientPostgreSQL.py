@@ -523,9 +523,10 @@ class ClientPostgreSQL(ClientSQL):
 
         return ret
 
-    def update_in_table(self, table_name: str, column_tuple: tuple, values_list: list, condition: Condition) -> int:
+    def update_in_table(self, table_name: str, column_tuple: tuple, values_list: list, condition: Condition,
+                        secret: bool = False) -> int:
         """
-        Update data in a table
+        Update data in a table, see ClientSQL
         """
         ret = 0
         if self.db_conn and self.db_conn.closed:
@@ -559,7 +560,10 @@ class ClientPostgreSQL(ClientSQL):
         )
 
         if self.db_conn is not None:
-            logger_sql.info("QUERY COMMAND: '%s' with values: '%s'", sql_query.as_string(), values_list)
+            if secret:
+                logger_sql.info("QUERY COMMAND: UPDATE %s SET %s, values hidden", table_name, column_tuple)
+            else:
+                logger_sql.info("QUERY COMMAND: '%s' with values: '%s'", sql_query.as_string(), values_list)
             try:
                 all_record = self.db_conn.execute(sql_query, values_list)
                 if all_record.rowcount == 0:
@@ -568,7 +572,7 @@ class ClientPostgreSQL(ClientSQL):
                     logger_sql.info("QUERY RESULT: updated %s rows", all_record.rowcount)
                 ret = all_record.rowcount
             except Error as e:
-                logger_sql.error("Error (%s) when updating table %s", type(e), e)
+                logger_sql.error("Error (%s) when updating table %s", type(e), table_name if secret else e)
             finally:
                 self.db_conn.commit()
 

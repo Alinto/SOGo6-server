@@ -685,3 +685,15 @@ def test_client_connect_passes_ssl_params(mocker: MockerFixture):
     client.connect()
     assert connect.call_args.kwargs["sslmode"] == "verify-full"
     assert connect.call_args.kwargs["sslrootcert"] == "/ca.pem"
+
+
+@pytest.mark.parametrize("secret", [True, False])
+def test_update_secret_values_not_logged(mock_db: MockerFixture, caplog, secret):
+    """secret=True: neither the values nor the condition are written in the logs"""
+    client = ClientPostgreSQL(db_user="", db_pwd="", db_host="", db_port=5432, db_ssl=False, db_enc="")
+    client.connect()
+    with caplog.at_level("DEBUG"):
+        client.update_in_table("users", ("password",), ["new-hash"], EqualCondition("password", "old-hash"), secret=secret)
+    assert "users" in caplog.text
+    assert ("new-hash" in caplog.text) is not secret
+    assert ("old-hash" in caplog.text) is not secret

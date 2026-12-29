@@ -52,3 +52,14 @@ class BugException(SogoException):
     Meaning: SOGo miss some robustness 
     Remediation: An admin should report those on github 
     """
+
+
+class PasswordChangeException(RequestException):
+    """
+    Password change refused or failed
+
+    data gives the reason to the UI: {"violations": [...]} or {"ppolicy": "..."}. Never a password.
+    """
+    def __init__(self, error: E, data: dict | None = None, message: str = "") -> None:
+        super().__init__(message, error)
+        self.data = data

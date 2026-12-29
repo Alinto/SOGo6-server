@@ -753,3 +753,15 @@ def test_client_connect_accepts_plain_when_tls_not_required(mocker: MockerFixtur
     client = ClientMySQL(db_user="u", db_pwd="p", db_host="h", db_port=3306, db_ssl=False, db_enc="utf8")
     client.connect()
     assert client.db_conn is plain_conn
+
+
+@pytest.mark.parametrize("secret", [True, False])
+def test_update_secret_values_not_logged(mock_db: MockerFixture, caplog, secret):
+    """secret=True: neither the values nor the condition are written in the logs"""
+    client = ClientMySQL(db_user="", db_pwd="", db_host="", db_port=3306, db_ssl=False, db_enc="")
+    client.connect()
+    with caplog.at_level("DEBUG"):
+        client.update_in_table("users", ("password",), ["new-hash"], EqualCondition("password", "old-hash"), secret=secret)
+    assert "users" in caplog.text
+    assert ("new-hash" in caplog.text) is not secret
+    assert ("old-hash" in caplog.text) is not secret

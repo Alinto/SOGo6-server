@@ -52,7 +52,27 @@ class ClientUserSource(metaclass=ABCMeta):
 
 
 
-    # update_user_creds: Update credentials of a user
+    @abstractmethod
+    def change_password(self, username: str, old_password: str, new_password: str, domain: str, known_dn: str = "") -> None:
+        """
+        Change the password of a user, who gives its current one. Returns only if the password is changed.
+
+        :param username: username, uid or mail, as typed at login
+        :type username: str
+        :param old_password: current password, checked again by the source
+        :type old_password: str
+        :param new_password: new password, already checked against US_DB_PWD_* for a SQL source
+        :type new_password: str
+        :param domain: mail's domain of the user
+        :type domain: str
+        :param known_dn: LDAP only: DN of the user, found when its session was checked
+        :type known_dn: str
+        :raises PasswordChangeException: refused or failed, see its error and data. Any other SogoException is raised
+            before the password is sent: it is unchanged.
+        """
+        logger.error("Method 'change_password' of ClientUserSource must be implemented by the children %s", type(self).__name__)
+        raise NotImplementedError
+
 
     def get_user_info(self, uid:str, extra_condition:Condition, username:str, domain:str, password:str) -> dict[str, list[str]]:
         """

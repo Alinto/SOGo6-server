@@ -11,7 +11,7 @@ from app.utils.config.generateObjFromSchema import SettingsObj
 from app.utils.db.Condition import string_filter_to_conditions
 from app.utils.exceptions import AggravatedException
 from app.utils.logger.logger import logger
-from app.utils.maths.crypto_common import PWD_ALGO_CHOICES, get_pwd_algo_weakness
+from app.utils.maths.crypto_common import PWD_ALGO_CHOICES, get_pwd_algo_weakness, is_pwd_algo_writable
 from app.utils.sieve import check_sieve_syntax
 
 if TYPE_CHECKING:
@@ -149,7 +149,7 @@ class AuthSettings(SogoSchema):
     SOGO_D_SAML2_URL  = fields.Url(schemes={'http','https'}, require_tld=False) #TODO saml2 configuration....
 
     #If SOGO_D_AUTH_TYPE = 'plain'
-    SOGO_D_PWD_CHANGE_ENABLED = fields.Boolean(load_default=False, dump_default=False) #Allow users to change the password (for ldap it means the ldap admin account is allow to do that too)
+    SOGO_D_PWD_CHANGE_ENABLED = fields.Boolean(load_default=False, dump_default=False) #Allow users to change the password (for ldap, the ACLs must let a user write its own password)
     #SOGO_D_LOGIN_CHECK_MAX_ATTEMPT: max login attept a user can make during SOGO_D_LOGIN_CHECK_TIME_SPAN second. If limit is reach, it will be block for
     #SOGO_D_LOGIN_CHECK_BLOCK_TIME seconds. SOGO_D_LOGIN_CHECK_MAX_ATTEMPT = 0 disable any checking.
     SOGO_D_LOGIN_CHECK_MAX_ATTEMPT = fields.Integer(load_default=0, dump_default=0,validate=validate.Range(min=0)) #Number of failed attempt during SOGO_D_LOGIN_CHECK_TIME_SPAN before blocking
@@ -269,7 +269,7 @@ class UserSourceSettings(SogoSchema):
         "US_DB_ENCODING": ("US_TYPE", "db"),
         "US_DB_FIELD_PWD": ("US_TYPE", "db"),
         "US_DB_PREPEND_PWD_SCHEME": ("US_TYPE", "db"),
-        "US_DB_PWD_POLICY": ("US_CAN_AUTH", True),
+        "US_DB_PWD_POLICY": ("US_TYPE", "db"),
         "US_DB_PWD_LEN_MIN": ("US_DB_PWD_POLICY", True),
         "US_DB_PWD_LEN_MAX": ("US_DB_PWD_POLICY", True),
         "US_DB_PWD_UPPERCASE_MIN": ("US_DB_PWD_POLICY", True),
@@ -462,12 +462,19 @@ class UserSourceSettings(SogoSchema):
     @post_load
     def warn_unsafe_pwd_algo(self, data: dict, **kwargs: Any) -> dict:
         """
-        Log a warning when the password algorithm is only acceptable for a legacy database.
+        Log a warning when the password algorithm is only acceptable for a legacy database, or cannot be used to
+        change a password.
         """
         if weakness := get_pwd_algo_weakness(data.get("US_PWD_ALGO", "")):
             logger.warning("User source %s: US_PWD_ALGO %s is not safe (%s). Keep it only for an existing "
                            "database; for new passwords prefer argon2id, blf-crypt or sha512-crypt.",
                            data.get("US_UID", "?"), data["US_PWD_ALGO"], weakness)
+        algo = data.get("US_PWD_ALGO", "")
+        ldap_hashes = data.get("US_TYPE") == "ldap" and data.get("US_LDAP_PWD_POLICY", False)
+        if algo and not ldap_hashes and not is_pwd_algo_writable(algo, for_ldap=data.get("US_TYPE") == "ldap"):
+            logger.warning("User source %s: SOGo cannot write passwords with US_PWD_ALGO %s, its users will not be able "
+                           "to change their password.%s", data.get("US_UID", "?"), algo,
+                           " Leave it empty to let the ldap server hash them." if data.get("US_TYPE") == "ldap" else "")
         return data
 
 class UserSourceSettingsObj(SettingsObj):
@@ -591,7 +598,8 @@ class UserSourceSettingsObj(SettingsObj):
                     "ldap_filter": us_filter,
                     "ldap_check_cert": self.US_LDAP_CHECK_CERT,
                     "ldap_ca_path": self.US_LDAP_CA_PATH,
-                    # self.US_LDAP_PWD_UPDATE_SAMBA,
+                    "ldap_pwd_algo": self.US_PWD_ALGO,
+                    "ldap_pwd_update_samba": self.US_LDAP_PWD_UPDATE_SAMBA,
                     # self.US_LDAP_QUERY_TIMEOUT,
                     # self.US_LDAP_ATTR_FIELD,
                     # self.US_LDAP_GROUP_CLASS
@@ -617,6 +625,7 @@ class UserSourceSettingsObj(SettingsObj):
                 "db_pwd": self.US_DB_FIELD_PWD,
                 "db_ou": self.US_UNIT_FIELD,
                 "db_pwd_algo":  self.US_PWD_ALGO,
+                "db_prepend_pwd_scheme": self.US_DB_PREPEND_PWD_SCHEME,
                 "db_sim_key_type": self.US_SIM_KEY_TYPE,
                 "db_sim_key_value": self.US_SIM_KEY_VALUE,
                 "db_filter": us_filter,

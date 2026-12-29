@@ -11,6 +11,7 @@ from app.utils import errors as err
 from app.utils import constants as cs
 from app.utils.module.importManager import import_and_instantiate_manager
 from app.utils.logger.logger import logger
+from app.utils.password_policy import PasswordPolicy
 from app.utils.strings import get_domain_from_mail, like_match
 
 if TYPE_CHECKING:
@@ -191,6 +192,31 @@ class ModuleUserSource:
         self.fill_user_with_contact_info(user, raw_contact)
         self.fill_user_with_source_info(user, raw_contact)
         return auth
+
+    def change_password(self, user: User, old_password: str, new_password: str) -> None:
+        """
+        Change the password of a logged in user in its user source. Returns only if the password is changed.
+        The session of the user is not updated here.
+
+        :param user: The user, checked for this request: its source and LDAP DN are up to date
+        :type user: User
+        :param old_password: Its current password
+        :type old_password: str
+        :param new_password: The new password
+        :type new_password: str
+        :raises PasswordChangeException: If the change is refused or failed
+        :raises SogoException: Any other error (source unreachable...), raised before anything is written
+        """
+        source_settings = self.all_user_sources.get(user.source_id)
+        if source_settings is None or not source_settings.US_CAN_AUTH:
+            raise exc.PasswordChangeException(err.ERROR_PWD_CHANGE_DISABLED)
+        if new_password == old_password:
+            raise exc.PasswordChangeException(err.ERROR_PWD_SAME)
+        policy = PasswordPolicy.from_user_source(source_settings)
+        if policy is not None and (violations := policy.get_violations(new_password)):
+            raise exc.PasswordChangeException(err.ERROR_PWD_POLICY, {"violations": violations})
+        client_us = self._get_manager_for_user_source(source_settings)
+        client_us.change_password(user.login, old_password, new_password, user.domain, known_dn=user.ldap_dn)
 
     def check_user_without_password(self, user:User) -> bool:
         """

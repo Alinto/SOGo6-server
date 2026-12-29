@@ -336,6 +336,17 @@ ERROR_LDAP_CANNOT_SEARCH = E("S000903", "Cannot search into the ldap server", HT
 ERROR_US_DB_MISSING_TABLE = E("S000905", "DB User Source Table is Missing", HTTPStatus.INTERNAL_SERVER_ERROR)
 ERROR_US_DB_MISSING_PWD = E("S000906", "DB User Source is Missing Password Colomn", HTTPStatus.INTERNAL_SERVER_ERROR)
 
+#PASSWORD CHANGE (by the user, POST /password). 400 and not 401 for a wrong password: the session stays valid
+ERROR_PWD_CHANGE_DISABLED     = E("S000930", "Password Change Is Disabled. See SOGO_D_PWD_CHANGE_ENABLED And US_CAN_AUTH", HTTPStatus.FORBIDDEN)
+ERROR_PWD_CHANGE_SSO          = E("S000931", "Password Change Is Not Available With A SSO Login", HTTPStatus.FORBIDDEN)
+ERROR_PWD_WRONG_CURRENT       = E("S000932", "Current Password Is Wrong", HTTPStatus.BAD_REQUEST)
+ERROR_PWD_SAME                = E("S000933", "New Password Must Be Different From The Current One", HTTPStatus.BAD_REQUEST)
+ERROR_PWD_POLICY              = E("S000934", "New Password Does Not Follow The Password Policy. See US_DB_PWD_POLICY", HTTPStatus.BAD_REQUEST)
+ERROR_PWD_REFUSED_BY_LDAP     = E("S000935", "New Password Refused By The Ldap Server", HTTPStatus.BAD_REQUEST)
+ERROR_PWD_ALGO_NOT_WRITABLE   = E("S000936", "SOGo Cannot Write Passwords With This Algorithm. See US_PWD_ALGO", HTTPStatus.INTERNAL_SERVER_ERROR)
+ERROR_PWD_CHANGE_FAILED       = E("S000937", "Password Change Failed, The Password Is Unchanged", HTTPStatus.INTERNAL_SERVER_ERROR)
+ERROR_PWD_CHANGE_UNCERTAIN    = E("S000938", "Password Change Sent But Not Confirmed: The Current Password Can Be The Old Or The New One", HTTPStatus.INTERNAL_SERVER_ERROR)
+
 # ADMIN AUTH
 ERROR_ADMIN_LOGIN_FAILED   = E("S001000", "Admin Login Failed: Invalid Credentials", HTTPStatus.UNAUTHORIZED)
 ERROR_ADMIN_AUTH_NOT_CONFIG = E("S001001", "Admin Authentication Not Configured", HTTPStatus.PRECONDITION_FAILED)

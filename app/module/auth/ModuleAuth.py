@@ -20,6 +20,7 @@ from app.service import sogo_cache
 from app.utils.db.Condition import EqualCondition
 from app.utils import constants as cs
 from app.utils import errors as err
+from app.utils import redis_keys as rk
 from app.utils.dict import merge_patch
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_auth
@@ -744,6 +745,21 @@ class ModuleAuth:  # pylint: disable=too-many-instance-attributes
         :rtype: bool
         """
         return VoucherUserService(self.process_settings).save_user_session(user)
+
+    def end_other_sessions(self, user: User) -> int:
+        """
+        Revoke every session of the user but the one of this request
+
+        :param user: User read from a voucher (session_id is set)
+        :type user: User
+        :return: Number of sessions revoked
+        :rtype: int
+        """
+        cache = sogo_cache()
+        try:
+            return cache.revoke_user_sessions_by_uid([user.uid], exclude_keys=[f"{rk.USER_SESSION}{user.session_id}"])
+        finally:
+            cache.close()
 
     def logout_user(self, voucher_data: str) -> None:
         """

@@ -587,9 +587,10 @@ class ClientMySQL(ClientSQL):
 
         return ret
 
-    def update_in_table(self, table_name: str, column_tuple: tuple, values_list: list, condition: Condition) -> int:
+    def update_in_table(self, table_name: str, column_tuple: tuple, values_list: list, condition: Condition,
+                        secret: bool = False) -> int:
         """
-        Update rows in a table
+        Update rows in a table, see ClientSQL
         """
         ret = 0
         if self.db_conn and not self.db_conn.is_connected():
@@ -620,7 +621,10 @@ class ClientMySQL(ClientSQL):
         sql_query = f"UPDATE `{table_name}` SET {', '.join(set_parts)} {cond_sql}"
 
         if self.db_conn is not None:
-            logger_sql.info("QUERY COMMAND: %s -- params=%s", sql_query, params)
+            if secret:
+                logger_sql.info("QUERY COMMAND: UPDATE `%s` SET %s, values hidden", table_name, column_tuple)
+            else:
+                logger_sql.info("QUERY COMMAND: %s -- params=%s", sql_query, params)
             cursor = self.db_conn.cursor()
             try:
                 cursor.execute(sql_query, tuple(params))
@@ -631,7 +635,7 @@ class ClientMySQL(ClientSQL):
                     logger_sql.info("QUERY RESULT: updated %s rows", ret)
                 self.db_conn.commit()
             except Error as e:
-                logger_sql.error("Error (%s) when updating table %s: %s", type(e), table_name, e)
+                logger_sql.error("Error (%s) when updating table %s: %s", type(e), table_name, "hidden" if secret else e)
                 self.db_conn.rollback()
             finally:
                 cursor.close()

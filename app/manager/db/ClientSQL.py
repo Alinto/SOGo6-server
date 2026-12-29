@@ -184,9 +184,12 @@ class ClientSQL(metaclass=ABCMeta):
         raise NotImplementedError
 
     @abstractmethod
-    def update_in_table(self, table_name: str, column_tuple: tuple, values_list: list, condition: Condition) -> int:
+    def update_in_table(self, table_name: str, column_tuple: tuple, values_list: list, condition: Condition,
+                        secret: bool = False) -> int:
         """
         Update rows in a table
+
+        :param secret: The values or the condition hold a password or a hash: log neither of them, nor the database error
         """
         logger.error("Method 'update_in_table' of clientSQL must be implemented by the children %s", type(self).__name__)
         raise NotImplementedError

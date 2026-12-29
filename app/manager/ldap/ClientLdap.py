@@ -5,10 +5,12 @@ import base64
 from datetime import datetime
 from logging import DEBUG
 import re
+import time
 import ldap #Warning! pylint and mypy are disabled on this lib as it's build on a C library; Therefore they are lost on liting.
 import ldap.dn
 import ldap.filter
 import ldap.sasl
+import ldap.controls
 import ldap.controls.ppolicy
 # python-ldap https://www.python-ldap.org/en/latest/
 # ldap C https://git.openldap.org/rouzier/openldap
@@ -19,7 +21,9 @@ from app.utils import errors as err
 from app.utils import exceptions as exc
 from app.utils.db import Condition
 from app.utils.logger.logger import ProtocolLogFile, log_protocol, logger_ldap
-from app.utils.strings import SecretString
+from app.utils.maths.crypto_common import PasswordTooLongError, encode_password_for_ldap, samba_nt_hash
+from app.utils.password_policy import VIOLATION_LEN_MAX_BYTES
+from app.utils.strings import SecretBytes, SecretString
 
 
 if TYPE_CHECKING:
@@ -50,6 +54,62 @@ def _log_entries(entries: list[tuple[str, dict[str, list[bytes]]]]) -> None:
     shown = [(dn, {name: ["***"] if _SECRET_ATTRIBUTE.search(name) else values for name, values in attrs.items()})
              for dn, attrs in entries if isinstance(attrs, dict)]
     log_protocol(logger_ldap, f"=> {len(entries)} entries: {shown!r}")
+
+
+# --- Password change
+# rootDSE supportedCapabilities of Active Directory and Samba 4 (same check as SOGo 5)
+AD_CAPABILITY_OID = b"1.2.840.113556.1.4.800"
+# Windows codes at the start of the "info" of an AD error, or after "data" for a refused bind
+AD_ERROR_WRONG_PASSWORD = "00000056"
+AD_ERROR_PASSWORD_RESTRICTION = "0000052d"
+AD_BIND_ACCOUNT_LOCKED = "data 775"
+# Seconds waited for each answer: a change without answer is uncertain, not failed
+PWD_CHANGE_TIMEOUT = 5
+
+PPOLICY_ACCOUNT_LOCKED = "accountLocked"
+PPOLICY_DEFAULT = "insufficientPasswordQuality"
+# Errors of the password policy control (draft-behera-ldap-password-policy) about a password change
+PPOLICY_ERRORS: dict[int, str] = {
+    1: PPOLICY_ACCOUNT_LOCKED,
+    3: "passwordModNotAllowed",
+    4: "mustSupplyOldPassword",
+    5: PPOLICY_DEFAULT,
+    6: "passwordTooShort",
+    7: "passwordTooYoung",
+    8: "passwordInHistory",
+    9: "passwordTooLong",
+}
+
+
+def get_ppolicy_error(error: ldap.LDAPError) -> str | None:
+    """
+    Reason given by the password policy control in the answer of an LDAP server
+
+    :param error: Error raised by python-ldap
+    :type error: ldap.LDAPError
+    :return: One of PPOLICY_ERRORS, None without control (server without ppolicy, 389-ds...) or for another reason
+    :rtype: str | None
+    """
+    details = error.args[0] if error.args and isinstance(error.args[0], dict) else {}
+    for control in ldap.controls.DecodeControlTuples(details.get("ctrls") or []):
+        if isinstance(control, ldap.controls.ppolicy.PasswordPolicyControl) and control.error is not None:
+            return PPOLICY_ERRORS.get(int(control.error))
+    return None
+
+
+def get_error_info(error: ldap.LDAPError) -> str:
+    """
+    Diagnostic text of the server, in lower case: AD gives its Windows error codes there
+    """
+    details = error.args[0] if error.args and isinstance(error.args[0], dict) else {}
+    return str(details.get("info", "")).lower()
+
+
+def to_unicode_pwd(password: str) -> SecretBytes:
+    """
+    Value of the AD attribute unicodePwd: the password between double quotes, in UTF-16LE
+    """
+    return SecretBytes(f'"{password}"'.encode("utf-16-le"))
 
 
 def build_ldap_uri(hosts: str, port: int, enc: str) -> str:
@@ -171,7 +231,9 @@ class ClientLdap(ClientUserSource):
                  ldap_filter: Condition.Condition|None = None,
                  ldap_pwd_policy:bool = False,
                  ldap_check_cert:str = cs.CERT_TRUSTED,
-                 ldap_ca_path:str = ""
+                 ldap_ca_path:str = "",
+                 ldap_pwd_algo:str = "",
+                 ldap_pwd_update_samba:bool = False
                  ) -> None:
         super().__init__()
         #Hostname
@@ -186,6 +248,8 @@ class ClientLdap(ClientUserSource):
         self.bind_pwd = ldap_bind_pwd
         self.bind_as_user = ldap_bind_as_user
         self.pwd_policy = ldap_pwd_policy
+        self.pwd_algo = ldap_pwd_algo
+        self.pwd_update_samba = ldap_pwd_update_samba
         self.bind_fields = ldap_bind_fields
 
         #Additional directive for query
@@ -603,6 +667,215 @@ class ClientLdap(ClientUserSource):
 
 
 
+
+    # ------------------------------------------------------------------ password change
+
+    def change_password(self, username: str, old_password: str, new_password: str, domain: str, known_dn: str = "") -> None:
+        """
+        Change the password of a user, see ClientUserSource.
+
+        Written as the user, never with the admin account: the server applies its password policy (OpenLDAP does not
+        apply it to its root account). First case that matches:
+        * Active Directory, Samba 4: unicodePwd
+        * US_LDAP_PWD_POLICY, or no US_PWD_ALGO: Password Modify operation (RFC 3062), the server hashes the password
+        * US_PWD_ALGO: userPassword, hashed by SOGo
+        """
+        # An empty password is an anonymous bind, that may "succeed"
+        dn = known_dn or self._get_dn_for_user(username, domain) if old_password else ""
+        if not dn:
+            raise exc.PasswordChangeException(err.ERROR_PWD_WRONG_CURRENT)
+        conn = self._get_connection()
+        conn.timeout = PWD_CHANGE_TIMEOUT
+
+        self._bind_for_password_change(dn, old_password)
+        is_ad = self._is_active_directory()
+        hashed_by_sogo = not is_ad and not self.pwd_policy and bool(self.pwd_algo)
+        if is_ad:
+            self._write_ad_password(dn, old_password, new_password)
+        elif hashed_by_sogo:
+            self._write_hashed_password(dn, new_password)
+        else:
+            self._write_password_modify(dn, old_password, new_password)
+
+        if not self._is_password_accepted(dn, new_password):
+            if hashed_by_sogo and self._restore_password(dn, old_password):
+                logger_ldap.error("The ldap server does not read the passwords hashed with US_PWD_ALGO=%s (module missing?): "
+                                  "the password of %s is set back. Empty US_PWD_ALGO to let the server hash", self.pwd_algo, dn)
+                raise exc.PasswordChangeException(err.ERROR_PWD_CHANGE_FAILED)
+            logger_ldap.error("Password of %s written, but the ldap server refuses the new one", dn)
+            raise exc.PasswordChangeException(err.ERROR_PWD_CHANGE_UNCERTAIN)
+
+        if self.pwd_update_samba and not is_ad:
+            self._write_samba_password(dn, new_password)
+
+    def _get_connection(self) -> LDAPObject:
+        """
+        The connection opened by connect()
+        """
+        if self.ldap_conn is None or not self.connected:
+            raise exc.BugException("self.connection is still None, meaning self.connect() method didn't catch or raise correctly an error")
+        return self.ldap_conn
+
+    def _ppolicy_request_controls(self) -> list[ldap.controls.RequestControl] | None:
+        return [ldap.controls.ppolicy.PasswordPolicyControl(criticality=False)] if self.pwd_policy else None
+
+    def _bind_for_password_change(self, dn: str, password: str) -> None:
+        """
+        Bind as the user with its current password. Unlike _bind, tells a locked account from a wrong password.
+
+        :raises PasswordChangeException: wrong password or locked account
+        :raises RequestException: any other LDAP error
+        """
+        try:
+            self._get_connection().simple_bind_s(dn, SecretString(password), serverctrls=self._ppolicy_request_controls())
+            self.binded = True
+        except ldap.INVALID_CREDENTIALS as e:
+            # TODO Active Directory: "data 775" (locked account) comes from the Microsoft documentation. Checked with
+            # Samba 4 only for a wrong password (data 52e): to test again on a Windows server
+            if get_ppolicy_error(e) == PPOLICY_ACCOUNT_LOCKED or AD_BIND_ACCOUNT_LOCKED in get_error_info(e):
+                raise exc.PasswordChangeException(err.ERROR_PWD_REFUSED_BY_LDAP, {"ppolicy": PPOLICY_ACCOUNT_LOCKED}) from None
+            raise exc.PasswordChangeException(err.ERROR_PWD_WRONG_CURRENT) from None
+        except ldap.LDAPError as e:
+            logger_ldap.error("Cannot bind as %s to change its password: %s", dn, type(e).__name__)
+            raise exc.RequestException(f"Cannot bind with bind dn: {dn}", error=err.ERROR_LDAP_CANNOT_BIND) from None
+
+    def _is_active_directory(self) -> bool:
+        """
+        Tell if the server is an Active Directory (or Samba 4), from its rootDSE
+        """
+        try:
+            root_dse = self._get_connection().search_s("", ldap.SCOPE_BASE, attrlist=["supportedCapabilities"])
+        except ldap.LDAPError as e:
+            logger_ldap.warning("Cannot read the rootDSE of %s (%s): not handled as an Active Directory", self.host, type(e).__name__)
+            return False
+        return any(AD_CAPABILITY_OID in values for _, attributes in root_dse
+                   for name, values in attributes.items() if name.lower() == "supportedcapabilities")
+
+    def _write_ad_password(self, dn: str, old_password: str, new_password: str) -> None:
+        """
+        Active Directory / Samba 4. Removing the old value and adding the new one in the same request is what makes it
+        a change by the user (history and minimum age apply), and not a reset.
+
+        AD accepts the previous password at the bind for a while after a change (one hour by default): only this
+        request really checks the current one.
+        """
+        # TODO Active Directory: tested with Samba 4 (devenv, profile "ad"), to test again on a Windows server:
+        # the change itself, and the codes of a refused password (52D) and of a wrong current password (56)
+        if self.enc not in (cs.SOCKET_ENC_IMPLICIT_TLS, cs.SOCKET_ENC_EXPLICIT_TLS):
+            logger_ldap.error("Active Directory only changes a password over TLS: set US_LDAP_ENCRYPTION for %s", self.host)
+            raise exc.PasswordChangeException(err.ERROR_PWD_CHANGE_FAILED)
+        changes = [(ldap.MOD_DELETE, "unicodePwd", [to_unicode_pwd(old_password)]),
+                   (ldap.MOD_ADD, "unicodePwd", [to_unicode_pwd(new_password)])]
+        try:
+            self._get_connection().modify_s(dn, changes)
+        except ldap.LDAPError as e:
+            info = get_error_info(e)
+            if info.startswith(AD_ERROR_WRONG_PASSWORD):
+                raise exc.PasswordChangeException(err.ERROR_PWD_WRONG_CURRENT) from None
+            if info.startswith(AD_ERROR_PASSWORD_RESTRICTION):
+                # Complexity, length, history or minimum age: AD does not say which one in a reliable way
+                raise exc.PasswordChangeException(err.ERROR_PWD_REFUSED_BY_LDAP, {"ppolicy": PPOLICY_DEFAULT}) from None
+            raise self._get_write_exception(dn, e) from None
+
+    def _write_password_modify(self, dn: str, old_password: str, new_password: str) -> None:
+        """
+        Password Modify extended operation (RFC 3062): the server checks its policy and hashes the password
+        """
+        conn = self._get_connection()
+        try:
+            msgid = conn.passwd(dn, SecretString(old_password), SecretString(new_password),
+                                serverctrls=self._ppolicy_request_controls())
+            conn.result3(msgid, all=1, timeout=PWD_CHANGE_TIMEOUT)
+        except ldap.LDAPError as e:
+            raise self._get_write_exception(dn, e) from None
+
+    def _write_hashed_password(self, dn: str, new_password: str) -> None:
+        """
+        userPassword hashed by SOGo with US_PWD_ALGO, like SOGo 5
+        """
+        try:
+            encoded = encode_password_for_ldap(new_password, self.pwd_algo)
+        except PasswordTooLongError:
+            raise exc.PasswordChangeException(err.ERROR_PWD_POLICY, {"violations": [VIOLATION_LEN_MAX_BYTES]}) from None
+        except ValueError as e:
+            logger_ldap.error("Password change impossible: %s. Empty US_PWD_ALGO to let the ldap server hash", e)
+            raise exc.PasswordChangeException(err.ERROR_PWD_ALGO_NOT_WRITABLE) from None
+        try:
+            self._get_connection().modify_s(dn, [(ldap.MOD_REPLACE, "userPassword", [SecretBytes(encoded.encode())])])
+        except ldap.LDAPError as e:
+            raise self._get_write_exception(dn, e) from None
+
+    def _get_write_exception(self, dn: str, error: ldap.LDAPError) -> exc.PasswordChangeException:
+        """
+        Exception for a password refused by the server. The LDAP error itself is not logged whole: it may quote values.
+
+        :param dn: DN of the user
+        :type dn: str
+        :param error: Error of the write
+        :type error: ldap.LDAPError
+        :rtype: PasswordChangeException
+        """
+        reason = get_ppolicy_error(error)
+        if reason is None and isinstance(error, ldap.CONSTRAINT_VIOLATION):
+            reason = PPOLICY_DEFAULT
+        if reason is not None:
+            return exc.PasswordChangeException(err.ERROR_PWD_REFUSED_BY_LDAP, {"ppolicy": reason})
+        if isinstance(error, (ldap.SERVER_DOWN, ldap.CONNECT_ERROR, ldap.TIMEOUT, ldap.UNAVAILABLE)):
+            logger_ldap.error("No answer of the ldap server to the password change of %s: %s", dn, type(error).__name__)
+            return exc.PasswordChangeException(err.ERROR_PWD_CHANGE_UNCERTAIN)
+        if isinstance(error, ldap.INSUFFICIENT_ACCESS):
+            logger_ldap.error("The ldap server does not let %s change its own password: its ACLs must allow a user "
+                              "to write its own userPassword", dn)
+        else:
+            logger_ldap.error("Password change of %s failed: %s", dn, type(error).__name__)
+        return exc.PasswordChangeException(err.ERROR_PWD_CHANGE_FAILED)
+
+    def _is_password_accepted(self, dn: str, password: str) -> bool:
+        """
+        Bind with the new password on another connection: the current one stays bound as the user.
+
+        :return: False only if the server refuses the password. Without answer, the success of the write is trusted
+        """
+        user_conn = self.ldap_conn
+        try:
+            self.connect()
+            check_conn = self._get_connection()
+            check_conn.timeout = PWD_CHANGE_TIMEOUT
+            check_conn.simple_bind_s(dn, SecretString(password))
+            check_conn.unbind_s()
+        except ldap.INVALID_CREDENTIALS:
+            return False
+        except (ldap.LDAPError, exc.RequestException) as e:
+            logger_ldap.warning("Cannot check the new password of %s after its change: %s", dn, type(e).__name__)
+        finally:
+            self.ldap_conn = user_conn
+        return True
+
+    def _restore_password(self, dn: str, old_password: str) -> bool:
+        """
+        Set the old password back, hashed by the server, when it cannot read the hash written by SOGo.
+        Without it, the user could not log in anymore.
+        """
+        conn = self._get_connection()
+        try:
+            conn.result3(conn.passwd(dn, None, SecretString(old_password)), all=1, timeout=PWD_CHANGE_TIMEOUT)
+        except ldap.LDAPError as e:
+            logger_ldap.error("Cannot set the old password of %s back: %s", dn, type(e).__name__)
+            return False
+        return self._is_password_accepted(dn, old_password)
+
+    def _write_samba_password(self, dn: str, password: str) -> None:
+        """
+        Samba 3 attributes (US_LDAP_PWD_UPDATE_SAMBA). The LM hash is removed, not written: it is cracked in seconds.
+        A failure is only logged: the password itself is already changed.
+        """
+        changes = [(ldap.MOD_REPLACE, "sambaNTPassword", [SecretBytes(samba_nt_hash(password).encode())]),
+                   (ldap.MOD_REPLACE, "sambaLMPassword", None),
+                   (ldap.MOD_REPLACE, "sambaPwdLastSet", [str(int(time.time())).encode()])]
+        try:
+            self._get_connection().modify_s(dn, changes)
+        except ldap.LDAPError as e:
+            logger_ldap.warning("Password of %s changed, but not its Samba attributes: %s", dn, type(e).__name__)
 
     def close(self) -> None:
         """
