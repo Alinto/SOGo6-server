@@ -36,7 +36,7 @@ class ContactAclEngine:
             return True
         if self._share is None or addressbook.key is None:
             return False
-        return self._share.has_right(user.uid, addressbook.user_uid, addressbook.key, right)
+        return self._share.has_right(user.uid, addressbook.key, right)
 
     def check_permission(self, addressbook: CardAddressBook, user: User, *rights: str) -> None:
         """Raise ERROR_CONTACT_ACCESS_DENIED unless the acting user holds every one of ``rights``."""

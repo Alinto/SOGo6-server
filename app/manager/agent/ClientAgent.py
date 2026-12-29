@@ -9,7 +9,7 @@ from app.agent.jobs.JobStatus import JobStatus
 from app.utils import errors as err
 from app.utils.exceptions import RequestException
 from app.utils.logger.logger import logger_agent
-from app.utils.maths.sogo_hash import generate_uuid
+from app.utils.maths.sogo_hash import generate_uuid, is_uuid
 
 if TYPE_CHECKING:
     from app.agent.Agent import Agent
@@ -136,6 +136,8 @@ class ClientAgent:
             never existed.
         :rtype: JobState | None
         """
+        if not is_uuid(job_id):
+            return None  # comes from the URL: never let it build another Redis key than a job state
         state: JobState | None = self._persistency.get(job_id)
         if state is not None and state.status == JobStatus.STARTED and self._is_zombie(state):
             state.status = JobStatus.FAILURE

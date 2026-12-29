@@ -603,10 +603,9 @@ class ClientPostgreSQL(ClientSQL):
         """
         if self.db_conn and self.db_conn.closed:
             self.connect()
-        if len(columns) == 0:
-            column_tuple: tuple[str, ...] = ("*",)
-        else:
-            column_tuple = tuple(c.name for c in columns)
+        # Quoted like the other identifiers: a column name may have upper case letters (user source tables)
+        columns_query: Composable = (SQL("*") if len(columns) == 0
+                                     else SQL(", ").join(Identifier(c.name) for c in columns))
         if limit == 0:
             limit_query = Composed([SQL("ALL")])
         else:
@@ -633,7 +632,7 @@ class ClientPostgreSQL(ClientSQL):
             order_clause = Composed([SQL("")])
 
         sql_query = SQL("SELECT {columns} FROM {table_name} {conditions} {order} LIMIT {limit} OFFSET {offset}").format(
-            columns=SQL(", ").join(map(SQL, column_tuple)),
+            columns=columns_query,
             table_name=Identifier(table.name),
             conditions=condition_to_query(condition, add_where=True),
             order=order_clause,

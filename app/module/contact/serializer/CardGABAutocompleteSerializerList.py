@@ -35,3 +35,19 @@ class CardGABAutocompleteSerializerList(GABContactsSerializer[list]):
             "members": None,
             "address_book": address_book,
         }
+
+    def serialize_resources(self, resources: list[dict]) -> list[dict[str, Any]]:
+        """Suggestions of resources (ModuleUserSource.search_resources): one per resource, with its ``resource`` details
+        (description, kind, max_bookings) for the resource field of the event form."""
+        suggestions: list[dict[str, Any]] = []
+        for resource in resources:
+            address_book = {"key": resource["us_uid"], "name": resource["us_name"]}
+            contact = {"name": resource["name"], "uid": resource["uid"]}
+            suggestion = self._suggestion(contact, resource["email"], address_book)
+            suggestion["resource"] = {
+                "description": resource["description"],
+                "kind": resource["kind"],
+                "max_bookings": resource["max_bookings"],
+            }
+            suggestions.append(suggestion)
+        return suggestions

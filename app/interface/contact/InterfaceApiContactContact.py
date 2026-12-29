@@ -11,6 +11,7 @@ from app.config.settings.DomainSettings import (
 )
 from app.factory.share.RepositoryAcl import AclEntry
 from app.factory.share.shareContact import FULL_MODIFY_RIGHTS, ShareContact
+from app.interface.share.AnyoneChecker import AnyoneChecker
 from app.module.auth.ModuleUserSource import ModuleUserSource
 from app.module.contact.ModuleContact import ModuleContact
 from app.module.contact.jobs.ContactJobKind import ContactJobKind
@@ -51,6 +52,9 @@ if TYPE_CHECKING:
 
     from app.utils.api.paginate_sort_filter import CollectionPaginateArgs, CustomPaginateResponse
 
+#Most resources a resource search returns, all user sources together
+RESOURCE_SEARCH_MAX = 1000
+
 
 class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """Interface for all contact operations (address books and contacts)."""
@@ -68,6 +72,9 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
         self.module: ModuleContact = ModuleContact(process_setting, cache=sogo_cache(), agent=sogo_agent())
         self._user_module: ModuleUserProfile = ModuleUserProfile(process_setting, user_domain_settings)
         self._user_source_module: ModuleUserSource = ModuleUserSource.init_from_domain_settings(user_domain_settings)
+        # "anyone" shares apply to the user of the request when they can see the owner (checked per owner, cached)
+        self.module.set_anyone_scope(AnyoneChecker(process_setting, user_domain_settings, user, self._user_source_module,
+                                                   "contact", sogo_cache()).scope())
         self._share_targets: dict[str, User] = {}
         self._addressbook_serializer: CardAddressBookSerializerDict = CardAddressBookSerializerDict()
         self._addressbooks_serializer: CardAddressBooksSerializerList = CardAddressBooksSerializerList()
@@ -174,7 +181,10 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
     # Shared address books - subscriptions
     #
     def get_shared_addressbook_users(self, collection_param: CollectionPaginateArgs, search: str | None = None) -> CustomPaginateResponse:
-        """List the users sharing at least one address book with the user (direct or "anyone" share).
+        """List the users sharing at least one address book with the user by name.
+
+        The users sharing with "anyone" are not listed (it would take one check per owner): their books are
+        listed per owner (get_shared_addressbooks_of).
 
         Each user is ``{"mail", "username"}``: ``username`` is the owner's complete name (US_FIELD_CN)
         resolved through the user sources - which is why the search and the pagination happen here and
@@ -198,18 +208,38 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             logger_api.error("get_shared_addressbook_users failed for user %s: %s", self.user.uid, ex)
             return 0, *create_api_base_response(None, ex.error)
 
+    def search_resources(self, collection_param: CollectionPaginateArgs, search: str) -> CustomPaginateResponse:
+        """Search the resources (rooms, equipment...) the user can invite to an event.
+
+        Only the user sources of the domain with US_HAS_RESOURCE are searched, on their US_RESOURCE_SEARCH
+        fields; users are never returned (the address book search is unchanged). search is required (checked by the
+        API schema): no request reads every resource of the directory. Each resource carries its
+        name, address and description (US_RESOURCE_EXTRA_INFO). Sorted by name, paginated: the total count
+        goes to the X-Pagination header.
+
+        :return: A tuple (total_count, API response dict, status code).
+        """
+        try:
+            # Every user source is read up to the cap, so the results can be sorted and counted together
+            resources: list[dict] = self._user_source_module.search_resources(search.strip(), self.user,
+                                                                              limit=RESOURCE_SEARCH_MAX)
+            resources.sort(key=lambda r: (str(r["name"]).casefold(), str(r["email"]).casefold()))
+            page: list[dict] = resources[collection_param.first_item:collection_param.last_item + 1]
+            return len(resources), *create_api_base_response({"resources": page})
+        except RequestException as ex:
+            logger_api.error("search_resources failed for user %s: %s", self.user.uid, ex)
+            return 0, *create_api_base_response(None, ex.error)
+
     def get_shared_addressbooks_of(self, account_id: str) -> tuple[dict[str, Any], int]:
         """List every address book account_id shares with the user, with rights and subscription state.
 
-        Each address book gets ``username``, the owner's complete name (US_FIELD_CN). The match on the
-        owner is case-insensitive; an owner sharing nothing with the user gives an empty list.
+        Each address book gets ``username``, the owner's complete name (US_FIELD_CN). account_id is the owner's uid as
+        found in the address book (exact). The books shared with "anyone" are listed when they reach the user (one
+        check of the owner, see Share.get_shared_by); an owner sharing nothing with the user gives an empty list.
         The list is sorted by address book name.
         """
         try:
-            owner: str = account_id.casefold()
-            books: list[CardAddressBook] = [
-                book for book in self.module.get_shared_addressbooks(self.user) if book.user_uid.casefold() == owner
-            ]
+            books: list[CardAddressBook] = self.module.get_shared_addressbooks(self.user, account_id)
             serialized: list[dict[str, Any]] = self._addressbooks_serializer.serialize(books)
             for book_dict in serialized:
                 book_dict["username"] = self._owner_username(book_dict["owner"])
@@ -461,7 +491,7 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             logger_api.error("get_contacts failed for user %s book %s: %s", self.user.uid, key, ex)
             return 0, *create_api_base_response(None, ex.error)
 
-    def autocomplete(self, query: str) -> tuple[dict[str, Any], int]:
+    def autocomplete(self, query: str, entry_type: str | None = None) -> tuple[dict[str, Any], int]:
         """Return lightweight recipient suggestions (contacts one per email, plus distribution lists).
 
         Below the domain's autocompletion minimum length the result is an empty list rather than an
@@ -471,13 +501,17 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
         of an email address.
 
         :param query: Partial name or email typed by the user.
+        :param entry_type: None for everything, "user" to leave the directory resources out, "resource" for the
+            directory resources only (see _resource_suggestions).
         :return: API envelope with a ``suggestions`` list, plus HTTP status code.
         """
         try:
             if len(query.strip()) < self._user_module_settings.SOGO_D_AUTOCOMPLETION_MIN_LEN:
                 return create_api_base_response({"suggestions": []})
-            
+
             limit: int = self._user_module_settings.SOGO_D_AUTOCOMPLETION_LIMIT
+            if entry_type == "resource":
+                return create_api_base_response({"suggestions": self._resource_suggestions(query, limit)})
 
             #Personnal AddressBooks (owned + subscribed shared ones)
             contacts, _ = self.module.get_contacts(self.user, search=query, limit=limit, resolve_images=False)
@@ -485,7 +519,8 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
 
             #Global AddressBooks
             module_us = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
-            gab = module_us.search_for_all_us(search=query, user=self.user, limit=limit)
+            gab = module_us.search_for_all_us(search=query, user=self.user, limit=limit,
+                                              exclude_resources=entry_type == "user")
             
             suggestions: list[dict[str, Any]] = (
                 self._gab_autocomplete_serializer.serialize(gab)
@@ -497,25 +532,29 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
             logger_api.error("autocomplete failed for user %s: %s", self.user.uid, ex)
             return create_api_base_response(None, ex.error)
 
-    def gab_autocomplete(self, query: str) -> tuple[dict[str, Any], int]:
-        """Return lightweight recipient suggestions with only user source for sharing.
+    def gab_autocomplete(self, query: str, entry_type: str | None = None) -> tuple[dict[str, Any], int]:
+        """Return lightweight suggestions from the directory only (the user sources), for sharing and subscribing.
 
         Below the domain's autocompletion minimum length the result is an empty list rather than an
-        error (standard autocomplete behaviour). The search spans all the user's address books (and
-        the directory once ContactSourceDirectory is wired); contacts, lists and global address books are each capped at
-        the domain's SOGO_D_AUTOCOMPLETION_LIMIT. A list surfaces as a suggestion carrying its member_count instead
-        of an email address.
+        error (standard autocomplete behaviour). Capped at the domain's SOGO_D_AUTOCOMPLETION_LIMIT.
 
         :param query: Partial name or email typed by the user.
+        :param entry_type: None for everything, "user" to leave the resources out, "resource" for the resources
+            only (see _resource_suggestions).
         :return: API envelope with a ``suggestions`` list, plus HTTP status code.
         """
         try:
             if len(query.strip()) < self._user_module_settings.SOGO_D_AUTOCOMPLETION_MIN_LEN:
                 return create_api_base_response({"suggestions": []})
 
+            limit: int = self._user_module_settings.SOGO_D_AUTOCOMPLETION_LIMIT
+            if entry_type == "resource":
+                return create_api_base_response({"suggestions": self._resource_suggestions(query, limit)})
+
             #Global AddressBooks
             module_us = ModuleUserSource.init_from_domain_settings(self._user_domain_settings)
-            gab = module_us.search_for_all_us(search=query, user=self.user, limit=self._user_module_settings.SOGO_D_AUTOCOMPLETION_LIMIT)
+            gab = module_us.search_for_all_us(search=query, user=self.user, limit=limit,
+                                              exclude_resources=entry_type == "user")
 
             suggestions: list[dict[str, Any]] = (
                 self._gab_autocomplete_serializer.serialize(gab)
@@ -524,6 +563,19 @@ class InterfaceApiContactContact:  # pylint: disable=too-many-instance-attribute
         except RequestException as ex:
             logger_api.error("autocomplete failed for user %s: %s", self.user.uid, ex)
             return create_api_base_response(None, ex.error)
+
+    def _resource_suggestions(self, query: str, limit: int) -> list[dict[str, Any]]:
+        """Suggestions of the directory resources (rooms, equipment...) for type=resource: the search of
+        GET /shared-addressbooks/resources (US_RESOURCE_SEARCH fields, address book visibility), sorted by name,
+        each with its ``resource`` details. No personal contacts, no lists.
+
+        :param query: Partial name or email typed by the user.
+        :param limit: Maximum number of suggestions.
+        :return: The suggestions.
+        """
+        resources: list[dict] = self._user_source_module.search_resources(query.strip(), self.user, limit=limit)
+        resources.sort(key=lambda r: (str(r["name"]).casefold(), str(r["email"]).casefold()))
+        return self._gab_autocomplete_serializer.serialize_resources(resources)
 
     def get_contact(self, addressbook_key: str, key: str) -> tuple[dict[str, Any], int]:
         """Get a single contact by key within an address book."""

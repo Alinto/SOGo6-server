@@ -14,6 +14,7 @@ from app.service import sogo_cache
 from app.utils.dynamic_import import import_and_get_class
 from app.utils.exceptions import RequestException, AggravatedException, BugException
 from app.utils import constants as cs
+from app.utils import redis_keys as rk
 from app.utils.logger.logger import logger, logger_auth
 from app.utils.maths.sogo_hash import get_unique_token
 from app.utils.strings import string_to_sort_score
@@ -63,24 +64,24 @@ class VoucherUserService:
             cs.SESSION_LAST_SEEN: int(time.time())
         }
         cache = sogo_cache()
-        cache.hashset(f"user_session:{user_session_id}", user_session, cs.TTL_1D)
+        cache.hashset(f"{rk.USER_SESSION}{user_session_id}", user_session, cs.TTL_1D)
         # Index the session in the sorted set so that we can paginate / sort
         # active sessions by last-activity without scanning all keys.
         cache.zset_add(
             cs.ZSET_USER_SESSIONS_ACTIVITY,
-            f"user_session:{user_session_id}",
+            f"{rk.USER_SESSION}{user_session_id}",
             int(time.time()),
         )
         # Index the session by uid score so that sessions can be sorted / filtered by uid.
         cache.zset_add(
             cs.ZSET_USER_SESSIONS_UID,
-            f"user_session:{user_session_id}",
+            f"{rk.USER_SESSION}{user_session_id}",
             string_to_sort_score(user.uid),
         )
         # Index the session by domain score so that sessions can be sorted / filtered by domain.
         cache.zset_add(
             cs.ZSET_USER_SESSIONS_DOMAIN,
-            f"user_session:{user_session_id}",
+            f"{rk.USER_SESSION}{user_session_id}",
             string_to_sort_score(user.domain),
         )
         cache.close()
@@ -147,7 +148,7 @@ class VoucherUserService:
         except ValueError as e:
             raise RequestException("Session key from voucher is not valid") from e
 
-        return f"user_session:{session_id}"
+        return f"{rk.USER_SESSION}{session_id}"
 
     def generate_user_from_voucher(self,  data: Any) -> User:
         """
@@ -208,17 +209,17 @@ class VoucherUserService:
             raise RequestException("Session key from Voucher is not valid") from e
 
         cache = sogo_cache()
-        user_session_data = cache.hashget(f"user_session:{session_id}")
+        user_session_data = cache.hashget(f"{rk.USER_SESSION}{session_id}")
         if not user_session_data:
             # The hash has expired but sorted-set entries may linger – clean them up.
             cache.zset_remove(
-                cs.ZSET_USER_SESSIONS_ACTIVITY, f"user_session:{session_id}"
+                cs.ZSET_USER_SESSIONS_ACTIVITY, f"{rk.USER_SESSION}{session_id}"
             )
             cache.zset_remove(
-                cs.ZSET_USER_SESSIONS_UID, f"user_session:{session_id}"
+                cs.ZSET_USER_SESSIONS_UID, f"{rk.USER_SESSION}{session_id}"
             )
             cache.zset_remove(
-                cs.ZSET_USER_SESSIONS_DOMAIN, f"user_session:{session_id}"
+                cs.ZSET_USER_SESSIONS_DOMAIN, f"{rk.USER_SESSION}{session_id}"
             )
             logger_auth.info("User session for %s is expired or does not exist", voucher_user_uid)
             return UserAnonymous()
@@ -237,25 +238,25 @@ class VoucherUserService:
         new_last_seen = int(time.time())
         logger.debug("Updating last_activity for session %s: %s -> %s", session_id, user_session_data.get(cs.SESSION_LAST_SEEN), new_last_seen)
         cache.hashset(
-            f"user_session:{session_id}",
+            f"{rk.USER_SESSION}{session_id}",
             {cs.SESSION_LAST_SEEN: new_last_seen},
             ttl=0
         )
         cache.zset_add(
             cs.ZSET_USER_SESSIONS_ACTIVITY,
-            f"user_session:{session_id}",
+            f"{rk.USER_SESSION}{session_id}",
             new_last_seen,
         )
         # Keep the uid score index in sync.
         cache.zset_add(
             cs.ZSET_USER_SESSIONS_UID,
-            f"user_session:{session_id}",
+            f"{rk.USER_SESSION}{session_id}",
             string_to_sort_score(user.uid),
         )
         # Keep the domain score index in sync.
         cache.zset_add(
             cs.ZSET_USER_SESSIONS_DOMAIN,
-            f"user_session:{session_id}",
+            f"{rk.USER_SESSION}{session_id}",
             string_to_sort_score(user.domain),
         )
         logger.info("From voucher get user: %s", user)
@@ -304,7 +305,7 @@ class VoucherUserService:
         """
         cache = sogo_cache()
         try:
-            user_session_data = cache.hashget(f"user_session:{session_id}")
+            user_session_data = cache.hashget(f"{rk.USER_SESSION}{session_id}")
         finally:
             cache.close()
         if not user_session_data:
@@ -324,7 +325,7 @@ class VoucherUserService:
         """
         if not user.session_id or not user.session_key:
             return False
-        key = f"user_session:{user.session_id}"
+        key = f"{rk.USER_SESSION}{user.session_id}"
         try:
             session_fernet = Fernet(urlsafe_b64encode(user.session_key.encode("utf-8")))
             sensitive_data = session_fernet.encrypt(js_dumps(user.get_user_session()).encode("utf-8"))

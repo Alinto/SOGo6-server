@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from app.auth.User import User
     from app.config.settings.DomainSettings import UserSourceSettingsObj
     from app.config.settings.ProcessSetting import ProcessSetting
+    from app.factory.share.anyone_scope import AnyoneScope
     from app.factory.share.RepositoryAcl import AclEntry
     from app.manager.agent.ClientAgent import ClientAgent
     from app.manager.cache.ClientRedis import ClientRedis
@@ -60,6 +61,16 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
             module_and_class_name=f"ClientStorage{process_settings.SOGO_P_STORAGE_TYPE.capitalize()}",
             module_args={"process_setting": process_settings, "source": StorageSource.CONTACT, "db": self._db},
         )
+
+    def set_anyone_scope(self, scope: AnyoneScope | None) -> None:
+        """
+        Give the scope of the user of the request: the "anyone" shares of the owners they can see in the
+        address book apply to them (see Share.set_anyone_scope). Without it, "anyone" grants nothing.
+
+        :param scope: The scope of the user of the request
+        :type scope: AnyoneScope | None
+        """
+        self._share.set_anyone_scope(scope)
 
     def __del__(self) -> None:
         if hasattr(self, "_db"):
@@ -146,15 +157,16 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         sources: list[ContactSource] = self._sources.get_listed(user.uid, self._subscribed_shared_keys(user), user_sources)
         return [self.with_personal_name(user, source.addressbook) for source in sources]
 
-    def get_shared_addressbooks(self, user: User) -> list[CardAddressBook]:
-        """Return every address book shared with the user (direct or "anyone" share) that they can view.
+    def get_shared_addressbooks(self, user: User, owner_uid: str | None = None) -> list[CardAddressBook]:
+        """Return the address books shared with the user that they can view: the ones shared by name, or with
+        owner_uid the ones of that owner, shared by name or with "anyone" (see ContactSources.get_shared_addressbooks).
 
         Each book carries the user's own ``rights`` and ``subscribed``: whether it is in the user's
         subscriptions (folders.ADDRESSBOOKS.SUBS).
         """
         subscribed: set[str] = set(self._subscribed_shared_keys(user))
         books: list[CardAddressBook] = [
-            book for book in self._sources.get_shared_addressbooks(user.uid)
+            book for book in self._sources.get_shared_addressbooks(user.uid, owner_uid)
             if self._acl.has_right(book, user, RIGHT_VIEW)
         ]
         for book in books:
@@ -229,7 +241,7 @@ class ModuleContact:  # pylint: disable=too-many-public-methods
         if book.user_uid == user.uid:
             return dict(FULL_MODIFY_RIGHTS)
         key: str = book.require_key
-        entry: AclEntry | None = self._share.get_user_or_anyone(user.uid, book.user_uid, key)
+        entry: AclEntry | None = self._share.get_user_or_anyone(user.uid, key)
         stored: dict = entry.rights if entry is not None else {}
         return {name: bool(stored.get(name, False)) for name in FULL_MODIFY_RIGHTS}
 

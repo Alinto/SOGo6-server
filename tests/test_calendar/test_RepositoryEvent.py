@@ -434,3 +434,26 @@ def test_purge_deleted_calls_delete():
     assert count == 5
     assert len(db.deleted_rows) == 1
     assert db.deleted_rows[0]["table"] == "sogo6_calendar_events"
+
+
+def _conditions_of(condition: Condition) -> list[Condition]:
+    if isinstance(condition, (AndCondition, OrCondition)):
+        return [c for sub in condition.conditions for c in _conditions_of(sub)]
+    return [condition]
+
+
+@pytest.mark.parametrize("include_deleted", [True, False])
+def test_find_rows_for_admin(include_deleted):
+    event = _make_event(calendar_key="cal-key-1")
+    event.key = "k"
+    db = FakeDB()
+    row = list(_build_row(event))
+    row[_ALL_COLS_NAME.index("is_deleted")] = True
+    db.select_result = [tuple(row)]
+
+    rows = RepositoryEvent(db).find_rows_for_admin("cal-key-1", datetime(2026, 1, 1, tzinfo=_UTC),
+                                                   datetime(2026, 12, 31, tzinfo=_UTC), include_deleted)
+
+    assert [(e.uid, deleted) for e, deleted in rows] == [("evt@example.com", True)]
+    filters_deleted = any(getattr(c, "param_name", None) == "is_deleted" for c in _conditions_of(db.last_select_condition))
+    assert filters_deleted is not include_deleted

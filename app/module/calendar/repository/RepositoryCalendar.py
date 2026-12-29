@@ -8,7 +8,7 @@ from app.module.calendar.model.CalCalendar import CalCalendar
 from app.module.calendar.model.enums.CalendarSourceType import CalendarSourceType
 from app.module.calendar.model.enums.EventVisibility import EventVisibility
 from app.utils import errors as err
-from app.utils.db.Condition import AndCondition, EqualCondition, NotEqualCondition
+from app.utils.db.Condition import AndCondition, EqualCondition, NotEqualCondition, OrCondition
 from app.utils.exceptions import BugException, RequestException
 from app.utils.logger.logger import logger_calendar
 
@@ -53,13 +53,14 @@ class RepositoryCalendar:
             default_event_duration_min=prefs.get("default_event_duration_min"),
             default_alarm_duration_min=prefs.get("default_alarm_duration_min"),
             default_type=EventVisibility(default_type_raw) if default_type_raw else None,
+            is_resource=bool(prefs.get("is_resource", False)),
             created_at=d["created_at"],
             updated_at=d["updated_at"],
         )
 
     @staticmethod
     def _pack_preferences(cal: CalCalendar) -> dict | None:
-        """Group the calendar's new-event UI defaults into the preferences JSON column, or None when all unset."""
+        """Group the calendar's new-event UI defaults (and the resource flag) into the preferences JSON column, or None when all unset."""
         prefs: dict[str, object] = {}
         if cal.default_event_duration_min is not None:
             prefs["default_event_duration_min"] = cal.default_event_duration_min
@@ -67,6 +68,8 @@ class RepositoryCalendar:
             prefs["default_alarm_duration_min"] = cal.default_alarm_duration_min
         if cal.default_type is not None:
             prefs["default_type"] = cal.default_type.value
+        if cal.is_resource:
+            prefs["is_resource"] = True
         return prefs or None
 
     def insert(self, cal: CalCalendar) -> CalCalendar:
@@ -179,6 +182,24 @@ class RepositoryCalendar:
         if not rows:
             return None
         return self._row_to_calendar(rows[0])
+
+    def find_default_calendars(self, user_uids: list[str], chunk: int = 500) -> dict[str, CalCalendar]:
+        """Return the default calendar of each of user_uids that has one, by uid: one query per chunk uids."""
+        found: dict[str, CalCalendar] = {}
+        for start in range(0, len(user_uids), chunk):
+            uid_conds = [EqualCondition(tbl.COL_CAL_USER_UID.name, uid) for uid in user_uids[start:start + chunk]]
+            rows = self._db.select_from_table(
+                table=tbl.TABLE_CALENDAR,
+                columns=tbl.TABLE_CALENDAR.columns,
+                condition=AndCondition(
+                    uid_conds[0] if len(uid_conds) == 1 else OrCondition(*uid_conds),
+                    EqualCondition(tbl.COL_CAL_IS_DEFAULT.name, True),
+                ),
+            )
+            for row in rows:
+                calendar: CalCalendar = self._row_to_calendar(row)
+                found.setdefault(calendar.user_uid, calendar)
+        return found
 
     def find_all(self, user_uid: str) -> list[CalCalendar]:
         """Return all calendars for the given user, ordered by id."""

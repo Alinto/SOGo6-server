@@ -620,6 +620,56 @@ class AdminConfigDomainGetSchema(ApiBaseResponse):
         }
 
 
+class AdminConfigDomainWarning(Schema):
+    """
+    A warning about domain settings that were saved anyway
+    """
+    code = fields.String(metadata={"description": "USER_SOURCE_CONNECTION_OVERRIDE: the domain overrides the "
+                                                  "connection of a user source of the default domain"})
+    user_source = fields.String(metadata={"description": "Id of the user source"})
+    fields_ = fields.List(fields.String(), data_key="fields", attribute="fields",
+                          metadata={"description": "Connection fields overridden, e.g. US_LDAP_BASE_DN"})
+
+
+class AdminConfigDomainWriteData(AdminConfigDomainGetData):
+    """
+    Data returned when a domain is created or updated: its merged settings, with the ids of the new user sources
+    """
+    hash = fields.String()
+    origin = fields.Dict()
+    warnings = fields.List(fields.Nested(AdminConfigDomainWarning))
+
+
+class AdminConfigDomainWriteRetSchema(ApiBaseResponse):
+    """
+    Schema of the result of POST /domains and PATCH /domains/<domain_name>
+    """
+    data = fields.Nested(AdminConfigDomainWriteData)
+
+    @classmethod
+    def example(cls) -> dict:
+        """
+        Example of result for POST /domains
+
+        :return: example
+        :rtype: dict
+        """
+        return {
+            "error_code": "S000000",
+            "error_msg": "",
+            "data": {
+                "hash": "a1b2c3d4",
+                "domain_name": "example.org",
+                "domain_description": "Paris office",
+                "domain_info": {},
+                "settings": {"USER_SOURCE": {"ldap-paris-3f9a": {"US_UID": "ldap-paris-3f9a", "US_NAME": "LDAP Paris"}}},
+                "origin": {},
+                "warnings": [{"code": "USER_SOURCE_CONNECTION_OVERRIDE", "user_source": "ldap-3f9a",
+                              "fields": ["US_LDAP_BASE_DN"]}],
+            }
+        }
+
+
 class AdminConfigDomainPostSchema(Schema):
     """
     Schema of the body expected for posting default domain settings

@@ -85,11 +85,11 @@ def test_start_is_enqueue_with_an_immediate_eta():
 def test_get_delegates_to_persistency():
     client, _, persistency, _, _ = _build()
     expected = JobState(
-        job_id="t-1", name="example", status=JobStatus.PENDING, user_uid="alice",
+        job_id="00000000-0000-4000-8000-000000000001", name="example", status=JobStatus.PENDING, user_uid="alice",
         date_planned=datetime.now(timezone.utc),
     )
     persistency.get.return_value = expected
-    assert client.get("t-1") is expected
+    assert client.get("00000000-0000-4000-8000-000000000001") is expected
 
 
 def test_get_returns_none_for_expired_state():
@@ -98,10 +98,18 @@ def test_get_returns_none_for_expired_state():
     assert client.get("ghost") is None
 
 
+@pytest.mark.parametrize("job_id", ["index:user:alice@example.org", "ghost", "", "00000000-0000-4000-8000-00000000000Z"])
+def test_get_refuses_an_id_that_is_not_a_uuid(job_id):
+    """The id comes from the URL: it must never reach another Redis key than a job state."""
+    client, _, persistency, _, _ = _build()
+    assert client.get(job_id) is None
+    persistency.get.assert_not_called()
+
+
 def test_cancel_delegates_to_the_canceller():
     client, _, _, canceller, _ = _build()
-    client.cancel("t-1")
-    canceller.cancel.assert_called_once_with("t-1")
+    client.cancel("00000000-0000-4000-8000-000000000001")
+    canceller.cancel.assert_called_once_with("00000000-0000-4000-8000-000000000001")
 
 
 def test_list_methods_forward_to_persistency():
@@ -127,14 +135,14 @@ def test_get_marks_zombie_started_task_as_failure():
     client, _, persistency, _, _ = _build()
     long_ago = datetime.now(timezone.utc).timestamp() - 7200
     state = JobState(
-        job_id="z-1", name="system.test", status=JobStatus.STARTED, user_uid="alice",
+        job_id="00000000-0000-4000-8000-000000000002", name="system.test", status=JobStatus.STARTED, user_uid="alice",
         date_planned=datetime.now(timezone.utc),
         date_start=datetime.fromtimestamp(long_ago, tz=timezone.utc),
         soft_timeout_seconds=60,
     )
     persistency.get.return_value = state
 
-    result = client.get("z-1")
+    result = client.get("00000000-0000-4000-8000-000000000002")
     assert result is not None
     assert result.status == JobStatus.FAILURE
     assert "interrupted" in (result.error or "").lower()
@@ -144,13 +152,13 @@ def test_get_marks_zombie_started_task_as_failure():
 def test_get_keeps_recent_started_task_alone():
     client, _, persistency, _, _ = _build()
     state = JobState(
-        job_id="ok-1", name="system.test", status=JobStatus.STARTED, user_uid="alice",
+        job_id="00000000-0000-4000-8000-000000000003", name="system.test", status=JobStatus.STARTED, user_uid="alice",
         date_planned=datetime.now(timezone.utc),
         date_start=datetime.now(timezone.utc),
         soft_timeout_seconds=60,
     )
     persistency.get.return_value = state
-    assert client.get("ok-1").status == JobStatus.STARTED
+    assert client.get("00000000-0000-4000-8000-000000000003").status == JobStatus.STARTED
 
 
 # ========== Concurrency gate ==========

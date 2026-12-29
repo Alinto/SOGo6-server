@@ -30,7 +30,7 @@ def test_save_writes_state_and_user_index():
     client.set.assert_called_once()
     args = client.zset_add.call_args_list
     keys = {call.args[0] for call in args}
-    assert "jobstate:index:user:alice" in keys
+    assert "jobindex:user:alice" in keys
     assert JOB_STATE_INDEX_PENDING in keys
 
 
@@ -38,7 +38,7 @@ def test_save_terminal_removes_from_pending_index():
     persistency, client = _persistency()
     persistency.save(_state(status=JobStatus.SUCCESS))
     # User index still maintained, pending dropped.
-    assert any(call.args[0] == "jobstate:index:user:alice" for call in client.zset_add.call_args_list)
+    assert any(call.args[0] == "jobindex:user:alice" for call in client.zset_add.call_args_list)
     client.zset_remove.assert_any_call(JOB_STATE_INDEX_PENDING, "t-1")
 
 
@@ -62,7 +62,7 @@ def test_list_by_user_uses_user_index():
     client.zset_revrange.return_value = ["t-2", "t-1"]
     client.get.side_effect = [_state("t-2").to_dict(), _state("t-1").to_dict()]
     result = persistency.list_by_user("alice", limit=10)
-    client.zset_revrange.assert_called_once_with("jobstate:index:user:alice", 0, 9)
+    client.zset_revrange.assert_called_once_with("jobindex:user:alice", 0, 9)
     assert [s.job_id for s in result] == ["t-2", "t-1"]
 
 
@@ -81,7 +81,7 @@ def test_list_skips_and_prunes_expired_entries():
     result = persistency.list_by_user("alice")
     assert [s.job_id for s in result] == ["alive"]
     # The dangling id must be removed from the user index so it cannot grow unbounded.
-    client.zset_remove.assert_any_call("jobstate:index:user:alice", "expired")
+    client.zset_remove.assert_any_call("jobindex:user:alice", "expired")
 
 
 def test_list_does_not_prune_when_all_entries_alive():
@@ -98,7 +98,7 @@ def test_delete_removes_key_and_both_indexes():
     persistency.delete("t-1")
     client.delete.assert_called_once_with("jobstate:t-1")
     client.zset_remove.assert_any_call(JOB_STATE_INDEX_PENDING, "t-1")
-    client.zset_remove.assert_any_call("jobstate:index:user:alice", "t-1")
+    client.zset_remove.assert_any_call("jobindex:user:alice", "t-1")
 
 
 def test_save_recurring_job_populates_schedule_index():
@@ -107,7 +107,7 @@ def test_save_recurring_job_populates_schedule_index():
     state.schedule_name = "imip.scan_inbox"
     persistency.save(state)
     assert any(
-        call.args[0] == "jobstate:index:schedule:imip.scan_inbox"
+        call.args[0] == "jobindex:schedule:imip.scan_inbox"
         for call in client.zset_add.call_args_list
     )
 
@@ -121,7 +121,7 @@ def test_list_by_schedule_uses_schedule_index():
     state_old.schedule_name = "imip.scan_inbox"
     client.get.side_effect = [state_recent.to_dict(), state_old.to_dict()]
     result = persistency.list_by_schedule("imip.scan_inbox", limit=10)
-    client.zset_revrange.assert_called_once_with("jobstate:index:schedule:imip.scan_inbox", 0, 9)
+    client.zset_revrange.assert_called_once_with("jobindex:schedule:imip.scan_inbox", 0, 9)
     assert [s.job_id for s in result] == ["t-recent", "t-old"]
 
 
@@ -130,7 +130,7 @@ def test_save_system_job_skips_user_index():
     persistency, client = _persistency()
     state = _state(user=None)
     persistency.save(state)
-    user_index_calls = [c for c in client.zset_add.call_args_list if c.args[0].startswith("jobstate:index:user:")]
+    user_index_calls = [c for c in client.zset_add.call_args_list if c.args[0].startswith("jobindex:user:")]
     assert user_index_calls == []
     # The pending index is still maintained.
     assert any(c.args[0] == JOB_STATE_INDEX_PENDING for c in client.zset_add.call_args_list)
@@ -142,4 +142,4 @@ def test_delete_recurring_job_cleans_schedule_index():
     state.schedule_name = "imip.scan_inbox"
     client.get.return_value = state.to_dict()
     persistency.delete("t-1")
-    client.zset_remove.assert_any_call("jobstate:index:schedule:imip.scan_inbox", "t-1")
+    client.zset_remove.assert_any_call("jobindex:schedule:imip.scan_inbox", "t-1")

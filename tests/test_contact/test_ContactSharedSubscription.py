@@ -51,12 +51,12 @@ def _build_sources(owned=(), by_key=None, direct=(), anyone=()):
     sources._repo_addressbook.find_all.return_value = list(owned)
     sources._repo_addressbook.find_by_key.return_value = None
     sources._repo_addressbook.find_by_key_only.side_effect = by_key.get
-    acl: dict[str, AclEntry] = {e.key: e for e in (*direct, *anyone)}
+    # The share resolves "anyone" (owner facts vs the viewer's scope): its own entry first, one per key
+    acl: dict[str, AclEntry] = {e.key: e for e in (*anyone, *direct)}
     share = MagicMock()
-    share.get_keys_shared_with.return_value = list(direct)
-    share.get_keys_shared_with_anyone_in_domain.return_value = list(anyone)
-    share.get_user_or_anyone.side_effect = lambda uid, owner, key: acl.get(key)
-    share.has_right.side_effect = lambda uid, owner, key, right: key in acl and bool(acl[key].rights.get(right))
+    share.get_shared_with.return_value = list(acl.values())
+    share.get_user_or_anyone.side_effect = lambda uid, key: acl.get(key)
+    share.has_right.side_effect = lambda uid, key, right: key in acl and bool(acl[key].rights.get(right))
     sources._share = share
     return sources
 
@@ -128,17 +128,18 @@ def test_search_all_lists_with_listed_keys_only_spans_listed_books():
 
 # ========== ContactSources.get_shared_addressbooks ==========
 
-def test_get_shared_addressbooks_queries_anyone_shares_of_user_domain_only():
+def test_get_shared_addressbooks_asks_the_share_once():
+    """Direct and "anyone" shares come from one query of the share (one sogo6_acl query)."""
     sources = _build_sources()
     sources.get_shared_addressbooks(_ME)
-    sources._share.get_keys_shared_with_anyone_in_domain.assert_called_once_with("example.com")
+    sources._share.get_shared_with.assert_called_once_with(_ME)
 
 
-def test_get_shared_addressbooks_rechecks_exact_owner_domain():
-    """The SQL LIKE is only a prefilter: an owner of another domain is still rejected."""
-    sources = _build_sources(by_key={"other": _book("other", owner="eve@exampleXcom")},
-                             anyone=[_entry("other", to_user=cs.ANYONE_TO_USER, owner="eve@exampleXcom")])
-    assert not sources.get_shared_addressbooks(_ME)
+def test_get_shared_addressbooks_lists_anyone_shares_of_any_mail_domain():
+    """Who "anyone" is was decided by the share (visibility rules): no mail domain check here."""
+    sources = _build_sources(by_key={"other": _book("other", owner="eve@other.org")},
+                             anyone=[_entry("other", to_user=cs.ANYONE_TO_USER, owner="eve@other.org")])
+    assert [b.key for b in sources.get_shared_addressbooks(_ME)] == ["other"]
 
 
 def test_get_shared_addressbooks_merges_direct_and_anyone_without_duplicates():

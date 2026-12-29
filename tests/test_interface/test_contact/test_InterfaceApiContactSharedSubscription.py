@@ -137,14 +137,15 @@ def test_get_shared_addressbook_users_paginates_sorted_by_username():
     assert [u["mail"] for u in users] == ["u2@example.com", "u3@example.com"]
 
 
-def test_get_shared_addressbooks_of_keeps_only_the_owner_books():
+def test_get_shared_addressbooks_of_asks_the_books_of_the_owner():
     inter = _build_interface()
     _with_owner_names(inter, {"alice@example.com": "Alice Liddell"})
     subscribed, offered = _book("b"), _book("a")
     subscribed.rights, subscribed.subscribed = dict(_VIEW_RIGHTS), True
     offered.rights, offered.subscribed = dict(_VIEW_RIGHTS), False
-    inter.module.get_shared_addressbooks.return_value = [subscribed, _book("other", owner="carol@example.com"), offered]
+    inter.module.get_shared_addressbooks.return_value = [subscribed, offered]
     books = _shared_of(inter, "Alice@Example.com")
+    inter.module.get_shared_addressbooks.assert_called_once_with(inter.user, "Alice@Example.com")
     assert [(b["key"], b["subscribed"], b["username"]) for b in books] == [
         ("a", False, "Alice Liddell"), ("b", True, "Alice Liddell"),
     ]
@@ -154,7 +155,7 @@ def test_get_shared_addressbooks_of_keeps_only_the_owner_books():
 def test_get_shared_addressbooks_of_unknown_owner_is_empty():
     inter = _build_interface()
     _with_owner_names(inter, {})
-    inter.module.get_shared_addressbooks.return_value = [_book("a")]
+    inter.module.get_shared_addressbooks.return_value = []
     assert _shared_of(inter, "nobody@example.com") == []
 
 
@@ -280,3 +281,28 @@ def test_put_addressbook_share_revoking_unknown_profile_succeeds():
     _, status = inter.put_addressbook_share("key", [])
     assert status == 200
     assert removed == ["bob@example.com"]
+
+
+def _resource(name, email):
+    return {"us_uid": "ldap", "uid": email.split("@")[0], "name": name, "email": email, "description": "",
+            "kind": "location", "max_bookings": 1}
+
+
+def test_search_resources_sorted_and_paginated():
+    inter = _build_interface()
+    inter._user_source_module.search_resources.return_value = [
+        _resource("room b", "b@example.com"), _resource("Room A", "a@example.com"), _resource("Room C", "c@example.com")]
+
+    total, response, status = inter.search_resources(CollectionPaginateArgs(page=2, page_size=2), search=" room ")
+
+    assert (total, status) == (3, 200)
+    assert [r["name"] for r in response["data"]["resources"]] == ["Room C"]
+    assert inter._user_source_module.search_resources.call_args.args[0] == "room"
+
+
+def test_search_resources_error():
+    inter = _build_interface()
+    inter._user_source_module.search_resources.side_effect = RequestException(error=err.ERROR_UNKOWN)
+    total, response, _ = inter.search_resources(CollectionPaginateArgs(page=1, page_size=20), search="room")
+    assert total == 0
+    assert response["error_code"] == err.ERROR_UNKOWN.c
